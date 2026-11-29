@@ -213,7 +213,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
             box.append(row)
             self._model_rows[choice.key] = (row, check)
         scroller = Gtk.ScrolledWindow(child=box, propagate_natural_height=True, max_content_height=520,
-                                      min_content_width=380, hscrollbar_policy=Gtk.PolicyType.NEVER)
+                                      hscrollbar_policy=Gtk.PolicyType.NEVER)
+        # A popover sizes to its child's minimum; without this the rows wrap per letter.
+        scroller.set_size_request(400, -1)
         pop.set_child(scroller)
         pop.connect("show", lambda *_: self._update_model_rows())
         return pop

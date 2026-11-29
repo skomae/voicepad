@@ -11,7 +11,7 @@ from pathlib import Path
 from . import SAMPLE_RATE, VERSION, models
 
 
-def feed(path: str, model_key: str) -> int:
+def feed(path: str, model_key: str, split_at: list[float]) -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -39,31 +39,40 @@ def feed(path: str, model_key: str) -> int:
     session.wait_idle()  # model ready before the clock starts
     samples = read_wav(Path(path))
     started = time.monotonic()
-    note_id = session.start()
+    ids = [session.start()]
     block = SAMPLE_RATE // 10
     next_tick = PREVIEW_SECONDS * SAMPLE_RATE
+    splits = sorted(int(s * SAMPLE_RATE) for s in split_at)
     for at in range(0, samples.size, block):
         session.feed(np.ascontiguousarray(samples[at : at + block]))
         if at >= next_tick:
             session.preview_tick()
             next_tick += PREVIEW_SECONDS * SAMPLE_RATE
+        if splits and at + block >= splits[0]:
+            splits.pop(0)
+            new = session.split()
+            if new != ids[-1]:
+                ids.append(new)
+            print(f"[split] at {(at + block) / SAMPLE_RATE:.1f} s", file=sys.stderr)
     session.stop()
     session.wait_idle()
-    note = store.get(note_id)
+    notes = [store.get(i) for i in ids]
     print(f"[done]  {samples.size / SAMPLE_RATE:.1f} s of audio in {time.monotonic() - started:.1f} s", file=sys.stderr)
-    print(json.dumps(note, ensure_ascii=False, indent=2))
-    return 0 if note and note.get("revisions") else 1
+    print(json.dumps(notes if split_at else notes[0], ensure_ascii=False, indent=2))
+    return 0 if all(n and n.get("revisions") for n in notes) else 1
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="voicepad", description="On-device voice notes.")
     parser.add_argument("--feed", metavar="WAV", help="transcribe a 16 kHz WAV through the live pipeline, no UI")
     parser.add_argument("--model", default=None, choices=list(models.BY_KEY), help="speech model for --feed")
+    parser.add_argument("--split-at", type=float, action="append", default=[], metavar="SECONDS",
+                        help="with --feed: press Split at this point in the file (repeatable)")
     parser.add_argument("--version", action="version", version=f"VoicePad {VERSION}")
     args, rest = parser.parse_known_args(argv)
     if args.feed:
         from .settings import Settings
-        return feed(args.feed, args.model or Settings().engine.key)
+        return feed(args.feed, args.model or Settings().engine.key, args.split_at)
     from .window import run
     return run([sys.argv[0], *rest])
 

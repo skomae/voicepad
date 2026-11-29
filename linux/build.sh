@@ -14,7 +14,9 @@ mkdir -p "$OUT"
 # The GNOME 51 SDK, per user so no sudo is needed (the runtime itself is
 # usually already installed system-wide on Fedora Atomic / Bluefin).
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user --noninteractive --or-update flathub org.gnome.Platform//51 org.gnome.Sdk//51
+for ref in org.gnome.Platform//51 org.gnome.Sdk//51; do
+    flatpak info "$ref" >/dev/null 2>&1 || flatpak install --user --noninteractive flathub "$ref"
+done
 
 find voicepad -name __pycache__ -prune -exec rm -rf {} +
 # OSTree refuses to write once the disk is 97% full (3% of a 1 TB disk is

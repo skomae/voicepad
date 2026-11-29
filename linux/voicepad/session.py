@@ -24,6 +24,7 @@ PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utter
 PREVIEW_SECONDS = 1.2                # live preview tick
 PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than this
 MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
+KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
 
 class Listener:
@@ -172,6 +173,10 @@ class Session:
             rec.buffer.append(samples)
             for span in self._detector.feed(samples):
                 self._commit(rec, span)
+            if not self._detector.in_speech:
+                # Silence is never needed again beyond what the detector may
+                # still backdate a starting utterance to.
+                rec.buffer.drop_before(rec.buffer.end - KEEP_IN_SILENCE)
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""
