@@ -31,6 +31,8 @@ CSS = """
 .record-button image { -gtk-icon-size: 28px; }
 .rec-dot { color: @destructive_bg_color; }
 .bottom-bar { padding: 10px 16px 14px 16px; }
+.paste-on { background: @accent_bg_color; color: @accent_fg_color; }
+.paste-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
 .elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
 """
 
@@ -206,6 +208,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                              tooltip_text="Paste when done: type each finished note "
                                                           "into the app you're using")
         self.paste_button.connect("toggled", self._toggle_paste)
+        self.paste_button.connect("notify::active", lambda *_: self._update_paste_button())
+        self._update_paste_button()
         header.pack_end(self.paste_button)
         self.view.add_top_bar(header)
 
@@ -598,15 +602,29 @@ class VoicePadWindow(Adw.ApplicationWindow):
         if on:
             if not self.typist.connected:
                 self.typist.connect(self._paste_connected)
+            else:
+                self.toast("Paste when done: on")
         else:
             self.typist.close()
+            self.toast("Paste when done: off")
+
+    def _update_paste_button(self):
+        """Accent colour while on, plain while off, so the state is visible at a glance."""
+        if self.paste_button.get_active():
+            self.paste_button.add_css_class("paste-on")
+            self.paste_button.set_tooltip_text("Paste when done is ON: finished notes are typed into "
+                                               "the app you're using. Click to turn off.")
+        else:
+            self.paste_button.remove_css_class("paste-on")
+            self.paste_button.set_tooltip_text("Paste when done is off. Click to type each finished "
+                                               "note into the app you're using.")
 
     def _paste_connected(self, error):
         if error:
             self.paste_button.set_active(False)
             self.toast(f"Paste when done is off: {error}")
         elif self.paste_button.get_active():
-            self.toast("Finished notes will be typed into the app you're using")
+            self.toast("Paste when done: on. Finished notes will be typed into the app you're using")
 
     def _paste(self, text: str):
         if self.is_active():
