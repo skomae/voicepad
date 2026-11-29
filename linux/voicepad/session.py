@@ -14,7 +14,7 @@ import traceback
 
 import numpy as np
 
-from . import SAMPLE_RATE, models
+from . import SAMPLE_RATE, autosplit, models
 from . import engine as engines
 from .chunks import LONGEST_PAUSES, plan
 from .detector import SpeechDetector
@@ -93,6 +93,8 @@ class _Recording:
         self.wav = wav
         self.buffer = _Buffer()
         self.last_span_end: int | None = None
+        # Last moment speech was heard in this note (None: nothing said yet).
+        self.last_voice_at: int | None = None
 
 
 class Session:
@@ -100,6 +102,7 @@ class Session:
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
+        self.auto_split = autosplit.OFF
         self._vad_path = vad_path
         self._detector = SpeechDetector(vad_path)
         self._lock = threading.Lock()
@@ -175,11 +178,19 @@ class Session:
             rec.buffer.append(samples)
             for span in self._detector.feed(samples):
                 self._commit(rec, span)
-            self.listener.on_level(level, self._detector.in_speech)
-            if not self._detector.in_speech:
+                rec.last_voice_at = max(rec.last_voice_at or 0, span.end)
+            speaking = self._detector.in_speech
+            now = rec.wav.samples
+            if speaking:
+                rec.last_voice_at = now
+            self.listener.on_level(level, speaking)
+            if not speaking:
                 # Silence is never needed again beyond what the detector may
                 # still backdate a starting utterance to.
                 rec.buffer.drop_before(rec.buffer.end - KEEP_IN_SILENCE)
+            if self.auto_split.should_split(0, now, speaking, rec.last_voice_at, SAMPLE_RATE):
+                self._finish(rec)
+                self._begin()
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""

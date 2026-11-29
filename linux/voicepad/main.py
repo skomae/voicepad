@@ -8,10 +8,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import SAMPLE_RATE, VERSION, models
+from . import SAMPLE_RATE, VERSION, autosplit, models
 
 
-def feed(path: str, model_key: str, split_at: list[float]) -> int:
+def feed(path: str, model_key: str, split_at: list[float], auto_split: str) -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -37,6 +37,9 @@ def feed(path: str, model_key: str, split_at: list[float]) -> int:
     store = NoteStore()
     session = Session(store, choice, str(models.ensure_vad()), Printer())
     session.wait_idle()  # model ready before the clock starts
+    session.auto_split = autosplit.BY_KEY[auto_split]
+    started_ids: list[str] = []
+    session.listener.on_note_started = started_ids.append
     samples = read_wav(Path(path))
     started = time.monotonic()
     ids = [session.start()]
@@ -56,9 +59,10 @@ def feed(path: str, model_key: str, split_at: list[float]) -> int:
             print(f"[split] at {(at + block) / SAMPLE_RATE:.1f} s", file=sys.stderr)
     session.stop()
     session.wait_idle()
-    notes = [store.get(i) for i in ids]
+    notes = [store.get(i) for i in dict.fromkeys(ids + started_ids)]
+    notes = [n for n in notes if n]
     print(f"[done]  {samples.size / SAMPLE_RATE:.1f} s of audio in {time.monotonic() - started:.1f} s", file=sys.stderr)
-    print(json.dumps(notes if split_at else notes[0], ensure_ascii=False, indent=2))
+    print(json.dumps(notes if len(notes) > 1 else notes[0], ensure_ascii=False, indent=2))
     return 0 if all(n and n.get("revisions") for n in notes) else 1
 
 
@@ -68,11 +72,13 @@ def main(argv=None) -> int:
     parser.add_argument("--model", default=None, choices=list(models.BY_KEY), help="speech model for --feed")
     parser.add_argument("--split-at", type=float, action="append", default=[], metavar="SECONDS",
                         help="with --feed: press Split at this point in the file (repeatable)")
+    parser.add_argument("--auto-split", default="OFF", choices=list(autosplit.BY_KEY),
+                        help="with --feed: auto-split rule (default OFF)")
     parser.add_argument("--version", action="version", version=f"VoicePad {VERSION}")
     args, rest = parser.parse_known_args(argv)
     if args.feed:
         from .settings import Settings
-        return feed(args.feed, args.model or Settings().engine.key, args.split_at)
+        return feed(args.feed, args.model or Settings().engine.key, args.split_at, args.auto_split)
     from .window import run
     return run([sys.argv[0], *rest])
 

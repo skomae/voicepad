@@ -2,7 +2,7 @@
 
 import json
 
-from . import models, paths
+from . import autosplit, models, paths
 
 
 class Settings:
@@ -42,3 +42,11 @@ class Settings:
     @record_on_open.setter
     def record_on_open(self, value: bool):
         self._set("recordOnOpen", value)
+
+    @property
+    def auto_split(self) -> autosplit.AutoSplit:
+        return autosplit.BY_KEY.get(self._data.get("autoSplit", ""), autosplit.DEFAULT)
+
+    @auto_split.setter
+    def auto_split(self, mode: autosplit.AutoSplit):
+        self._set("autoSplit", mode.key)

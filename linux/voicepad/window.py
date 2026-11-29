@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import APP_ID, VERSION, models, paths  # noqa: E402
+from . import APP_ID, VERSION, autosplit, models, paths  # noqa: E402
 from .audio import Microphone, Player  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
 from .session import PREVIEW_SECONDS, Listener, Session, join_text  # noqa: E402
@@ -153,6 +153,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), _UiListener(self))
+        self.session.auto_split = self.settings.auto_split
+        self._update_auto_button()
         self.refresh()
         GLib.timeout_add(80, self._tick)
         GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
@@ -237,7 +239,19 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                        tooltip_text="Split: end this note and start the next (Ctrl+Enter)",
                                        valign=Gtk.Align.CENTER)
         self.split_button.connect("clicked", lambda *_: self.split())
-        row.set_end_widget(self.split_button)
+        # Next to the scissors: the auto-split rule, with its badge ("3s", "5m").
+        self.auto_button = Gtk.MenuButton(css_classes=["flat"], valign=Gtk.Align.CENTER,
+                                          tooltip_text="Auto-split: start a new note by itself")
+        menu = Gio.Menu()
+        section = Gio.Menu()
+        for mode in autosplit.CHOICES:
+            section.append(mode.label, f"win.auto-split::{mode.key}")
+        menu.append_section("Auto-split", section)
+        self.auto_button.set_menu_model(menu)
+        split_box = Gtk.Box(spacing=2)
+        split_box.append(self.split_button)
+        split_box.append(self.auto_button)
+        row.set_end_widget(split_box)
         bottom.append(row)
         self.waveform = Waveform()
         bottom.append(self.waveform)
@@ -252,6 +266,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
         copy = Gio.SimpleAction.new_stateful("copy-when-done", None, GLib.Variant.new_boolean(self.settings.copy_when_done))
         copy.connect("change-state", self._toggle_setting, "copy_when_done")
         self.add_action(copy)
+        auto = Gio.SimpleAction.new_stateful("auto-split", GLib.VariantType.new("s"),
+                                             GLib.Variant.new_string(self.settings.auto_split.key))
+        auto.connect("change-state", self._set_auto_split)
+        self.add_action(auto)
         rec = Gio.SimpleAction.new_stateful("record-on-open", None, GLib.Variant.new_boolean(self.settings.record_on_open))
         rec.connect("change-state", self._toggle_setting, "record_on_open")
         self.add_action(rec)
@@ -266,6 +284,18 @@ class VoicePadWindow(Adw.ApplicationWindow):
         app.set_accels_for_action("win.split", ["<Ctrl>Return"])
         app.set_accels_for_action("win.search", ["<Ctrl>f"])
         app.set_accels_for_action("window.close", ["<Ctrl>w", "<Ctrl>q"])
+
+    def _set_auto_split(self, action, value):
+        action.set_state(value)
+        mode = autosplit.BY_KEY[value.get_string()]
+        self.settings.auto_split = mode
+        self.session.auto_split = mode
+        self._update_auto_button()
+
+    def _update_auto_button(self):
+        mode = self.settings.auto_split
+        self.auto_button.set_label(mode.badge or "Auto")
+        self.auto_button.set_tooltip_text(f"Auto-split: {mode.label.lower()}")
 
     def _toggle_setting(self, action, value, attr):
         action.set_state(value)
@@ -317,7 +347,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def start_recording(self):
         if self.session.recording:
             return
-        self.part = 0
+        self.part = -1
         self.session.start()
         try:
             self.mic.start()
@@ -344,8 +374,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
         before = self.session.current_note
         if self.session.split() == before:
             self.toast("Nothing said yet, so nothing to split off")
-        else:
-            self.part += 1
         self.refresh()
 
     def _on_frames(self, frames):
@@ -400,6 +428,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
     # --- session events (main loop) ----------------------------------------
 
     def on_note_started(self, note_id):
+        # Counts parts of this recording, whether split by hand or by auto-split.
+        self.part += 1
         self.live[note_id] = []
         self.refresh()
 

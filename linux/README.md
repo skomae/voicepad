@@ -33,6 +33,11 @@ Flathub automatically.
   and shown in italics, as the Android app does.
 - **Split** (scissors, or Ctrl+Enter) ends the current note at that moment and
   starts a new one without stopping the microphone.
+- **Auto-split** (the badge next to the scissors, e.g. `3s`): start a new
+  note after 2, 3 (default), 5, 10 or 30 s of silence, or every 5, 15 or 30
+  minutes. The timed rules split at the first pause after the interval, or a
+  minute later regardless. A note with nothing said in it is never split off.
+  These are the Android app's rules.
 - **Models** (the button at the top left): *Auto: Western* (Parakeet v3, the
   default), *Auto: Asian + English* (SenseVoice → Parakeet), Parakeet v2,
   SenseVoice, and Whisper tiny.en, base.en, small.en, small and large-v3
