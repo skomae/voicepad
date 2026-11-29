@@ -17,6 +17,8 @@ from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, cur
 from .session import PREVIEW_SECONDS, Listener, Session, join_text  # noqa: E402
 from .settings import Settings  # noqa: E402
 
+SILENT_INPUT = 3 * 16000  # samples of exact zeros before warning
+
 CSS = """
 .recording-frame { box-shadow: inset 0 0 0 3px @destructive_bg_color; }
 .note { padding: 12px 14px; }
@@ -203,6 +205,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.banner.connect("button-clicked", lambda *_: self.session.set_engine(self.settings.engine))
         self.view.add_top_bar(self.banner)
 
+        # Shown when the input delivers exact zeros: a sound card port with no
+        # microphone behind it (common on mini PCs and desktops) looks like this.
+        self.no_mic = Adw.Banner(revealed=False,
+                                 title="No sound from the microphone. Is one connected? "
+                                       "Pick the input in Settings → Sound.")
+        self.view.add_top_bar(self.no_mic)
+        self._zero_samples = 0
+
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                                 margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
@@ -323,6 +333,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.session.stop()
         self.started_at = None
         self.waveform.stop()
+        self._zero_samples = 0
+        self.no_mic.set_revealed(False)
         self._update_record_ui()
         self.refresh()
 
@@ -338,6 +350,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     def _on_frames(self, frames):
         self.session.feed(frames)
+        # A real microphone is never exactly zero, even in a silent room.
+        silent = not frames.any()
+        was = self._zero_samples
+        self._zero_samples = was + frames.size if silent else 0
+        if was < SILENT_INPUT <= self._zero_samples:
+            GLib.idle_add(self.no_mic.set_revealed, True)
+        elif not silent and was >= SILENT_INPUT:
+            GLib.idle_add(self.no_mic.set_revealed, False)
 
     def _mic_failed(self, message):
         self.stop_recording()
