@@ -119,6 +119,13 @@ voicepad/
   audio.py            GStreamer microphone capture and playback
 ```
 
+## CI
+
+`.github/workflows/linux-flatpak.yml` builds the Flatpak in Flathub's GNOME 51
+image, runs `tests/smoke.py` inside the installed build, and uploads
+`voicepad.flatpak` as an artifact. It only runs for changes under `linux/`
+(or to the workflow itself), so Android-only work doesn't trigger it.
+
 ## Testing without a microphone
 
 `--feed` sends a 16 kHz mono WAV through the same path the microphone uses
