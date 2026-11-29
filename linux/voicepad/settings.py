@@ -50,3 +50,20 @@ class Settings:
     @auto_split.setter
     def auto_split(self, mode: autosplit.AutoSplit):
         self._set("autoSplit", mode.key)
+
+    @property
+    def paste_when_done(self) -> bool:
+        return self._data.get("pasteWhenDone", False)
+
+    @paste_when_done.setter
+    def paste_when_done(self, value: bool):
+        self._set("pasteWhenDone", value)
+
+    @property
+    def paste_token(self) -> str | None:
+        """The RemoteDesktop portal's restore token, so GNOME asks only once."""
+        return self._data.get("pasteRestoreToken")
+
+    @paste_token.setter
+    def paste_token(self, value: str):
+        self._set("pasteRestoreToken", value)

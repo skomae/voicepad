@@ -13,6 +13,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from . import APP_ID, VERSION, autosplit, models, paths  # noqa: E402
 from .audio import Microphone, Player  # noqa: E402
+from .paste import Typist  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
 from .session import PREVIEW_SECONDS, Listener, Session, join_text  # noqa: E402
 from .settings import Settings  # noqa: E402
@@ -150,11 +151,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.query = ""
         self.player = Player(lambda: GLib.idle_add(self.refresh))
         self.mic = Microphone(self._on_frames, lambda msg: GLib.idle_add(self._mic_failed, msg))
+        self.typist = Typist(lambda: self.settings.paste_token,
+                             lambda token: GLib.idle_add(setattr, self.settings, "paste_token", token))
 
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), _UiListener(self))
         self.session.auto_split = self.settings.auto_split
         self._update_auto_button()
+        if self.settings.paste_when_done:
+            self.typist.connect(self._paste_connected)
         self.refresh()
         GLib.timeout_add(80, self._tick)
         GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
@@ -192,6 +197,12 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
         header.pack_end(self.search_button)
+
+        self.paste_button = Gtk.ToggleButton(icon_name="edit-paste-symbolic", active=self.settings.paste_when_done,
+                                             tooltip_text="Paste when done: type each finished note "
+                                                          "into the app you're using")
+        self.paste_button.connect("toggled", self._toggle_paste)
+        header.pack_end(self.paste_button)
         self.view.add_top_bar(header)
 
         self.search_bar = Gtk.SearchBar()
@@ -444,11 +455,42 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.refresh()
 
     def on_note_finished(self, note_id, text):
-        self.live.pop(note_id, None)
+        # Only a note just recorded is pasted, not one transcribed again.
+        was_live = self.live.pop(note_id, None) is not None
         self.preview.pop(note_id, None)
         if text and self.settings.copy_when_done:
             self.copy(text, "Copied to clipboard")
+        if text and was_live and self.settings.paste_when_done:
+            self._paste(text)
         self.refresh()
+
+    # --- paste when done ----------------------------------------------------
+
+    def _toggle_paste(self, button):
+        on = button.get_active()
+        self.settings.paste_when_done = on
+        if on:
+            if not self.typist.connected:
+                self.typist.connect(self._paste_connected)
+        else:
+            self.typist.close()
+
+    def _paste_connected(self, error):
+        if error:
+            self.paste_button.set_active(False)
+            self.toast(f"Paste when done is off: {error}")
+        elif self.paste_button.get_active():
+            self.toast("Finished notes will be typed into the app you're using")
+
+    def _paste(self, text: str):
+        if self.is_active():
+            # Typing would land in VoicePad itself.
+            self.toast("Not pasted: VoicePad has the focus")
+            return
+        if self.typist.connected:
+            self.typist.type_text(text + " ")
+        else:
+            self.typist.connect(lambda err: self._paste_connected(err) if err else self.typist.type_text(text + " "))
 
     def on_engine_state(self, state, progress, message):
         self.engine_state = (state, progress, message)
@@ -636,6 +678,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         if self.session.recording:
             self.stop_recording()
         self.player.stop()
+        self.typist.close()
         app.hold()
         self.set_visible(False)
 

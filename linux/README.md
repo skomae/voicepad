@@ -44,6 +44,14 @@ Flathub automatically.
   turbo. Each is the same archive the Android app downloads from GitHub
   Releases, fetched once. Only the `*.int8.onnx` and `tokens.txt` files are
   kept.
+- **Paste when done** (the clipboard button in the toolbar): each note
+  finished from a live recording is typed into the app you're using. With
+  auto-split, that turns VoicePad into dictation for any app. The text is
+  typed through GNOME's RemoteDesktop portal, because a Wayland app can't send
+  keys to other windows and GNOME only lets the focused app set the
+  clipboard. GNOME asks once; the grant is remembered (revoke it in
+  Settings → Apps → VoicePad). Notes aren't typed into VoicePad's own
+  window, and notes you transcribe again aren't typed at all.
 - **Notes**: play, copy, pin, delete, *Transcribe again* with the current
   model, and search (Ctrl+F). **Copy when done** is on by default and puts each
   finished note on the clipboard.
@@ -68,7 +76,7 @@ Everything is inside the Flatpak's own folder,
 | `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
 | `recordings/*.wav` | 16 kHz mono 16-bit audio, one file per note |
 | `models/<archive>/` | downloaded speech models |
-| `settings.json` | model, *Copy when done*, *Record when opened* |
+| `settings.json` | model, auto-split, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened* |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
