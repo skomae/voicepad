@@ -49,8 +49,8 @@ Flathub automatically.
   auto-split, that turns VoicePad into dictation for any app. The text is
   typed through GNOME's RemoteDesktop portal, because a Wayland app can't send
   keys to other windows and GNOME only lets the focused app set the
-  clipboard. GNOME asks once; the grant is remembered (revoke it in
-  Settings → Apps → VoicePad). Notes aren't typed into VoicePad's own
+  clipboard. GNOME asks once; the grant is remembered
+  (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
   window, and notes you transcribe again aren't typed at all.
 - **Notes**: play, copy, pin, delete, *Transcribe again* with the current
   model, and search (Ctrl+F). **Copy when done** is on by default and puts each
