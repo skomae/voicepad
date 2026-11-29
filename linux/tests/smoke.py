@@ -1,0 +1,72 @@
+"""Smoke test run inside the built Flatpak by CI (no microphone, no model download):
+
+    flatpak run --command=python3 --filesystem=$PWD cc.x0t.VoicePad linux/tests/smoke.py
+
+Proves the native pieces load (sherpa-onnx + onnxruntime, numpy, GStreamer,
+GTK/libadwaita bindings) and the pure logic still behaves.
+"""
+
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, "/app/lib/voicepad")
+
+from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, paths  # noqa: E402
+from voicepad.detector import SpeechDetector  # noqa: E402
+from voicepad.notes import DONE, WavWriter, new_note, read_wav  # noqa: E402
+from voicepad.session import join_text  # noqa: E402
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk  # noqa: E402,F401
+
+
+def check(name, ok):
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        sys.exit(1)
+
+
+# Silero VAD through sherpa-onnx's native library: silence finds no speech.
+vad = paths.bundled_vad()
+check("silero_vad.onnx is bundled", vad is not None and str(vad).startswith("/app/"))
+det = SpeechDetector(str(vad))
+spans = det.feed(np.zeros(SAMPLE_RATE * 2, np.float32)) + det.flush()
+check("VAD hears nothing in silence", spans == [])
+
+# Chunk planning: two utterances split at the pause when they don't fit.
+S = chunks.Span
+planned = chunks.plan([S(0, 100), S(300, 400)], 1000, 150, 10, chunks.LONGEST_PAUSES)
+check("ChunkPlanner splits at the longest pause", len(planned) == 2)
+
+# Auto-split never splits off a note with nothing said in it.
+rule = autosplit.BY_KEY["SILENCE_3S"]
+check("auto-split waits for speech", not rule.should_split(0, SAMPLE_RATE * 60, False, None, SAMPLE_RATE))
+check("auto-split after 3 s of silence", rule.should_split(0, SAMPLE_RATE * 10, False, SAMPLE_RATE * 6, SAMPLE_RATE))
+
+check("Chinese joins without a space", join_text(["你好", "世界"]) == "你好世界")
+
+# WAV write → Opus compress → decode, through GStreamer.
+with tempfile.TemporaryDirectory() as tmp:
+    wav = Path(tmp) / "tone.wav"
+    w = WavWriter(wav)
+    t = np.arange(SAMPLE_RATE * 3) / SAMPLE_RATE
+    w.write((0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32))
+    w.close()
+    check("WAV round-trips", read_wav(wav).size == SAMPLE_RATE * 3)
+    out = cleanup.compress(wav)
+    check("Opus compression keeps the length", abs(cleanup.load_audio(out).size / SAMPLE_RATE - 3) < 0.5)
+
+# Clean-up never deletes a pinned empty note.
+old = int(time.time() * 1000) - 2 * cleanup.DAY_MS
+empty = [dict(new_note(), status=DONE, createdAt=old, pinned=p) for p in (False, True)]
+picked = cleanup.select(empty, cleanup.DELETE_EMPTY, cleanup.AGE_BY_KEY["NOW"], old + cleanup.DAY_MS * 3, set())
+check("clean-up keeps pinned notes", len(picked) == 1 and not picked[0]["pinned"])
+
+print("smoke test passed")

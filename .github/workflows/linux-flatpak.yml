@@ -1,0 +1,42 @@
+name: Linux
+
+# Pushes and PRs touching linux/ build the Flatpak, run a smoke test inside
+# it, and upload voicepad.flatpak as a workflow artifact. Android-only
+# changes don't trigger this.
+on:
+  push:
+    branches: [main]
+    paths: ["linux/**", ".github/workflows/linux-flatpak.yml"]
+  pull_request:
+    paths: ["linux/**", ".github/workflows/linux-flatpak.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-latest
+    # GNOME 51 runtime and SDK come preinstalled in this image.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Flatpak
+        uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40
+        with:
+          manifest-path: linux/cc.x0t.VoicePad.yml
+          bundle: voicepad.flatpak
+          cache-key: flatpak-builder-${{ hashFiles('linux/cc.x0t.VoicePad.yml') }}
+
+      - name: Smoke test inside the Flatpak
+        run: |
+          flatpak install --user --noninteractive -y voicepad.flatpak
+          flatpak run --command=voicepad cc.x0t.VoicePad --version
+          flatpak run --command=python3 --filesystem="$PWD" cc.x0t.VoicePad "$PWD/linux/tests/smoke.py"
