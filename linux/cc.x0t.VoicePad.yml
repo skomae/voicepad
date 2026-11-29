@@ -1,0 +1,60 @@
+app-id: cc.x0t.VoicePad
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: voicepad
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Microphone (PipeWire's PulseAudio server) and playback.
+  - --socket=pulseaudio
+  # Speech models download once from GitHub Releases on first use.
+  - --share=network
+
+modules:
+  # sherpa-onnx ships manylinux wheels with onnxruntime inside; GTK, libadwaita,
+  # PyGObject and GStreamer come from the GNOME runtime. Python 3.14 in
+  # GNOME 51 matches the cp314 wheels.
+  - name: python-deps
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-index --no-deps --no-build-isolation --prefix=/app *.whl
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/a4/1f/fcdce1061fba2bfb2e9bfda01fbd8132d5f7522a4f7c8e2b2f629d54ee38/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+        sha256: c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe
+      - type: file
+        url: https://files.pythonhosted.org/packages/44/a8/339ae6e5edd700c0e3a5a5dbfa64136d186bf1c1c795295fab0df2b57bf7/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_x86_64.whl
+        sha256: 3c4e54ed9ac03ef8cc9b7340dc18a1203017bdd0e4ecc9923562560006d881e0
+      - type: file
+        url: https://files.pythonhosted.org/packages/14/cd/3a3a95afdfea1cc674f9ea5b67f3319f88d4559cc489490dbff75c2a8cc3/sherpa_onnx-2.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+        sha256: 449cc737d771de3b930d54219bb9c33462f7874e4cbb183fcd3de0951a625f52
+
+  - name: voicepad
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/voicepad /app/bin
+      - cp -r voicepad /app/lib/voicepad/
+      - install -Dm644 silero_vad.onnx /app/share/voicepad/silero_vad.onnx
+      - install -Dm755 voicepad.sh /app/bin/voicepad
+      - install -Dm644 data/cc.x0t.VoicePad.desktop -t /app/share/applications
+      - install -Dm644 data/cc.x0t.VoicePad.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 data/cc.x0t.VoicePad.png /app/share/icons/hicolor/512x512/apps/cc.x0t.VoicePad.png
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - .flatpak-builder
+          - build
+          - repo
+      # Same voice-activity model the Android app bundles.
+      - type: file
+        url: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+        sha256: 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6
+      - type: script
+        dest-filename: voicepad.sh
+        commands:
+          - export PYTHONPATH=/app/lib/voicepad${PYTHONPATH:+:$PYTHONPATH}
+          - exec python3 -m voicepad.main "$@"

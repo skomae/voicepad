@@ -1,0 +1,365 @@
+"""The recording pipeline (the core of RecordingController.kt).
+
+Microphone frames → WAV + Silero VAD → each finished utterance is queued for
+the speech model the moment its pause is detected; the sentence still in
+progress is re-transcribed every 1.2 s into a live preview. Split ends the
+note at that instant and starts the next without stopping the stream.
+
+Listener callbacks arrive on background threads; the UI hops to the main loop.
+"""
+
+import queue
+import threading
+import traceback
+
+import numpy as np
+
+from . import SAMPLE_RATE, models
+from . import engine as engines
+from .chunks import LONGEST_PAUSES, plan
+from .detector import SpeechDetector
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note, read_wav
+
+PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
+PREVIEW_SECONDS = 1.2                # live preview tick
+PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than this
+MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
+
+
+class Listener:
+    def on_level(self, level: float): ...
+    def on_note_started(self, note_id: str): ...
+    def on_segment(self, note_id: str, text: str): ...
+    def on_preview(self, note_id: str, text: str): ...
+    def on_note_finished(self, note_id: str, text: str): ...
+    def on_note_changed(self, note_id: str): ...
+    def on_engine_state(self, state: str, progress: float, message: str): ...
+
+
+def join_text(parts: list[str]) -> str:
+    """Joins utterances: no space between two pieces of Chinese/Japanese, one otherwise."""
+    out = ""
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if out and not (_cjk(out[-1]) and _cjk(p[0])):
+            out += " "
+        out += p
+    return out
+
+
+def _cjk(ch: str) -> bool:
+    return "　" <= ch <= "鿿" or "豈" <= ch <= "￯"
+
+
+class _Buffer:
+    """Recent samples of one note, addressed from the note's first sample;
+    audio already committed is dropped so length is bounded by disk only."""
+
+    def __init__(self):
+        self.offset = 0
+        self.parts: list[np.ndarray] = []
+        self.size = 0
+
+    @property
+    def end(self) -> int:
+        return self.offset + self.size
+
+    def append(self, s: np.ndarray):
+        self.parts.append(s)
+        self.size += s.size
+
+    def slice(self, start: int, end: int) -> np.ndarray:
+        data = np.concatenate(self.parts) if len(self.parts) != 1 else self.parts[0]
+        self.parts = [data] if data.size else []
+        return data[max(0, start - self.offset) : max(0, end - self.offset)].copy()
+
+    def drop_before(self, pos: int):
+        if pos <= self.offset:
+            return
+        data = np.concatenate(self.parts) if self.parts else np.zeros(0, np.float32)
+        cut = min(pos - self.offset, data.size)
+        data = data[cut:]
+        self.parts = [data] if data.size else []
+        self.offset += cut
+        self.size = data.size
+
+
+class _Recording:
+    def __init__(self, note_id: str, wav: WavWriter):
+        self.note_id = note_id
+        self.wav = wav
+        self.buffer = _Buffer()
+        self.last_span_end: int | None = None
+
+
+class Session:
+    def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str, listener: Listener | None = None):
+        self.store = store
+        self.listener = listener or Listener()
+        self.choice = choice
+        self._vad_path = vad_path
+        self._detector = SpeechDetector(vad_path)
+        self._lock = threading.Lock()
+        self._current: _Recording | None = None
+        self._jobs: queue.Queue = queue.Queue()
+        self._preview: tuple[str, np.ndarray] | None = None
+        self._segments: dict[str, list[str]] = {}
+        self._failed: set[str] = set()
+        self._engine = None
+        self._engine_choice: models.EngineChoice | None = None
+        self._busy = threading.Event()
+        self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
+        self._worker.start()
+        self._jobs.put(("engine", choice))
+
+    # --- recording (audio thread / UI thread) ------------------------------
+
+    @property
+    def recording(self) -> bool:
+        return self._current is not None
+
+    @property
+    def current_note(self) -> str | None:
+        rec = self._current
+        return rec.note_id if rec else None
+
+    def start(self) -> str:
+        with self._lock:
+            if self._current is None:
+                self._begin()
+            return self._current.note_id
+
+    def _begin(self):
+        note = new_note()
+        self.store.add(note)
+        self._segments[note["id"]] = []
+        self._detector.reset()
+        self._current = _Recording(note["id"], WavWriter(self.store.audio_path(note)))
+        self.listener.on_note_started(note["id"])
+
+    def split(self) -> str | None:
+        """Ends the current note now and starts the next without a gap. A note
+        with nothing said in it yet is not split off."""
+        with self._lock:
+            rec = self._current
+            if rec is None:
+                return None
+            if rec.last_span_end is None and not self._detector.in_speech:
+                return rec.note_id
+            self._finish(rec)
+            self._begin()
+            return self._current.note_id
+
+    def stop(self):
+        with self._lock:
+            rec, self._current = self._current, None
+            if rec:
+                self._finish(rec)
+
+    def feed(self, samples: np.ndarray):
+        """16 kHz mono float frames from the microphone."""
+        if samples.size:
+            rms = float(np.sqrt(np.mean(samples * samples)))
+            db = 20 * np.log10(max(rms, 1e-6))
+            self.listener.on_level(min(1.0, max(0.0, (db + 60) / 60)))
+        with self._lock:
+            rec = self._current
+            if rec is None:
+                return
+            rec.wav.write(samples)
+            rec.buffer.append(samples)
+            for span in self._detector.feed(samples):
+                self._commit(rec, span)
+
+    def preview_tick(self):
+        """Queues the sentence in progress for a fast re-transcription."""
+        with self._lock:
+            rec = self._current
+            if rec is None or not self._detector.in_speech:
+                return
+            end = rec.buffer.end
+            start = max(end - PREVIEW_MAX, rec.buffer.offset, (rec.last_span_end or 0))
+            if end - start < SAMPLE_RATE // 2:
+                return
+            self._preview = (rec.note_id, rec.buffer.slice(start, end))
+        self._jobs.put(("wake",))
+
+    def _commit(self, rec: _Recording, span):
+        start = span.start - PAD
+        if rec.last_span_end is not None:
+            start = max(start, (rec.last_span_end + span.start) // 2)
+        end = min(span.end + PAD, rec.buffer.end)
+        audio = rec.buffer.slice(max(0, start), end)
+        rec.last_span_end = span.end
+        rec.buffer.drop_before(span.end)
+        self._preview = None
+        self._jobs.put(("commit", rec.note_id, audio))
+
+    def _finish(self, rec: _Recording):
+        for span in self._detector.flush():
+            self._commit(rec, span)
+        self._detector.reset()
+        rec.wav.close()
+        self.store.update(rec.note_id, durationSeconds=rec.wav.samples / SAMPLE_RATE, status=PENDING)
+        self._preview = None
+        self._jobs.put(("finish", rec.note_id))
+
+    # --- model control ------------------------------------------------------
+
+    def set_engine(self, choice: models.EngineChoice):
+        self.choice = choice
+        self._jobs.put(("engine", choice))
+
+    def retranscribe(self, note_id: str, source: str = "RETRANSCRIPTION"):
+        """Transcribes a saved note again from its WAV (recovery, or on request)."""
+        self._jobs.put(("file", note_id, source))
+
+    def wait_idle(self):
+        """Blocks until every queued job is done (used by the headless runner)."""
+        self._jobs.join()
+
+    # --- worker -------------------------------------------------------------
+
+    def _run(self):
+        while True:
+            try:
+                job = self._jobs.get(timeout=0.2)
+            except queue.Empty:
+                self._run_preview()
+                continue
+            try:
+                self._handle(job)
+            except Exception as e:  # keep the worker alive whatever a model does
+                traceback.print_exc()
+                if job[0] in ("commit", "file", "finish"):
+                    self._failed.add(job[1])
+                    self.store.update(job[1], lastError=str(e))
+            finally:
+                self._jobs.task_done()
+            if self._jobs.empty():
+                self._run_preview()
+
+    def _handle(self, job):
+        kind = job[0]
+        if kind == "engine":
+            self._load_engine(job[1])
+        elif kind == "commit":
+            _, note_id, audio = job
+            if not self._ensure_engine():
+                self._failed.add(note_id)
+                return
+            t = self._engine.transcribe(audio)
+            if t.text:
+                parts = self._segments.setdefault(note_id, [])
+                parts.append(t.text)
+                self._last_language = t.language
+                self.store.update(note_id, partialText=join_text(parts))
+                self.listener.on_segment(note_id, t.text)
+        elif kind == "finish":
+            self._finish_note(job[1])
+        elif kind == "file":
+            self._transcribe_file(job[1], job[2])
+
+    def _finish_note(self, note_id: str):
+        parts = self._segments.pop(note_id, [])
+        text = join_text(parts)
+        if note_id in self._failed or self._engine is None:
+            self._failed.discard(note_id)
+            # Audio is on disk: transcribe the whole file once a model is ready.
+            self.store.update(note_id, status=FAILED if text else PENDING, partialText=text or None,
+                              attempts=(self.store.get(note_id) or {}).get("attempts", 0) + 1)
+            if self._engine is not None:
+                self.retranscribe(note_id, "TRANSCRIPTION")
+            self.listener.on_note_changed(note_id)
+            return
+        if not text:
+            # Nothing was said: don't keep an empty note around.
+            self.store.delete(note_id)
+            self.listener.on_note_changed(note_id)
+            return
+        self.store.add_revision(note_id, text, "TRANSCRIPTION", self._engine_choice.short_name,
+                                getattr(self, "_last_language", None))
+        self.store.update(note_id, status=DONE, partialText=None, lastError=None)
+        self.listener.on_note_finished(note_id, text)
+
+    def _transcribe_file(self, note_id: str, source: str):
+        note = self.store.get(note_id)
+        if note is None:
+            return
+        path = self.store.audio_path(note)
+        if path is None or not path.exists():
+            self.store.update(note_id, status=DONE)
+            return
+        if not self._ensure_engine():
+            return
+        self.store.update(note_id, status=IN_PROGRESS, attempts=note.get("attempts", 0) + 1)
+        self.listener.on_note_changed(note_id)
+        samples = read_wav(path)
+        det = SpeechDetector(self._vad_path)
+        spans = []
+        for at in range(0, samples.size, SAMPLE_RATE):
+            spans += det.feed(samples[at : at + SAMPLE_RATE])
+        spans += det.flush()
+        grouping = self._engine.grouping
+        chunks = plan(spans, samples.size, MAX_CHUNK.get(grouping, 20 * SAMPLE_RATE), PAD, grouping)
+        texts, language = [], None
+        for chunk in chunks:
+            t = self._engine.transcribe(np.concatenate([samples[s.start : s.end] for s in chunk]))
+            if t.text:
+                texts.append(t.text)
+                language = language or t.language
+        text = join_text(texts)
+        if text:
+            self.store.add_revision(note_id, text, source, self._engine_choice.short_name, language)
+        self.store.update(note_id, status=DONE, partialText=None, lastError=None)
+        self.listener.on_note_finished(note_id, text)
+
+    def _run_preview(self):
+        p, self._preview = self._preview, None
+        if p is None or self._engine is None:
+            return
+        note_id, audio = p
+        try:
+            t = self._engine.transcribe(audio, preview=True)
+        except Exception:
+            traceback.print_exc()
+            return
+        # Only show it if no commit superseded it meanwhile.
+        if self.current_note == note_id and self._jobs.empty():
+            self.listener.on_preview(note_id, t.text)
+
+    def _ensure_engine(self) -> bool:
+        if self._engine is None and self._engine_choice is None:
+            self._load_engine(self.choice)
+        return self._engine is not None
+
+    def _load_engine(self, choice: models.EngineChoice):
+        if self._engine is not None and self._engine_choice == choice:
+            return
+        self._engine, self._engine_choice = None, choice
+        say = self.listener.on_engine_state
+        try:
+            if not models.is_installed(choice):
+                say("downloading", 0.0, f"Downloading {choice.short_name} (~{choice.size_mb} MB)…")
+                models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
+            say("loading", 1.0, f"Loading {choice.short_name}…")
+            try:
+                self._engine = engines.load(choice)
+            except Exception:
+                # A broken or partial download: fetch it fresh once.
+                models.discard(choice)
+                models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
+                self._engine = engines.load(choice)
+            say("ready", 1.0, choice.short_name)
+        except Exception as e:
+            traceback.print_exc()
+            self._engine = None
+            say("error", 0.0, f"{choice.short_name} isn't available: {e}")
+            return
+        # Recordings made while no model was ready get their text now.
+        for n in self.store.all():
+            if n.get("status") in (PENDING, FAILED) and n["id"] != self.current_note \
+                    and n["id"] not in self._segments and n.get("attempts", 0) < 3:
+                self.retranscribe(n["id"], "TRANSCRIPTION")

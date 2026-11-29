@@ -6,6 +6,9 @@ utterances.
 
 - [`android/`](android/README.md) — the Android app (sherpa-onnx: Parakeet,
   SenseVoice, Whisper; live translation; conversation mode).
+- [`linux/`](linux/README.md) — native GTK 4 / libadwaita desktop app, shipped
+  as a Flatpak for Fedora Atomic (Silverblue, Bluefin…) and any other distro;
+  same sherpa-onnx models as Android (Parakeet, SenseVoice, Whisper).
 - [`web/`](web/README.md) — browser/PWA demo of the same flow with the smallest
   English model (Whisper tiny.en, ~41 MB), installable and offline-capable:
   <https://voicepad.fr1.x0t.cc>.

@@ -1,0 +1,138 @@
+# VoicePad for Linux
+
+A native GTK 4 / libadwaita desktop app that ships as a **Flatpak**, so it
+installs on Fedora Atomic (Silverblue, Kinoite, Bluefin, Aurora, Bazzite)
+without layering anything onto the OS image. It also runs on any other
+distribution with Flatpak.
+
+It uses the same speech stack as Android: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+running Parakeet, SenseVoice and Whisper on the CPU. The web demo's Whisper
+tiny is not used here.
+
+```bash
+cd linux
+./build.sh                    # build, install for this user, write build/voicepad.flatpak
+flatpak run cc.x0t.VoicePad   # or open VoicePad from the app grid
+```
+
+To install on another machine, copy `build/voicepad.flatpak` over and run
+`flatpak install --user voicepad.flatpak`. The GNOME 51 runtime comes from
+Flathub automatically.
+
+## What it does
+
+- **Recording starts when the window opens.** You can turn that off in the menu
+  under *Record when opened*. A red frame, `● REC 0:12` in the title and a level
+  meter show that it is recording.
+- **Silence trimming and pause splitting** use the Android app's Silero VAD
+  file and its settings: a 0.25 s pause ends an utterance, anything shorter
+  than 0.25 s is dropped, and speech running past 20 s is cut. Each utterance
+  is transcribed as soon as its pause is detected.
+- **Live preview.** Every 1.2 s the sentence in progress is transcribed again
+  and shown in italics, as the Android app does.
+- **Split** (scissors, or Ctrl+Enter) ends the current note at that moment and
+  starts a new one without stopping the microphone.
+- **Models** (the button at the top left): *Auto: Western* (Parakeet v3, the
+  default), *Auto: Asian + English* (SenseVoice → Parakeet), Parakeet v2,
+  SenseVoice, and Whisper tiny.en, base.en, small.en, small and large-v3
+  turbo. Each is the same archive the Android app downloads from GitHub
+  Releases, fetched once. Only the `*.int8.onnx` and `tokens.txt` files are
+  kept.
+- **Notes**: play, copy, pin, delete, *Transcribe again* with the current
+  model, and search (Ctrl+F). **Copy when done** is on by default and puts each
+  finished note on the clipboard.
+- **Crash-safe**: the WAV header is rewritten every 5 s, and every change
+  to `notes.json` is atomic, with a `.bak` copy. After a crash, a recording
+  that was cut off is repaired and transcribed at the next launch. A
+  recording made while no model was ready is also transcribed once one
+  is ready.
+- Closing the window stops recording and lets the last transcription
+  finish before the app quits.
+
+Performance on this machine: Parakeet v3 transcribed 19 s of speech in
+0.8 s on 4 CPU threads.
+
+## Where things live
+
+Everything is inside the Flatpak's own folder,
+`~/.var/app/cc.x0t.VoicePad/data/voicepad/`:
+
+| | |
+| --- | --- |
+| `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
+| `recordings/*.wav` | 16 kHz mono 16-bit audio, one file per note |
+| `models/<archive>/` | downloaded speech models |
+| `settings.json` | model, *Copy when done*, *Record when opened* |
+
+`flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
+
+## Sandbox permissions
+
+| | why |
+| --- | --- |
+| `--socket=pulseaudio` | microphone and playback (PipeWire's PulseAudio server) |
+| `--share=network` | the one-time model download from GitHub Releases |
+| `--socket=wayland`, `--socket=fallback-x11`, `--device=dri`, `--share=ipc` | the window |
+
+The app has no access to your files outside its own folder.
+
+## Layout
+
+```
+cc.x0t.VoicePad.yml   Flatpak manifest (GNOME 51 runtime, Python 3.14 wheels pinned by sha256)
+build.sh              build + install + bundle
+data/                 .desktop, AppStream metainfo, icon
+voicepad/
+  main.py             entry point; --feed for headless runs
+  window.py           GTK 4 / libadwaita UI
+  session.py          recording pipeline (RecordingController.kt core)
+  detector.py         Silero VAD (SpeechDetector.kt)
+  chunks.py           ChunkPlanner.kt
+  engine.py           SherpaEngine.kt + AutoEngine.kt
+  models.py           EngineChoice.kt + ModelManager.kt
+  notes.py            Note/NoteStore schema, WAV writing and repair
+  audio.py            GStreamer microphone capture and playback
+```
+
+## Testing without a microphone
+
+`--feed` sends a 16 kHz mono WAV through the same path the microphone uses
+(frames → VAD → commits → note) and prints the note as JSON:
+
+```bash
+flatpak run cc.x0t.VoicePad --feed ~/.var/app/cc.x0t.VoicePad/cache/speech.wav
+```
+
+The file has to be somewhere the sandbox can read, such as the app's own
+cache folder.
+
+Two environment variables help with development:
+
+- `VOICEPAD_MIC_FILE=x.wav` plays a WAV in real time in place of the
+  microphone.
+- `VOICEPAD_SCREENSHOT=a.png:5,b.png:12` saves the window at those seconds,
+  then closes it.
+
+For a run without building, use the runtime's Python with the wheels unpacked
+somewhere on `PYTHONPATH`:
+
+```bash
+flatpak run --command=python3 --own-name=cc.x0t.VoicePad --socket=wayland --socket=pulseaudio \
+  --device=dri --filesystem=$PWD --env=PYTHONPATH=/path/to/wheels:$PWD org.gnome.Platform//51 -m voicepad.main
+```
+
+## Not in the Linux version yet
+
+Translation (ML Kit has no Linux equivalent), conversation mode, speaker
+separation, background-voices mode, revision history UI, archive, the G1
+glasses, keyboard mode and the on-device LLM. The note schema leaves room
+for all of them.
+
+x86_64 only for now. aarch64 would need the matching wheels added to the
+manifest.
+
+## Building on a nearly full disk
+
+OSTree, which Flatpak uses for storage, refuses to write when a disk has less
+than 3% free. That is 30 GB on a 1 TB drive. `build.sh` creates its own build
+repository with a fixed 1 GB floor, so the build still works.

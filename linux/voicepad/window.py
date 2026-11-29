@@ -1,0 +1,574 @@
+"""The VoicePad window (GTK 4 + libadwaita)."""
+
+import os
+import threading
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
+
+from . import APP_ID, VERSION, models, paths  # noqa: E402
+from .audio import Microphone, Player  # noqa: E402
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
+from .session import PREVIEW_SECONDS, Listener, Session, join_text  # noqa: E402
+from .settings import Settings  # noqa: E402
+
+CSS = """
+.recording-frame { box-shadow: inset 0 0 0 3px @destructive_bg_color; }
+.note { padding: 12px 14px; }
+.note.live { border: 2px solid alpha(@destructive_bg_color, 0.6); }
+.note .text { font-size: 1.05em; }
+.preview { opacity: 0.6; font-style: italic; }
+.meta { font-size: 0.85em; opacity: 0.65; }
+.record-button { min-width: 64px; min-height: 64px; border-radius: 9999px; }
+.record-button image { -gtk-icon-size: 28px; }
+.rec-dot { color: @destructive_bg_color; }
+.bottom-bar { padding: 10px 16px 14px 16px; }
+.elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
+"""
+
+
+def _fmt_duration(seconds: float) -> str:
+    s = int(round(seconds))
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def _fmt_date(ms: int) -> str:
+    t = time.localtime(ms / 1000)
+    today = time.localtime()
+    if t.tm_yday == today.tm_yday and t.tm_year == today.tm_year:
+        return time.strftime("Today %H:%M", t)
+    return time.strftime("%a %d %b %Y, %H:%M", t)
+
+
+class _UiListener(Listener):
+    """Moves session callbacks onto the GTK main loop."""
+
+    def __init__(self, win: "VoicePadWindow"):
+        self.win = win
+
+    def on_level(self, level):
+        self.win.level = level
+
+    def on_note_started(self, note_id):
+        GLib.idle_add(self.win.on_note_started, note_id)
+
+    def on_segment(self, note_id, text):
+        GLib.idle_add(self.win.on_segment, note_id, text)
+
+    def on_preview(self, note_id, text):
+        GLib.idle_add(self.win.on_preview, note_id, text)
+
+    def on_note_finished(self, note_id, text):
+        GLib.idle_add(self.win.on_note_finished, note_id, text)
+
+    def on_note_changed(self, note_id):
+        GLib.idle_add(self.win.refresh)
+
+    def on_engine_state(self, state, progress, message):
+        GLib.idle_add(self.win.on_engine_state, state, progress, message)
+
+
+class VoicePadWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application):
+        super().__init__(application=app, title="VoicePad", default_width=520, default_height=760)
+        self.settings = Settings()
+        self.store = NoteStore()
+        self.store.recover_after_restart()
+        self.level = 0.0
+        self.live: dict[str, list[str]] = {}
+        self.preview: dict[str, str] = {}
+        self.started_at: float | None = None
+        self.part = 0
+        self.engine_state = ("loading", 0.0, "")
+        self.query = ""
+        self.player = Player(lambda: GLib.idle_add(self.refresh))
+        self.mic = Microphone(self._on_frames, lambda msg: GLib.idle_add(self._mic_failed, msg))
+
+        self._build()
+        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), _UiListener(self))
+        self.refresh()
+        GLib.timeout_add(80, self._tick)
+        GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
+        self.connect("close-request", self._on_close)
+        self.set_focus(self.record_button)
+        if self.settings.record_on_open:
+            self.start_recording()
+
+    # --- layout -------------------------------------------------------------
+
+    def _build(self):
+        self.toasts = Adw.ToastOverlay()
+        self.view = Adw.ToolbarView()
+        self.toasts.set_child(self.view)
+        self.set_content(self.toasts)
+
+        header = Adw.HeaderBar()
+        self.title = Adw.WindowTitle(title="VoicePad", subtitle="Not recording")
+        header.set_title_widget(self.title)
+
+        self.model_button = Gtk.MenuButton(label=self.settings.engine.short_name,
+                                           tooltip_text="Speech model")
+        self.model_button.set_popover(self._model_popover())
+        header.pack_start(self.model_button)
+
+        menu = Gio.Menu()
+        menu.append("Copy when done", "win.copy-when-done")
+        menu.append("Record when opened", "win.record-on-open")
+        section = Gio.Menu()
+        section.append("Open notes folder", "win.open-folder")
+        section.append("Keyboard shortcuts", "win.shortcuts")
+        section.append("About VoicePad", "win.about")
+        menu.append_section(None, section)
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text="Menu"))
+
+        self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
+        header.pack_end(self.search_button)
+        self.view.add_top_bar(header)
+
+        self.search_bar = Gtk.SearchBar()
+        entry = Gtk.SearchEntry(placeholder_text="Search notes", hexpand=True)
+        entry.connect("search-changed", self._on_search)
+        self.search_bar.set_child(Adw.Clamp(child=entry, maximum_size=640))
+        self.search_bar.connect_entry(entry)
+        self.search_button.bind_property("active", self.search_bar, "search-mode-enabled",
+                                         GObject.BindingFlags.BIDIRECTIONAL)
+        self.view.add_top_bar(self.search_bar)
+
+        self.banner = Adw.Banner(revealed=False)
+        self.banner.connect("button-clicked", lambda *_: self.session.set_engine(self.settings.engine))
+        self.view.add_top_bar(self.banner)
+
+        self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                                margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+        self.scroller.set_child(Adw.Clamp(child=self.list_box, maximum_size=760))
+        self.empty = Adw.StatusPage(icon_name="audio-input-microphone-symbolic", title="Say something",
+                                    description="Speech is transcribed on this computer as you talk. "
+                                                "Pauses split it into sentences; nothing leaves the device.",
+                                    vexpand=True)
+        self.stack = Gtk.Stack()
+        self.stack.add_named(self.scroller, "notes")
+        self.stack.add_named(self.empty, "empty")
+        self.view.set_content(self.stack)
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
+        row = Gtk.CenterBox()
+        self.elapsed = Gtk.Label(label="", css_classes=["elapsed"], width_chars=7, xalign=0)
+        row.set_start_widget(self.elapsed)
+        self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
+        self.record_button.connect("clicked", lambda *_: self.toggle_recording())
+        row.set_center_widget(self.record_button)
+        self.split_button = Gtk.Button(icon_name="edit-cut-symbolic", css_classes=["circular", "flat"],
+                                       tooltip_text="Split: end this note and start the next (Ctrl+Enter)",
+                                       valign=Gtk.Align.CENTER)
+        self.split_button.connect("clicked", lambda *_: self.split())
+        row.set_end_widget(self.split_button)
+        bottom.append(row)
+        self.meter = Gtk.LevelBar(min_value=0, max_value=1)
+        bottom.append(self.meter)
+        self.state_label = Gtk.Label(label="Not recording", css_classes=["dim-label"])
+        bottom.append(self.state_label)
+        self.view.add_bottom_bar(bottom)
+
+        self._actions()
+        self._update_record_ui()
+
+    def _actions(self):
+        copy = Gio.SimpleAction.new_stateful("copy-when-done", None, GLib.Variant.new_boolean(self.settings.copy_when_done))
+        copy.connect("change-state", self._toggle_setting, "copy_when_done")
+        self.add_action(copy)
+        rec = Gio.SimpleAction.new_stateful("record-on-open", None, GLib.Variant.new_boolean(self.settings.record_on_open))
+        rec.connect("change-state", self._toggle_setting, "record_on_open")
+        self.add_action(rec)
+        for name, fn in [("open-folder", self._open_folder), ("about", self._about), ("shortcuts", self._shortcuts),
+                         ("record", lambda *_: self.toggle_recording()), ("split", lambda *_: self.split()),
+                         ("search", lambda *_: self.search_button.set_active(not self.search_button.get_active()))]:
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", fn)
+            self.add_action(a)
+        app = self.get_application()
+        app.set_accels_for_action("win.record", ["<Ctrl>r"])
+        app.set_accels_for_action("win.split", ["<Ctrl>Return"])
+        app.set_accels_for_action("win.search", ["<Ctrl>f"])
+        app.set_accels_for_action("window.close", ["<Ctrl>w", "<Ctrl>q"])
+
+    def _toggle_setting(self, action, value, attr):
+        action.set_state(value)
+        setattr(self.settings, attr, value.get_boolean())
+
+    def _model_popover(self) -> Gtk.Popover:
+        pop = Gtk.Popover()
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"],
+                          margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        self._model_rows = {}
+        for choice in models.CHOICES:
+            row = Adw.ActionRow(title=choice.display_name, activatable=True, use_markup=False)
+            check = Gtk.Image(icon_name="object-select-symbolic")
+            row.add_suffix(check)
+            row.connect("activated", self._pick_model, choice, pop)
+            box.append(row)
+            self._model_rows[choice.key] = (row, check)
+        scroller = Gtk.ScrolledWindow(child=box, propagate_natural_height=True, max_content_height=520,
+                                      min_content_width=380, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        pop.set_child(scroller)
+        pop.connect("show", lambda *_: self._update_model_rows())
+        return pop
+
+    def _update_model_rows(self):
+        for choice in models.CHOICES:
+            row, check = self._model_rows[choice.key]
+            have = "Downloaded" if models.is_installed(choice) else f"~{choice.size_mb} MB download"
+            row.set_subtitle(f"{choice.languages} · {have}")
+            check.set_visible(choice == self.settings.engine)
+
+    def _pick_model(self, _row, choice, pop):
+        pop.popdown()
+        if choice == self.settings.engine:
+            return
+        self.settings.engine = choice
+        self.model_button.set_label(choice.short_name)
+        self.session.set_engine(choice)
+
+    # --- recording ----------------------------------------------------------
+
+    def toggle_recording(self):
+        if self.session.recording:
+            self.stop_recording()
+        else:
+            self.start_recording()
+
+    def start_recording(self):
+        if self.session.recording:
+            return
+        self.part = 0
+        self.session.start()
+        try:
+            self.mic.start()
+        except Exception as e:  # noqa: BLE001
+            self._mic_failed(str(e))
+            return
+        self.started_at = time.monotonic()
+        self._update_record_ui()
+
+    def stop_recording(self):
+        self.mic.stop()
+        self.session.stop()
+        self.started_at = None
+        self.level = 0.0
+        self._update_record_ui()
+        self.refresh()
+
+    def split(self):
+        if not self.session.recording:
+            return
+        before = self.session.current_note
+        if self.session.split() == before:
+            self.toast("Nothing said yet, so nothing to split off")
+        else:
+            self.part += 1
+        self.refresh()
+
+    def _on_frames(self, frames):
+        self.session.feed(frames)
+
+    def _mic_failed(self, message):
+        self.stop_recording()
+        self.toast(f"Microphone unavailable: {message}")
+
+    def _update_record_ui(self):
+        rec = self.session.recording if hasattr(self, "session") else False
+        self.record_button.set_icon_name("media-playback-stop-symbolic" if rec else "media-record-symbolic")
+        if rec:
+            self.record_button.add_css_class("destructive-action")
+            self.record_button.remove_css_class("rec-dot")
+            self.view.add_css_class("recording-frame")
+            self.state_label.set_label("Recording — click ■ to stop")
+        else:
+            self.record_button.remove_css_class("destructive-action")
+            self.record_button.add_css_class("rec-dot")
+            self.view.remove_css_class("recording-frame")
+            self.state_label.set_label("Not recording")
+            self.elapsed.set_label("")
+            self.title.set_subtitle(self._engine_subtitle())
+        self.split_button.set_sensitive(rec)
+
+    def _engine_subtitle(self) -> str:
+        state, _, message = self.engine_state
+        return message if state in ("downloading", "loading", "error") else "Not recording"
+
+    def _tick(self):
+        self.meter.set_value(self.level)
+        if self.started_at is not None:
+            el = _fmt_duration(time.monotonic() - self.started_at)
+            self.elapsed.set_label(el)
+            part = f" · part {self.part + 1}" if self.part else ""
+            self.title.set_subtitle(f"● REC {el}{part}")
+        return True
+
+    def _preview_tick(self):
+        if self.session.recording:
+            self.session.preview_tick()
+        return True
+
+    # --- session events (main loop) ----------------------------------------
+
+    def on_note_started(self, note_id):
+        self.live[note_id] = []
+        self.refresh()
+
+    def on_segment(self, note_id, text):
+        self.live.setdefault(note_id, []).append(text)
+        self.preview.pop(note_id, None)
+        self.refresh()
+
+    def on_preview(self, note_id, text):
+        if text:
+            self.preview[note_id] = text
+            self.refresh()
+
+    def on_note_finished(self, note_id, text):
+        self.live.pop(note_id, None)
+        self.preview.pop(note_id, None)
+        if text and self.settings.copy_when_done:
+            self.copy(text, "Copied to clipboard")
+        self.refresh()
+
+    def on_engine_state(self, state, progress, message):
+        self.engine_state = (state, progress, message)
+        if state == "downloading":
+            self.banner.set_title(message)
+            self.banner.set_button_label(None)
+            self.banner.set_revealed(True)
+        elif state == "error":
+            self.banner.set_title(message)
+            self.banner.set_button_label("Retry")
+            self.banner.set_revealed(True)
+        else:
+            self.banner.set_revealed(False)
+        if not self.session.recording:
+            self.title.set_subtitle(self._engine_subtitle())
+
+    # --- notes list ---------------------------------------------------------
+
+    def _on_search(self, entry):
+        self.query = entry.get_text().strip().lower()
+        self.refresh()
+
+    def refresh(self):
+        at_bottom = self._at_bottom()
+        # Rebuilding destroys a focused (selectable) label; park focus first.
+        focus = self.get_focus()
+        if focus is not None and focus.is_ancestor(self.list_box):
+            self.record_button.grab_focus()
+        child = self.list_box.get_first_child()
+        while child:
+            nxt = child.get_next_sibling()
+            self.list_box.remove(child)
+            child = nxt
+        notes = self.store.all()
+        notes.sort(key=lambda n: (not n.get("pinned"), n["createdAt"] if not n.get("pinned") else -(n.get("pinnedAt") or 0)))
+        shown = 0
+        for n in notes:
+            live = n["id"] in self.live
+            text = join_text(self.live[n["id"]]) if live else (current_text(n) or n.get("partialText") or "")
+            if self.query and self.query not in text.lower() and self.query not in _fmt_date(n["createdAt"]).lower():
+                continue
+            self.list_box.append(self._note_card(n, text, live))
+            shown += 1
+        self.stack.set_visible_child_name("notes" if shown else "empty")
+        if self.query and not shown:
+            self.empty.set_title("No matches")
+            self.empty.set_description(None)
+        if at_bottom and not self.query:
+            GLib.idle_add(self._scroll_to_bottom)
+
+    def _at_bottom(self) -> bool:
+        adj = self.scroller.get_vadjustment()
+        return adj.get_value() + adj.get_page_size() >= adj.get_upper() - 40
+
+    def _scroll_to_bottom(self):
+        adj = self.scroller.get_vadjustment()
+        adj.set_value(adj.get_upper())
+
+    def _note_card(self, n: dict, text: str, live: bool) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card", "note"])
+        if live:
+            card.add_css_class("live")
+        label = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, css_classes=["text"],
+                          wrap_mode=Pango.WrapMode.WORD_CHAR)
+        if text:
+            card.append(label)
+        preview = self.preview.get(n["id"]) if live else None
+        if preview:
+            card.append(Gtk.Label(label=preview, wrap=True, xalign=0, css_classes=["preview"]))
+        if live and not text and not preview:
+            card.append(Gtk.Label(label="Listening…", xalign=0, css_classes=["preview"]))
+        elif not live and not text and n.get("status") == DONE:
+            card.append(Gtk.Label(label="No speech detected", xalign=0, css_classes=["preview"]))
+
+        status = n.get("status")
+        bits = [_fmt_date(n["createdAt"])]
+        if n.get("durationSeconds"):
+            bits.append(_fmt_duration(n["durationSeconds"]))
+        revs = n.get("revisions") or []
+        if revs and revs[-1].get("engine"):
+            bits.append(revs[-1]["engine"])
+        if n.get("pinned"):
+            bits.insert(0, "📌")
+        if live and status == RECORDING:
+            bits.append("recording")
+        elif status in (PENDING, IN_PROGRESS) or (live and status != DONE):
+            bits.append("transcribing…")
+        elif status == FAILED:
+            bits.append("failed — " + (n.get("lastError") or "will retry"))
+        footer = Gtk.Box(spacing=4)
+        footer.append(Gtk.Label(label=" · ".join(bits), xalign=0, hexpand=True, wrap=True, css_classes=["meta"]))
+
+        if not live:
+            if text:
+                copy = Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat", "circular"], tooltip_text="Copy")
+                copy.connect("clicked", lambda *_: self.copy(text, "Copied"))
+                footer.append(copy)
+            audio = self.store.audio_path(n)
+            if audio and audio.exists():
+                playing = self.player.playing == n["id"]
+                play = Gtk.Button(icon_name="media-playback-stop-symbolic" if playing else "media-playback-start-symbolic",
+                                  css_classes=["flat", "circular"], tooltip_text="Stop" if playing else "Play")
+                play.connect("clicked", self._play, n["id"], str(audio))
+                footer.append(play)
+            more = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat", "circular"], tooltip_text="More")
+            menu = Gio.Menu()
+            group = Gio.SimpleActionGroup()
+            items = [("pin", "Unpin" if n.get("pinned") else "Pin", self._pin)]
+            if audio and audio.exists():
+                items.append(("retranscribe", f"Transcribe again ({self.settings.engine.short_name})", self._retranscribe))
+            items.append(("delete", "Delete", self._delete))
+            for name, title, fn in items:
+                a = Gio.SimpleAction.new(name, None)
+                a.connect("activate", lambda *_a, fn=fn, nid=n["id"]: fn(nid))
+                group.add_action(a)
+                menu.append(title, f"note.{name}")
+            more.insert_action_group("note", group)
+            more.set_menu_model(menu)
+            footer.append(more)
+        card.append(footer)
+        return card
+
+    def _play(self, _button, nid, path):
+        if self.player.playing == nid:
+            self.player.stop()
+        else:
+            self.player.play(path, nid)
+        self.refresh()
+
+    def _pin(self, nid):
+        n = self.store.get(nid)
+        pinned = not n.get("pinned")
+        self.store.update(nid, pinned=pinned, pinnedAt=int(time.time() * 1000) if pinned else None)
+        self.refresh()
+
+    def _retranscribe(self, nid):
+        self.session.retranscribe(nid)
+        self.toast("Transcribing again…")
+
+    def _delete(self, nid):
+        if self.player.playing == nid:
+            self.player.stop()
+        self.store.delete(nid)
+        self.refresh()
+        self.toast("Note deleted")
+
+    # --- misc ---------------------------------------------------------------
+
+    def copy(self, text: str, message: str):
+        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(text))
+        self.toast(message)
+
+    def toast(self, message: str):
+        self.toasts.add_toast(Adw.Toast(title=message, timeout=2))
+
+    def _open_folder(self, *_):
+        Gtk.FileLauncher.new(Gio.File.new_for_path(str(paths.data_dir()))).launch(self, None, None, None)
+
+    def _about(self, *_):
+        Adw.AboutDialog(
+            application_name="VoicePad", application_icon=APP_ID, version=VERSION,
+            developer_name="Stephen Komae", website="https://github.com/skomae/voicepad",
+            comments="On-device voice notes. Speech is transcribed on this computer with sherpa-onnx "
+                     "(Parakeet, SenseVoice, Whisper); audio and text never leave it.",
+            license_type=Gtk.License.UNKNOWN,
+        ).present(self)
+
+    def _shortcuts(self, *_):
+        dialog = Adw.Dialog(title="Keyboard shortcuts", content_width=360)
+        group = Adw.PreferencesGroup(margin_top=12, margin_bottom=18, margin_start=18, margin_end=18)
+        for keys, what in [("Ctrl+R", "Record / stop"), ("Ctrl+Enter", "Split"), ("Ctrl+F", "Search notes"),
+                           ("Ctrl+Q", "Quit")]:
+            row = Adw.ActionRow(title=what)
+            row.add_suffix(Gtk.Label(label=keys, css_classes=["dim-label"]))
+            group.add(row)
+        tv = Adw.ToolbarView(content=group)
+        tv.add_top_bar(Adw.HeaderBar())
+        dialog.set_child(tv)
+        dialog.present(self)
+
+    def _on_close(self, *_):
+        """Stops recording and lets the last transcription finish before quitting;
+        anything unfinished is picked up again at the next launch."""
+        app = self.get_application()
+        if self.session.recording:
+            self.stop_recording()
+        self.player.stop()
+        app.hold()
+        self.set_visible(False)
+
+        def finish():
+            done = threading.Event()
+            threading.Thread(target=lambda: (self.session.wait_idle(), done.set()), daemon=True).start()
+            done.wait(timeout=60)
+            GLib.idle_add(lambda: (app.release(), app.quit()))
+
+        threading.Thread(target=finish, daemon=True).start()
+        return False
+
+
+class VoicePadApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.connect("activate", self._activate)
+
+    def _activate(self, *_):
+        win = self.get_active_window()
+        if win is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_string(CSS)
+            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                      Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            win = VoicePadWindow(self)
+            shot = os.environ.get("VOICEPAD_SCREENSHOT")
+            if shot:  # development aid: "a.png:3,b.png:9" saves each, then closes
+                for item in shot.split(","):
+                    path, _, delay = item.partition(":")
+                    GLib.timeout_add(int(float(delay or 5) * 1000), _screenshot, win, path)
+                last = max(float(i.partition(":")[2] or 5) for i in shot.split(","))
+                GLib.timeout_add(int(last * 1000) + 500, lambda: win.close() and False)
+        win.present()
+
+
+def _screenshot(win: Gtk.Widget, path: str):
+    paintable = Gtk.WidgetPaintable.new(win)
+    w, h = win.get_width(), win.get_height()
+    snap = Gtk.Snapshot()
+    paintable.snapshot(snap, w, h)
+    node = snap.to_node()
+    if node is not None:
+        win.get_native().get_renderer().render_texture(node, None).save_to_png(path)
+    return False
+
+
+def run(argv) -> int:
+    return VoicePadApp().run(argv)

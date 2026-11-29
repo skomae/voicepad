@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>cc.x0t.VoicePad</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>VoicePad</name>
+  <summary>On-device voice notes</summary>
+  <developer id="cc.x0t">
+    <name>Stephen Komae</name>
+  </developer>
+  <description>
+    <p>
+      Recording starts the moment VoicePad opens. Speech is transcribed on this
+      computer into live text as you talk; silence is trimmed and pauses split
+      it into sentences. Audio and text never leave the device.
+    </p>
+    <ul>
+      <li>Parakeet v3 (25 European languages), SenseVoice (Mandarin, Cantonese, Japanese, Korean), and Whisper models, downloaded once</li>
+      <li>Live preview of the sentence in progress</li>
+      <li>Split a note at any instant without stopping the microphone</li>
+      <li>Notes with their audio: play, copy, pin, search, transcribe again</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">cc.x0t.VoicePad.desktop</launchable>
+  <url type="homepage">https://github.com/skomae/voicepad</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <internet>first-run</internet>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-11-29">
+      <description>
+        <p>First Linux release: record, live text, split, notes.</p>
+      </description>
+    </release>
+  </releases>
+</component>

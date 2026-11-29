@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=VoicePad
+GenericName=Voice Notes
+Comment=On-device voice notes: speech is transcribed on this computer as you talk
+Exec=voicepad
+Icon=cc.x0t.VoicePad
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Utility;
+Keywords=voice;notes;dictation;transcribe;speech;recorder;parakeet;whisper;
+StartupNotify=true
+SingleMainWindow=true
