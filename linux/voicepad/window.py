@@ -3,6 +3,7 @@
 import os
 import threading
 import time
+from collections import deque
 
 import gi
 
@@ -44,14 +45,75 @@ def _fmt_date(ms: int) -> str:
     return time.strftime("%a %d %b %Y, %H:%M", t)
 
 
+class Waveform(Gtk.DrawingArea):
+    """A scrolling strip of loudness bars, newest at the right, so you can see
+    the microphone is hearing you. Bars turn red while the voice detector
+    hears speech; quiet noise stays grey."""
+
+    BAR, GAP = 3, 2
+    STEP = 50  # ms of audio per bar
+
+    def __init__(self):
+        super().__init__(content_height=40, hexpand=True)
+        self._bars: deque[tuple[float, bool]] = deque(maxlen=400)
+        self._peak, self._speech = 0.0, False
+        self.set_draw_func(self._draw)
+        self._timer = None
+
+    def push(self, level: float, speech: bool):
+        """Any thread: folds a block of audio into the bar being built."""
+        self._peak = max(self._peak, level)
+        self._speech = self._speech or speech
+
+    def start(self):
+        self._bars.clear()
+        if self._timer is None:
+            self._timer = GLib.timeout_add(self.STEP, self._advance)
+
+    def stop(self):
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+        self._bars.clear()
+        self.queue_draw()
+
+    def _advance(self):
+        self._bars.append((self._peak, self._speech))
+        self._peak, self._speech = 0.0, False
+        self.queue_draw()
+        return True
+
+    def _draw(self, _area, cr, width, height):
+        fg = self.get_color()
+        mid = height / 2
+        step = self.BAR + self.GAP
+        count = width // step
+        bars = list(self._bars)[-count:]
+        # Before any audio (or when stopped): a faint baseline.
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.15)
+        cr.rectangle(0, mid - 0.5, width, 1)
+        cr.fill()
+        x = width - len(bars) * step
+        for level, speech in bars:
+            # Speech sits around 0.5–0.8 on this scale; stretch it to fill the strip.
+            h = max(2.0, min(1.0, max(0.0, (level - 0.25) / 0.6)) * height)
+            if speech:
+                cr.set_source_rgba(0.88, 0.11, 0.14, 0.95)
+            else:
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.45)
+            cr.rectangle(x, mid - h / 2, self.BAR, h)
+            cr.fill()
+            x += step
+
+
 class _UiListener(Listener):
     """Moves session callbacks onto the GTK main loop."""
 
     def __init__(self, win: "VoicePadWindow"):
         self.win = win
 
-    def on_level(self, level):
-        self.win.level = level
+    def on_level(self, level, speech):
+        self.win.waveform.push(level, speech)
 
     def on_note_started(self, note_id):
         GLib.idle_add(self.win.on_note_started, note_id)
@@ -78,7 +140,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.settings = Settings()
         self.store = NoteStore()
         self.store.recover_after_restart()
-        self.level = 0.0
         self.live: dict[str, list[str]] = {}
         self.preview: dict[str, str] = {}
         self.started_at: float | None = None
@@ -168,8 +229,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.split_button.connect("clicked", lambda *_: self.split())
         row.set_end_widget(self.split_button)
         bottom.append(row)
-        self.meter = Gtk.LevelBar(min_value=0, max_value=1)
-        bottom.append(self.meter)
+        self.waveform = Waveform()
+        bottom.append(self.waveform)
         self.state_label = Gtk.Label(label="Not recording", css_classes=["dim-label"])
         bottom.append(self.state_label)
         self.view.add_bottom_bar(bottom)
@@ -254,13 +315,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self._mic_failed(str(e))
             return
         self.started_at = time.monotonic()
+        self.waveform.start()
         self._update_record_ui()
 
     def stop_recording(self):
         self.mic.stop()
         self.session.stop()
         self.started_at = None
-        self.level = 0.0
+        self.waveform.stop()
         self._update_record_ui()
         self.refresh()
 
@@ -303,7 +365,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
         return message if state in ("downloading", "loading", "error") else "Not recording"
 
     def _tick(self):
-        self.meter.set_value(self.level)
         if self.started_at is not None:
             el = _fmt_duration(time.monotonic() - self.started_at)
             self.elapsed.set_label(el)

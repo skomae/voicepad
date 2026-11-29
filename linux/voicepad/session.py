@@ -28,7 +28,7 @@ KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
 
 class Listener:
-    def on_level(self, level: float): ...
+    def on_level(self, level: float, speech: bool): ...
     def on_note_started(self, note_id: str): ...
     def on_segment(self, note_id: str, text: str): ...
     def on_preview(self, note_id: str, text: str): ...
@@ -161,18 +161,21 @@ class Session:
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
+        level = 0.0
         if samples.size:
             rms = float(np.sqrt(np.mean(samples * samples)))
             db = 20 * np.log10(max(rms, 1e-6))
-            self.listener.on_level(min(1.0, max(0.0, (db + 60) / 60)))
+            level = min(1.0, max(0.0, (db + 60) / 60))
         with self._lock:
             rec = self._current
             if rec is None:
+                self.listener.on_level(level, False)
                 return
             rec.wav.write(samples)
             rec.buffer.append(samples)
             for span in self._detector.feed(samples):
                 self._commit(rec, span)
+            self.listener.on_level(level, self._detector.in_speech)
             if not self._detector.in_speech:
                 # Silence is never needed again beyond what the detector may
                 # still backdate a starting utterance to.
