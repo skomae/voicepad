@@ -70,12 +70,18 @@ class Settings:
 
     # Automatic clean-up, with the Android app's keys.
     def cleanup_age(self, action: str) -> "cleanup.AutoAge":
-        return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), cleanup.OFF)
+        return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), _CLEANUP_DEFAULTS[action])
 
     def set_cleanup_age(self, action: str, age: "cleanup.AutoAge"):
         self._set(_CLEANUP_KEYS[action], age.key)
 
 
+# Until changed: empty notes go at once, recordings after an hour, nothing is compressed.
+_CLEANUP_DEFAULTS = {
+    cleanup.DELETE_EMPTY: cleanup.AGE_BY_KEY["NOW"],
+    cleanup.DELETE_AUDIO: cleanup.AGE_BY_KEY["HOURS_1"],
+    cleanup.COMPRESS: cleanup.OFF,
+}
 _CLEANUP_KEYS = {
     cleanup.DELETE_EMPTY: "autoDeleteEmpty",
     cleanup.DELETE_AUDIO: "autoDeleteAudio",

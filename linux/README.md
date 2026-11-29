@@ -62,7 +62,8 @@ Flathub automatically.
   "No speech detected" notes, delete audio while keeping the text, or
   compress audio to Opus (~a tenth of the size; it still plays and
   transcribes). Each one acts after a delay you choose: Off, immediately, 1 h,
-  3 h, 24 h, 7 or 30 days. It runs at launch and every 15 minutes. Notes
+  3 h, 24 h, 7 or 30 days. By default empty notes are deleted immediately,
+  audio after 1 hour, and nothing is compressed. It runs at launch and every 15 minutes. Notes
   that are recording or transcribing are never touched, pinned notes keep
   their audio, and compression waits while you record.
 - **Crash-safe**: the WAV header is rewritten every 5 s, and every change
