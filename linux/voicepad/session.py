@@ -17,8 +17,9 @@ import numpy as np
 from . import SAMPLE_RATE, autosplit, models
 from . import engine as engines
 from .chunks import LONGEST_PAUSES, plan
+from .cleanup import load_audio
 from .detector import SpeechDetector
-from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note, read_wav
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note
 
 PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
 PREVIEW_SECONDS = 1.2                # live preview tick
@@ -315,7 +316,7 @@ class Session:
             return
         self.store.update(note_id, status=IN_PROGRESS, attempts=note.get("attempts", 0) + 1)
         self.listener.on_note_changed(note_id)
-        samples = read_wav(path)
+        samples = load_audio(path)
         det = SpeechDetector(self._vad_path)
         spans = []
         for at in range(0, samples.size, SAMPLE_RATE):

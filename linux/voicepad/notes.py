@@ -114,6 +114,15 @@ class NoteStore:
             self._notes = [n for n in self._notes if n["id"] != nid]
             self._save()
 
+    def delete_audio(self, nid: str):
+        """Deletes the recording and keeps the note and its text."""
+        with self._lock:
+            for n in self._notes:
+                if n["id"] == nid and n.get("audioFileName"):
+                    (self.recordings / n["audioFileName"]).unlink(missing_ok=True)
+                    n["audioFileName"] = None
+            self._save()
+
     def audio_path(self, note: dict) -> Path | None:
         name = note.get("audioFileName")
         return self.recordings / name if name else None

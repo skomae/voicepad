@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import APP_ID, VERSION, autosplit, models, paths  # noqa: E402
+from . import APP_ID, VERSION, autosplit, cleanup, models, paths  # noqa: E402
 from .audio import Microphone, Player  # noqa: E402
 from .paste import Typist  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
@@ -160,6 +160,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self._update_auto_button()
         if self.settings.paste_when_done:
             self.typist.connect(self._paste_connected)
+        self._cleaning = False
+        GLib.idle_add(self.run_cleanup)
+        GLib.timeout_add(cleanup.INTERVAL_MS, lambda: self.run_cleanup() or True)
         self.refresh()
         GLib.timeout_add(80, self._tick)
         GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
@@ -189,6 +192,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         menu.append("Copy when done", "win.copy-when-done")
         menu.append("Record when opened", "win.record-on-open")
         section = Gio.Menu()
+        section.append("Preferences", "win.preferences")
         section.append("Open notes folder", "win.open-folder")
         section.append("Keyboard shortcuts", "win.shortcuts")
         section.append("About VoicePad", "win.about")
@@ -284,7 +288,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         rec = Gio.SimpleAction.new_stateful("record-on-open", None, GLib.Variant.new_boolean(self.settings.record_on_open))
         rec.connect("change-state", self._toggle_setting, "record_on_open")
         self.add_action(rec)
-        for name, fn in [("open-folder", self._open_folder), ("about", self._about), ("shortcuts", self._shortcuts),
+        for name, fn in [("preferences", self._preferences), ("open-folder", self._open_folder), ("about", self._about), ("shortcuts", self._shortcuts),
                          ("record", lambda *_: self.toggle_recording()), ("split", lambda *_: self.split()),
                          ("search", lambda *_: self.search_button.set_active(not self.search_button.get_active()))]:
             a = Gio.SimpleAction.new(name, None)
@@ -462,12 +466,134 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.copy(text, "Copied to clipboard")
         if text and was_live and self.settings.paste_when_done:
             self._paste(text)
+        # "Delete audio: immediately" drops the recording the moment it has its text.
+        if text and self.settings.cleanup_age(cleanup.DELETE_AUDIO) == cleanup.AGE_BY_KEY["NOW"]:
+            note = self.store.get(note_id)
+            if note and not note.get("pinned") and note.get("status") == DONE and self.player.playing != note_id:
+                self.store.delete_audio(note_id)
         self.refresh()
+
+    # --- automatic clean-up --------------------------------------------------
+
+    def run_cleanup(self):
+        """Deletes empty notes, deletes or compresses old audio, per Preferences.
+        Runs in the background; compression waits while recording."""
+        if self._cleaning:
+            return
+        ages = {a: self.settings.cleanup_age(a) for a in (cleanup.DELETE_EMPTY, cleanup.DELETE_AUDIO, cleanup.COMPRESS)}
+        if all(age == cleanup.OFF for age in ages.values()):
+            return
+        busy = set(self.live) | {self.session.current_note, self.player.playing} - {None}
+        recording = self.session.recording
+        self._cleaning = True
+
+        def work():
+            changed = 0
+            try:
+                now = int(time.time() * 1000)
+                for n in cleanup.select(self.store.all(), cleanup.DELETE_EMPTY, ages[cleanup.DELETE_EMPTY], now, busy):
+                    self.store.delete(n["id"])
+                    changed += 1
+                # "Immediately" is applied as each note finishes, not to the whole library at once.
+                if ages[cleanup.DELETE_AUDIO].key != "NOW":
+                    for n in cleanup.select(self.store.all(), cleanup.DELETE_AUDIO, ages[cleanup.DELETE_AUDIO], now, busy):
+                        self.store.delete_audio(n["id"])
+                        changed += 1
+                if not recording:
+                    for n in cleanup.select(self.store.all(), cleanup.COMPRESS, ages[cleanup.COMPRESS], now, busy):
+                        wav = self.store.audio_path(n)
+                        try:
+                            out = cleanup.compress(wav)
+                        except Exception as e:  # noqa: BLE001 — leave the WAV, try again next time
+                            print(f"compress {wav.name}: {e}")
+                            continue
+                        self.store.update(n["id"], audioFileName=out.name)
+                        wav.unlink(missing_ok=True)
+                        changed += 1
+            finally:
+                GLib.idle_add(self._cleanup_done, changed)
+
+        threading.Thread(target=work, name="cleanup", daemon=True).start()
+
+    def _cleanup_done(self, changed):
+        self._cleaning = False
+        if changed:
+            self.refresh()
+
+    def _preferences(self, *_):
+        dialog = Adw.PreferencesDialog(title="Preferences")
+        page = Adw.PreferencesPage()
+
+        clean = Adw.PreferencesGroup(
+            title="Automatic clean-up",
+            description="Runs when VoicePad opens and every 15 minutes while it's open. Notes still "
+                        "recording or being transcribed are never touched.")
+        labels = Gtk.StringList.new([a.label for a in cleanup.AGES])
+        for action, title, detail in [
+            (cleanup.DELETE_EMPTY, "Delete \u201cNo speech detected\u201d notes after",
+             "Removes the note and its audio permanently. Pinned notes are kept."),
+            (cleanup.DELETE_AUDIO, "Delete audio after",
+             "Keeps the note and its text; the recording is deleted permanently. "
+             "\u201cImmediately\u201d removes it as soon as the note has its text. Pinned notes keep theirs."),
+            (cleanup.COMPRESS, "Compress audio after",
+             "Shrinks recordings to about a tenth of their size; notes still play and can be "
+             "transcribed again. Each file is checked before the original is removed."),
+        ]:
+            row = Adw.ComboRow(title=title, subtitle=detail, model=labels, subtitle_lines=0)
+            row.set_selected(cleanup.AGES.index(self.settings.cleanup_age(action)))
+            row.connect("notify::selected", self._cleanup_changed, action)
+            clean.add(row)
+        page.add(clean)
+
+        paste = Adw.PreferencesGroup(title="Paste when done", description=self.PASTE_EXPLAINER)
+        switch = Adw.SwitchRow(title="Type finished notes into the app you're using")
+        self.paste_button.bind_property("active", switch, "active",
+                                        GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+        paste.add(switch)
+        page.add(paste)
+
+        dialog.add(page)
+        dialog.present(self)
+
+    def _cleanup_changed(self, row, _pspec, action):
+        self.settings.set_cleanup_age(action, cleanup.AGES[row.get_selected()])
+        self.run_cleanup()
 
     # --- paste when done ----------------------------------------------------
 
+    PASTE_EXPLAINER = (
+        "To paste a finished note into the app you're using, VoicePad has to type it there.\n\n"
+        "VoicePad is a Flatpak, sandboxed away from your other windows, and on Wayland no app can send "
+        "keystrokes to another window, or put text on the clipboard while it's in the background. "
+        "The one supported way through the sandbox is GNOME's Remote Desktop portal, so GNOME will "
+        "next ask whether VoicePad may control this computer remotely.\n\n"
+        "VoicePad asks for the keyboard only: no screen sharing and no mouse. It types each finished "
+        "note followed by a space, and nothing else. GNOME remembers your answer. Turn the button off "
+        "to stop; flatpak permission-reset cc.x0t.VoicePad revokes it."
+    )
+
     def _toggle_paste(self, button):
         on = button.get_active()
+        if on and not self.typist.connected and not self.settings.paste_token:
+            # First time: say why a remote-desktop prompt is about to appear.
+            dialog = Adw.AlertDialog(heading="Let VoicePad type into other apps?", body=self.PASTE_EXPLAINER)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("continue", "Continue")
+            dialog.set_response_appearance("continue", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("continue")
+            dialog.set_close_response("cancel")
+            dialog.connect("response", self._paste_explained)
+            dialog.present(self)
+            return
+        self._set_paste(on)
+
+    def _paste_explained(self, _dialog, response):
+        if response == "continue":
+            self._set_paste(True)
+        else:
+            self.paste_button.set_active(False)
+
+    def _set_paste(self, on: bool):
         self.settings.paste_when_done = on
         if on:
             if not self.typist.connected:
@@ -553,8 +679,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["card", "note"])
         if live:
             card.add_css_class("live")
-        label = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, css_classes=["text"],
+        label = Gtk.Label(label=text, wrap=True, xalign=0, css_classes=["text"],
                           wrap_mode=Pango.WrapMode.WORD_CHAR)
+        if text and not live:
+            # Click anywhere on a finished note to copy it (buttons keep their own clicks).
+            click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+            click.connect("released", lambda g, n_press, *_: n_press == 1 and self.copy(text, "Copied"))
+            card.add_controller(click)
+            card.set_cursor_from_name("pointer")
+            label.set_tooltip_text("Click to copy")
         if text:
             card.append(label)
         preview = self.preview.get(n["id"]) if live else None
@@ -570,10 +703,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
         if n.get("durationSeconds"):
             bits.append(_fmt_duration(n["durationSeconds"]))
         revs = n.get("revisions") or []
-        if revs and revs[-1].get("engine"):
+        if revs and revs[-1].get("source") == "EDIT":
+            bits.append("edited")
+        elif revs and revs[-1].get("engine"):
             bits.append(revs[-1]["engine"])
-        if n.get("pinned"):
-            bits.insert(0, "📌")
         if live and status == RECORDING:
             bits.append("recording")
         elif status in (PENDING, IN_PROGRESS) or (live and status != DONE):
@@ -588,6 +721,16 @@ class VoicePadWindow(Adw.ApplicationWindow):
                 copy = Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat", "circular"], tooltip_text="Copy")
                 copy.connect("clicked", lambda *_: self.copy(text, "Copied"))
                 footer.append(copy)
+            if text or status == DONE:
+                edit = Gtk.Button(icon_name="document-edit-symbolic", css_classes=["flat", "circular"],
+                                  tooltip_text="Edit")
+                edit.connect("clicked", lambda *_, nid=n["id"]: self._edit(nid))
+                footer.append(edit)
+            pinned = bool(n.get("pinned"))
+            pin = Gtk.ToggleButton(icon_name="view-pin-symbolic", active=pinned, css_classes=["flat", "circular"],
+                                   tooltip_text="Unpin" if pinned else "Pin to the top")
+            pin.connect("toggled", lambda *_, nid=n["id"]: self._pin(nid))
+            footer.append(pin)
             audio = self.store.audio_path(n)
             if audio and audio.exists():
                 playing = self.player.playing == n["id"]
@@ -598,7 +741,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
             more = Gtk.MenuButton(icon_name="view-more-symbolic", css_classes=["flat", "circular"], tooltip_text="More")
             menu = Gio.Menu()
             group = Gio.SimpleActionGroup()
-            items = [("pin", "Unpin" if n.get("pinned") else "Pin", self._pin)]
+            items = []
+            original = next((r for r in revs if r.get("source") in ("TRANSCRIPTION", "RETRANSCRIPTION")), None)
+            if revs and revs[-1].get("source") == "EDIT" and original:
+                items.append(("restore", "Restore the transcribed text", self._restore))
             if audio and audio.exists():
                 items.append(("retranscribe", f"Transcribe again ({self.settings.engine.short_name})", self._retranscribe))
             items.append(("delete", "Delete", self._delete))
@@ -625,6 +771,51 @@ class VoicePadWindow(Adw.ApplicationWindow):
         pinned = not n.get("pinned")
         self.store.update(nid, pinned=pinned, pinnedAt=int(time.time() * 1000) if pinned else None)
         self.refresh()
+
+    def _edit(self, nid):
+        """Opens the note's text for correcting; saving keeps the old text as a revision."""
+        note = self.store.get(nid)
+        if note is None:
+            return
+        dialog = Adw.Dialog(title="Edit note", content_width=520, content_height=360)
+        buffer = Gtk.TextBuffer(text=current_text(note) or note.get("partialText") or "")
+        view = Gtk.TextView(buffer=buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=12, bottom_margin=12,
+                            left_margin=12, right_margin=12, css_classes=["text"])
+
+        def save(*_):
+            text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
+            dialog.close()
+            if text != current_text(note):
+                self.store.add_revision(nid, text, "EDIT")
+                self.refresh()
+                self.toast("Note saved")
+            return True
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, key, _code, mods: save() if key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+                     and mods & Gdk.ModifierType.CONTROL_MASK else False)
+        view.add_controller(keys)
+        header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: dialog.close())
+        header.pack_start(cancel)
+        save_button = Gtk.Button(label="Save", css_classes=["suggested-action"], tooltip_text="Save (Ctrl+Enter)")
+        save_button.connect("clicked", save)
+        header.pack_end(save_button)
+        tv = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=view, vexpand=True))
+        tv.add_top_bar(header)
+        dialog.set_child(tv)
+        dialog.set_focus(view)
+        dialog.present(self)
+
+    def _restore(self, nid):
+        note = self.store.get(nid)
+        revs = (note or {}).get("revisions") or []
+        latest = next((r for r in reversed(revs) if r.get("source") in ("TRANSCRIPTION", "RETRANSCRIPTION")), None)
+        if latest:
+            self.store.add_revision(nid, latest["text"], "RESTORE", latest.get("engine"), latest.get("language"))
+            self.refresh()
+            self.toast("Transcribed text restored")
 
     def _retranscribe(self, nid):
         self.session.retranscribe(nid)

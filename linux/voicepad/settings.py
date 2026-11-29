@@ -2,7 +2,7 @@
 
 import json
 
-from . import autosplit, models, paths
+from . import autosplit, cleanup, models, paths
 
 
 class Settings:
@@ -67,3 +67,17 @@ class Settings:
     @paste_token.setter
     def paste_token(self, value: str):
         self._set("pasteRestoreToken", value)
+
+    # Automatic clean-up, with the Android app's keys.
+    def cleanup_age(self, action: str) -> "cleanup.AutoAge":
+        return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), cleanup.OFF)
+
+    def set_cleanup_age(self, action: str, age: "cleanup.AutoAge"):
+        self._set(_CLEANUP_KEYS[action], age.key)
+
+
+_CLEANUP_KEYS = {
+    cleanup.DELETE_EMPTY: "autoDeleteEmpty",
+    cleanup.DELETE_AUDIO: "autoDeleteAudio",
+    cleanup.COMPRESS: "autoCompress",
+}

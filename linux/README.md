@@ -52,9 +52,19 @@ Flathub automatically.
   clipboard. GNOME asks once; the grant is remembered
   (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
   window, and notes you transcribe again aren't typed at all.
-- **Notes**: play, copy, pin, delete, *Transcribe again* with the current
-  model, and search (Ctrl+F). **Copy when done** is on by default and puts each
+- **Notes**: click a note to copy it. Each note has buttons to edit, pin
+  (pinned notes stay at the top) and play. The ⋮ menu has *Transcribe again*
+  with the current model, *Restore the transcribed text* after an edit, and
+  delete. Search with Ctrl+F. An edit is saved as a new revision, so the
+  transcribed text is kept. **Copy when done** is on by default and puts each
   finished note on the clipboard.
+- **Automatic clean-up** (menu → Preferences), from the Android app: delete
+  "No speech detected" notes, delete audio while keeping the text, or
+  compress audio to Opus (~a tenth of the size; it still plays and
+  transcribes). Each one acts after a delay you choose: Off, immediately, 1 h,
+  3 h, 24 h, 7 or 30 days. It runs at launch and every 15 minutes. Notes
+  that are recording or transcribing are never touched, pinned notes keep
+  their audio, and compression waits while you record.
 - **Crash-safe**: the WAV header is rewritten every 5 s, and every change
   to `notes.json` is atomic, with a `.bak` copy. After a crash, a recording
   that was cut off is repaired and transcribed at the next launch. A
@@ -74,9 +84,9 @@ Everything is inside the Flatpak's own folder,
 | | |
 | --- | --- |
 | `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
-| `recordings/*.wav` | 16 kHz mono 16-bit audio, one file per note |
+| `recordings/*.wav`, `*.opus` | 16 kHz mono audio, one file per note (`.opus` once compressed) |
 | `models/<archive>/` | downloaded speech models |
-| `settings.json` | model, auto-split, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened* |
+| `settings.json` | model, auto-split, clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened* |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
