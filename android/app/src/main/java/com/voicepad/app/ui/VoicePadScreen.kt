@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.mutableIntStateOf
@@ -151,6 +152,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val terms = remember(query) { NoteSearch.terms(query) }
 
     val showLive = state.isRecording || state.recordingNoteId != null
+    // OLED captions take the whole screen: no bars, no notes, only the words and
+    // a small way out. Everything else in this screen steps aside.
+    val immersiveCaptions = state.captionView && state.captionOled && showLive && !searching
     val listState = rememberLazyListState()
     val needingText = visibleNotes.count { it.needsTranscription }
     val itemCount = (if (needingText > 0) 1 else 0) +
@@ -166,7 +170,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     fun copy(text: String) {
         copyToClipboard(context, text)
         if (controller.sendToKeyboardIfConnected(text)) {
-            Toast.makeText(context, "Copied and typing on ${state.transmitHost ?: "the paired device"}", Toast.LENGTH_SHORT).show()
+            Quiet.toast(context, "Copied and typing on ${state.transmitHost ?: "the paired device"}")
         }
     }
 
@@ -214,7 +218,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
 
     Scaffold(
         topBar = {
-          Column {
+          if (!immersiveCaptions) Column {
             if (searchActive) {
                 SearchBar(
                     query = query,
@@ -243,17 +247,16 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                         ModelSwitcher(controller, state, onBar, compact, onMoreModels = { showSettings = true })
                     },
                     actions = {
-                        if (!compact) {
-                            IconButton(onClick = { controller.setBackgroundVoices(!state.backgroundVoices) }) {
-                                Icon(
-                                    if (state.backgroundVoices) Icons.Default.Hearing else Icons.Outlined.HearingDisabled,
-                                    contentDescription = if (state.backgroundVoices) "Background voices on" else "Background voices off",
-                                    tint = if (state.backgroundVoices && !recording) MaterialTheme.colorScheme.primary else onBar,
-                                )
+                        if (state.captionView) {
+                            // Caption mode is on: the CC button takes the conversation
+                            // button's place, and opens the black OLED field.
+                            IconButton(onClick = { controller.setCaptionOled(true) }) {
+                                Icon(Icons.Default.ClosedCaption, contentDescription = "OLED captions", tint = onBar)
                             }
-                        }
-                        IconButton(onClick = { conversation.open() }) {
-                            Icon(Icons.Default.Translate, contentDescription = "Conversation mode")
+                        } else {
+                            IconButton(onClick = { conversation.open() }) {
+                                Icon(Icons.Default.Translate, contentDescription = "Conversation mode")
+                            }
                         }
                         KeyboardButton(controller, state, onRecordingBar = recording, onTypeLatest = {
                             val latest = notes.filter { !it.archived && it.currentText.isNotBlank() }
@@ -261,7 +264,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                             if (latest != null) {
                                 controller.typeNote(latest.id)
                             } else {
-                                Toast.makeText(context, "No note to type yet.", Toast.LENGTH_SHORT).show()
+                                Quiet.toast(context, "No note to type yet.")
                             }
                         })
                         IconButton(onClick = { searchActive = true }) {
@@ -278,13 +281,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                             }
                             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
                                 if (compact) {
-                                    // In a small window these live here instead of on the bar.
-                                    DropdownMenuItem(
-                                        text = { Text("Background voices") },
-                                        leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
-                                        trailingIcon = { Switch(checked = state.backgroundVoices, onCheckedChange = null) },
-                                        onClick = { controller.setBackgroundVoices(!state.backgroundVoices) },
-                                    )
+                                    // In a small window this lives here instead of on the bar.
                                     DropdownMenuItem(
                                         text = { Text("Settings") },
                                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
@@ -292,11 +289,36 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     )
                                     HorizontalDivider()
                                 }
+                                if (state.activeEngine == RecordingController.BACKGROUND_ENGINE) {
+                                    // Room capture is Whisper turbo's job, so this toggle only
+                                    // exists while Whisper is the model in use.
+                                    DropdownMenuItem(
+                                        text = { Text("Background voices") },
+                                        leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
+                                        trailingIcon = { Switch(checked = state.backgroundVoices, onCheckedChange = null) },
+                                        onClick = { controller.setBackgroundVoices(!state.backgroundVoices) },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Caption view") },
                                     leadingIcon = { Icon(Icons.Default.ClosedCaption, contentDescription = null) },
                                     trailingIcon = { Switch(checked = state.captionView, onCheckedChange = null) },
                                     onClick = { controller.setCaptionView(!state.captionView) },
+                                )
+                                if (state.captionView) {
+                                    // The CC button takes the conversation button's place in
+                                    // the bar, so that mode lives here instead.
+                                    DropdownMenuItem(
+                                        text = { Text("Conversation mode") },
+                                        leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null) },
+                                        onClick = { overflowOpen = false; conversation.open() },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Separate speakers") },
+                                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                    trailingIcon = { Switch(checked = state.separateSpeakers, onCheckedChange = null) },
+                                    onClick = { controller.setSeparateSpeakers(!state.separateSpeakers) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Archived notes (${archivedNotes.size})") },
@@ -313,6 +335,16 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null) },
                                     onClick = { overflowOpen = false; showExport = true },
                                 )
+                                if (state.activeEngine != RecordingController.BACKGROUND_ENGINE) {
+                                    // Room capture runs on Whisper turbo, which is slow: switching
+                                    // to it is one deliberate action, not a toggle on the bar.
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Switch to Whisper for background noise") },
+                                        leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
+                                        onClick = { overflowOpen = false; controller.useWhisperForBackgroundNoise() },
+                                    )
+                                }
                             }
                         }
                     },
@@ -321,9 +353,16 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             KeyboardModeStrip(state)
           }
         },
-        bottomBar = { RecordBar(controller, state, compact) },
+        bottomBar = { if (!immersiveCaptions) RecordBar(controller, state, compact) },
     ) { padding ->
-        Box(
+        if (immersiveCaptions) {
+            CaptionStage(
+                controller = controller,
+                state = state,
+                earlier = otherNotes.filter { it.currentText.isNotBlank() }.sortedBy { it.createdAt }.takeLast(8),
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else Box(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
@@ -344,7 +383,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 CaptionStage(
                     controller = controller,
                     state = state,
-                    earlier = otherNotes.filter { it.currentText.isNotBlank() }.sortedBy { it.createdAt }.takeLast(3),
+                    earlier = otherNotes.filter { it.currentText.isNotBlank() }.sortedBy { it.createdAt }.takeLast(8),
                     modifier = Modifier.fillMaxSize(),
                 )
             } else LazyColumn(
@@ -701,14 +740,6 @@ private fun RecordingTitle(state: RecordingController.UiState, compact: Boolean)
             maxLines = 1,
             softWrap = false,
         )
-        if (state.partNumber > 1) {
-            Text(
-                if (compact) " · ${state.partNumber}" else "  · part ${state.partNumber}",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
     }
 }
 
@@ -847,7 +878,7 @@ fun EngineStatusBadge(
 fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     clipboard.setPrimaryClip(ClipData.newPlainText("VoicePad", text))
-    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+    Quiet.toast(context, "Copied")
 }
 
 /** Used to keep bubbles from spanning the full width. */

@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
+import com.voicepad.app.conversation.CaptionLines
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteSearch
@@ -308,6 +309,37 @@ private fun PinyinLine(pinyin: String, color: Color, highlightTerms: List<String
 }
 
 /**
+ * A note's words. When the note tells speakers apart ("Speaker 1: …" paragraphs), each
+ * one gets its speaker's colour and name above it, the way conversation mode shows
+ * turns; otherwise the text is drawn as it always was.
+ */
+@Composable
+private fun CaptionBodyText(text: String, color: Color, highlightTerms: List<String>) {
+    val lines = remember(text) { CaptionLines.parse(text) }
+    if (lines.none { it.speaker != null }) {
+        Text(highlighted(text, highlightTerms), color = color)
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        lines.forEach { line ->
+            val speakerColor = line.speaker?.let { SpeakerColors[it % SpeakerColors.size] }
+            Column {
+                val label = line.label
+                if (label != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(5.dp).background(speakerColor ?: color, CircleShape))
+                        Spacer(Modifier.width(5.dp))
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = speakerColor ?: color)
+                    }
+                    Spacer(Modifier.height(1.dp))
+                }
+                Text(highlighted(line.text, highlightTerms), color = color)
+            }
+        }
+    }
+}
+
+/**
  * The transcript and, for speech that wasn't English, its romanisation
  * (pinyin for Mandarin) and English translation. Side by side when there's
  * room (landscape, tablets), stacked on a phone held upright.
@@ -330,7 +362,7 @@ internal fun TextWithTranslation(
         TextSimilarity.nearlySame(translation.english, text)
     ) {
         Column {
-            Text(highlighted(text, highlightTerms), color = color)
+            CaptionBodyText(text, color, highlightTerms)
             pinyin?.let { PinyinLine(it, color, highlightTerms) }
         }
         return
@@ -338,7 +370,7 @@ internal fun TextWithTranslation(
     val original: @Composable () -> Unit = {
         Column {
             translation.language?.let { LanguageLabel(LanguageTags.displayName(it), color) }
-            Text(highlighted(text, highlightTerms), color = color)
+            CaptionBodyText(text, color, highlightTerms)
             pinyin?.let { PinyinLine(it, color, highlightTerms) }
         }
     }
@@ -538,8 +570,7 @@ fun LiveBubble(state: RecordingController.UiState) {
             if (state.isRecording) {
                 PulsingDot(size = 8.dp, color = recordingColor(state))
                 Text(
-                    "Live" + (if (state.partNumber > 1) " · part ${state.partNumber}" else "") +
-                        (if (state.keyboardMode) " · keyboard mode" else ""),
+                    "Live" + (if (state.keyboardMode) " · keyboard mode" else ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = recordingColor(state),
                 )

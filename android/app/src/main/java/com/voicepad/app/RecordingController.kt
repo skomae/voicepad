@@ -3,7 +3,7 @@ package com.voicepad.app
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.widget.Toast
+import com.voicepad.app.ui.Quiet
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
@@ -159,6 +159,10 @@ class RecordingController(
         val captionView: Boolean = false,
         /** Caption view's text size, in sp. */
         val captionTextSize: Int = DEFAULT_CAPTION_SIZE,
+        /** OLED captions: a black field with rainbow shimmering text and almost nothing else. */
+        val captionOled: Boolean = false,
+        /** Refresh-rate cap while OLED captions show; VRR screens may drop to it and save power. */
+        val captionHz: Int = DEFAULT_CAPTION_HZ,
         /** Tell voices apart in notes: a new "Speaker N:" paragraph when someone else talks. */
         val separateSpeakers: Boolean = false,
         /** The voice model behind [separateSpeakers], while it downloads/loads or if it failed; null once ready or unused. */
@@ -230,6 +234,9 @@ class RecordingController(
         private const val SILENT_PEAK = 0.01f
         const val DEFAULT_CAPTION_SIZE = 34
         val CAPTION_SIZES = 22..72
+        /** How often the screen redraws in OLED caption mode, in Hz. */
+        const val DEFAULT_CAPTION_HZ = 60
+        val CAPTION_HZ = 5..120
         private const val AUTO_CLEANUP_INTERVAL_MS = 15 * 60 * 1000L
         /**
          * Most robust to distant, noisy speech: in testing with echo and
@@ -279,6 +286,7 @@ class RecordingController(
             separateSpeakers = prefs.getBoolean("separateSpeakers", false),
             captionView = prefs.getBoolean("captionView", false),
             captionTextSize = prefs.getInt("captionTextSize", DEFAULT_CAPTION_SIZE),
+            captionHz = prefs.getInt("captionHz", DEFAULT_CAPTION_HZ).coerceIn(CAPTION_HZ),
             inputDevices = inputs.devices.value,
             selectedInputKey = prefs.getString("inputDevice", null),
             llmEnabled = prefs.getBoolean("llmEnabled", false),
@@ -452,6 +460,16 @@ class RecordingController(
     }
 
     /**
+     * "Switch to Whisper for background noise": room capture from now on. Whisper
+     * turbo is far slower than the quick models, so it is offered as one deliberate
+     * action here rather than a toggle in the top bar.
+     */
+    fun useWhisperForBackgroundNoise() {
+        setBackgroundVoices(true)
+        if (_state.value.engineChoice != BACKGROUND_ENGINE) setEngineChoice(BACKGROUND_ENGINE)
+    }
+
+    /**
      * Quick switcher: use [choice] from now on. Picking a regular model turns
      * background voices off; picking the background model turns it on.
      */
@@ -487,6 +505,19 @@ class RecordingController(
         val clamped = size.coerceIn(CAPTION_SIZES)
         prefs.edit { putInt("captionTextSize", clamped) }
         _state.update { it.copy(captionTextSize = clamped) }
+    }
+
+    /** OLED captions: black field, pastel ripple, the bare minimum else. A mode for the
+     *  recording (the CC button in the top bar opens it), not a setting, so it is not kept. */
+    fun setCaptionOled(enabled: Boolean) {
+        _state.update { it.copy(captionOled = enabled) }
+    }
+
+    /** How often OLED captions redraw (and cap the display's refresh rate at the same time). */
+    fun setCaptionHz(hz: Int) {
+        val clamped = hz.coerceIn(CAPTION_HZ)
+        prefs.edit { putInt("captionHz", clamped) }
+        _state.update { it.copy(captionHz = clamped) }
     }
 
     /**
@@ -550,9 +581,9 @@ class RecordingController(
             prefs.edit { putBoolean("setupOffered", true) }
             _state.update { it.copy(showSetup = false, preload = PreloadStatus.Idle) }
             if (failures.isEmpty()) {
-                Toast.makeText(context, "Models are ready to use offline.", Toast.LENGTH_SHORT).show()
+                toast("Models are ready to use offline.")
             } else {
-                Toast.makeText(context, "Some models couldn't be downloaded.", Toast.LENGTH_LONG).show()
+                toast("Some models couldn't be downloaded.", long = true)
             }
             appBecameActive()
         }
@@ -920,15 +951,13 @@ class RecordingController(
         // Auto-send applies to every finished recording, copied or not.
         val typing = sendToKeyboardIfConnected(text, noteId)
         if (copy || typing) {
-            Toast.makeText(
-                context,
+            toast(
                 when {
                     copy && typing -> "Transcript copied and typing on the keyboard"
                     typing -> "Typing the transcript on the keyboard"
                     else -> "Transcript copied to clipboard"
                 },
-                Toast.LENGTH_SHORT,
-            ).show()
+            )
         }
     }
 
@@ -1778,7 +1807,11 @@ class RecordingController(
         return true
     }
 
-    private fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    /** A short message over the app. Silenced in caption view and OLED captions: there
+     *  the words are the whole screen, and a toast across them is a distraction. */
+    private fun toast(message: String, long: Boolean = false) {
+        Quiet.toast(context, message, long)
+    }
 
     /** Types a note's current text, saving the LLM rewrite so it can be shown with the note. */
     /**

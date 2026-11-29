@@ -272,9 +272,21 @@ Requires JDK 17+ and the Android SDK (platform 36).
 ```sh
 cd android
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleNext         # "VPNext": a test build that installs beside the real app
 ./gradlew assembleRelease      # signed with the debug key unless the env vars below are set
 ./gradlew testDebugUnitTest    # recovery, search, pinning, mic naming, pinyin, translation and conversation tests
 ```
+
+`assembleNext` builds the same code as **VPNext** (`com.voicepad.app.next`,
+debug signed). Its own app id means it installs next to the release-signed
+VoicePad on the same phone — a local build can never replace that one, because
+the signatures differ, and uninstalling to make room would delete its notes.
+Use it for anything you want to try on your own phone. Debug builds also accept
+`--es voicepad.demoCaption 'text'` on the launch intent to show the caption view
+with that text, for screenshots without speaking. Keep the quotes *inside* the
+shell command (`adb shell "am start … --es voicepad.demoCaption 'Two. Sentences.'"`),
+or only the first word reaches the app; the seed is dropped the moment real words
+arrive, and the caption view headlines only the newest sentence of it.
 
 The sherpa-onnx library (`app/libs/sherpa-onnx-2.0.3.aar`) is downloaded
 automatically from GitHub Releases on the first build.

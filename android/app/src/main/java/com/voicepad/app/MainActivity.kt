@@ -24,6 +24,7 @@ import com.voicepad.app.conversation.ConversationController
 import com.voicepad.app.ui.ConversationScreen
 import com.voicepad.app.ui.CrashReportDialog
 import com.voicepad.app.ui.CrashGuardDialog
+import com.voicepad.app.ui.DemoCaption
 import com.voicepad.app.ui.VoicePadScreen
 import com.voicepad.app.ui.VoicePadTheme
 import kotlinx.coroutines.launch
@@ -57,16 +58,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Debug builds only: `am start --es voicepad.demoCaption "…"` shows the caption
+        // view with that text, so screenshots need no speech. See [DemoCaption].
+        if (BuildConfig.DEBUG) {
+            intent.getStringExtra("voicepad.demoCaption")?.takeIf { it.isNotBlank() }?.let {
+                DemoCaption.text = it
+                controller.setCaptionView(true)
+            }
+        }
         enableEdgeToEdge()
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
             val dark = state.themeMode.isDark()
+            // OLED captions are black whatever the theme, so their bars need light icons too.
+            val blackField = dark || (state.captionView && state.captionOled &&
+                (state.isRecording || state.recordingNoteId != null))
             // Status/navigation bar icons follow the app's theme, not the phone's.
-            LaunchedEffect(dark) {
+            LaunchedEffect(blackField) {
                 enableEdgeToEdge(
-                    statusBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+                    statusBarStyle = if (blackField) SystemBarStyle.dark(Color.TRANSPARENT)
                     else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-                    navigationBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+                    navigationBarStyle = if (blackField) SystemBarStyle.dark(Color.TRANSPARENT)
                     else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                 )
             }

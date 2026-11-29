@@ -28,6 +28,31 @@ object CaptionLines {
             .filter { it.text.isNotEmpty() }
 
     /**
+     * Breaks a paragraph into sentences so the caption view can headline just the
+     * last thing said: people talk for minutes without a paragraph break, and the
+     * whole paragraph as the headline would keep every word on screen at once.
+     * Abbreviations that end in a mark but are not a sentence ("Dr.") stay joined.
+     */
+    fun sentences(line: Line): List<Line> {
+        val text = line.text
+        val out = mutableListOf<String>()
+        val current = StringBuilder()
+        for ((i, c) in text.withIndex()) {
+            current.append(c)
+            val ends = c in ".!?…。！？"
+            val boundary = i == text.lastIndex || text[i + 1].isWhitespace()
+            // "Dr." or "e.g" have no inner space; a real sentence nearly always does.
+            val longEnough = current.any { it.isWhitespace() } || current.length >= 8
+            if (ends && boundary && longEnough) {
+                current.toString().trim().takeIf { it.isNotEmpty() }?.let { out += it }
+                current.clear()
+            }
+        }
+        current.toString().trim().takeIf { it.isNotEmpty() }?.let { out += it }
+        return if (out.size <= 1) listOf(line) else out.map { Line(line.speaker, it) }
+    }
+
+    /**
      * Where the words still arriving begin in [text]: the last [words] words, or for
      * Chinese and Japanese (no spaces) the last [chars] characters. Everything before
      * it has settled and is drawn dimmer.

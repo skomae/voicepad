@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
 import kotlinx.coroutines.delay
@@ -55,9 +57,21 @@ import androidx.compose.material3.IconButton
 
 @Composable
 fun RecordBar(controller: RecordingController, state: RecordingController.UiState, compact: Boolean = false) {
+    // Wider than tall (a handheld on its side, a tablet on a stand): there is room across,
+    // not up and down, so the bar becomes one strip instead of three stacked rows.
+    val configuration = LocalConfiguration.current
+    val wide = configuration.screenWidthDp > configuration.screenHeightDp
     // Small windows: smaller button and less spacing.
-    val button = if (compact) 64.dp else 80.dp
-    val inner = if (compact) 52.dp else 64.dp
+    val button = when {
+        wide -> 54.dp
+        compact -> 64.dp
+        else -> 80.dp
+    }
+    val inner = when {
+        wide -> 42.dp
+        compact -> 52.dp
+        else -> 64.dp
+    }
     var level by remember { mutableFloatStateOf(0f) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -71,88 +85,142 @@ fun RecordBar(controller: RecordingController, state: RecordingController.UiStat
     }
 
     Surface(tonalElevation = 3.dp) {
-        Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = if (compact) 6.dp else 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            state.errorMessage?.let {
-                Text(
-                    it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clickable { controller.dismissError() },
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
-            ) {
-                Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    val started = state.startedAt
-                    Text(
-                        if (state.isRecording && started != null) {
-                            DateUtils.formatElapsedTime(((now - started) / 1000).coerceAtLeast(0))
-                        } else {
-                            "--:--"
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    LevelMeter(if (state.isRecording) level else 0f, Modifier.padding(top = 4.dp))
+        if (wide) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                state.errorMessage?.let { message ->
+                    ErrorLine(message) { controller.dismissError() }
                 }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(button)
-                        .semantics { contentDescription = if (state.isRecording) "Stop recording" else "Start recording" }
-                        .clip(CircleShape)
-                        .clickable { controller.toggle() },
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    if (state.isRecording) {
-                        Box(
-                            Modifier
-                                .size(button)
-                                .scale(1f + level * 0.3f)
-                                .background(recordingColor(state).copy(alpha = 0.22f), CircleShape)
-                        )
-                        Box(Modifier.size(inner).background(recordingColor(state), CircleShape))
-                        Box(Modifier.size(inner * 0.38f).background(Color.White, RoundedCornerShape(5.dp)))
-                    } else {
-                        // Idle looks clearly different: an outlined ring with a red dot, like a camera.
-                        Box(Modifier.size(inner).border(4.dp, MaterialTheme.colorScheme.outline, CircleShape))
-                        Box(Modifier.size(inner * 0.7f).background(recordingColor(state), CircleShape))
+                    RecordButton(controller, state, level, button, inner)
+                    Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ElapsedText(state, now)
+                        LevelMeter(if (state.isRecording) level else 0f, Modifier.padding(top = 2.dp))
                     }
+                    Text(
+                        statusText(state, terse = true),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SplitButton(controller, state, Modifier)
                 }
-
-                // Split: tap for a new note now; drag up or long-press for auto-split.
-                // Sits on the same baseline as the level meter, so the scissors and the
-                // bars read as one row of controls either side of the button.
-                SplitButton(
-                    controller,
-                    state,
-                    Modifier.align(Alignment.Bottom).offset(y = if (compact) 4.dp else 6.dp),
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = if (compact) 6.dp else 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                state.errorMessage?.let { message ->
+                    ErrorLine(message) { controller.dismissError() }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
+                ) {
+                    Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ElapsedText(state, now)
+                        LevelMeter(if (state.isRecording) level else 0f, Modifier.padding(top = 4.dp))
+                    }
+                    RecordButton(controller, state, level, button, inner)
+                    // Split: tap for a new note now; drag up or long-press for auto-split.
+                    // Sits on the same baseline as the level meter, so the scissors and the
+                    // bars read as one row of controls either side of the button.
+                    SplitButton(
+                        controller,
+                        state,
+                        Modifier.align(Alignment.Bottom).offset(y = if (compact) 4.dp else 6.dp),
+                    )
+                }
+                Text(
+                    statusText(state, terse = compact),
+                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = if (compact) 2.dp else 6.dp, start = 12.dp, end = 12.dp),
                 )
             }
-            val auto = state.autoSplit.badge
-            Text(
-                when {
-                    state.isRecording && compact ->
-                        (if (state.keyboardMode) "Recording \u2192 keyboard" else "Recording") + (if (auto != null) " · $auto auto" else "") + (if (state.backgroundVoices) " · bg voices" else "")
-                    state.isRecording ->
-                        (if (state.keyboardMode) "Recording \u2192 keyboard" else "Recording") + (if (state.partNumber > 1) " · part ${state.partNumber}" else "") +
-                            (if (state.backgroundVoices) " · background voices" else "") +
-                            (if (auto != null) " · auto-split $auto" else "") + " — tap ■ to stop"
-                    compact -> "Not recording"
-                    else -> "Not recording — tap ● to start"
-                },
-                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = if (compact) 2.dp else 6.dp, start = 12.dp, end = 12.dp),
+        }
+    }
+}
+
+/** Recording state and its badges in one line; [terse] drops the tap hints. */
+private fun statusText(state: RecordingController.UiState, terse: Boolean): String {
+    val auto = state.autoSplit.badge
+    val recording = if (state.keyboardMode) "Recording \u2192 keyboard" else "Recording"
+    return when {
+        state.isRecording && terse ->
+            recording + (if (auto != null) " · $auto auto" else "") +
+                (if (state.backgroundVoices) " · bg voices" else "")
+        state.isRecording ->
+            recording + (if (state.backgroundVoices) " · background voices" else "") +
+                (if (auto != null) " · auto-split $auto" else "") + " — tap ■ to stop"
+        terse -> "Not recording"
+        else -> "Not recording — tap ● to start"
+    }
+}
+
+@Composable
+private fun ElapsedText(state: RecordingController.UiState, now: Long) {
+    val started = state.startedAt
+    Text(
+        if (state.isRecording && started != null) {
+            DateUtils.formatElapsedTime(((now - started) / 1000).coerceAtLeast(0))
+        } else {
+            "--:--"
+        },
+        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+        color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun ErrorLine(message: String, onDismiss: () -> Unit) {
+    Text(
+        message,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).clickable { onDismiss() },
+    )
+}
+
+/** The round record/stop button, with the ring that moves with the voice while recording. */
+@Composable
+private fun RecordButton(
+    controller: RecordingController,
+    state: RecordingController.UiState,
+    level: Float,
+    button: Dp,
+    inner: Dp,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(button)
+            .semantics { contentDescription = if (state.isRecording) "Stop recording" else "Start recording" }
+            .clip(CircleShape)
+            .clickable { controller.toggle() },
+    ) {
+        if (state.isRecording) {
+            Box(
+                Modifier
+                    .size(button)
+                    .scale(1f + level * 0.3f)
+                    .background(recordingColor(state).copy(alpha = 0.22f), CircleShape)
             )
+            Box(Modifier.size(inner).background(recordingColor(state), CircleShape))
+            Box(Modifier.size(inner * 0.38f).background(Color.White, RoundedCornerShape(5.dp)))
+        } else {
+            // Idle looks clearly different: an outlined ring with a red dot, like a camera.
+            Box(Modifier.size(inner).border(4.dp, MaterialTheme.colorScheme.outline, CircleShape))
+            Box(Modifier.size(inner * 0.7f).background(recordingColor(state), CircleShape))
         }
     }
 }

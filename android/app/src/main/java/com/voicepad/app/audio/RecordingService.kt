@@ -98,7 +98,6 @@ class RecordingService : Service() {
     private data class NotificationModel(
         val recording: Boolean,
         val startedAt: Long?,
-        val part: Int,
         val background: Boolean,
         val finishing: Int,
         val latest: String,
@@ -107,7 +106,6 @@ class RecordingService : Service() {
             fun from(s: RecordingController.UiState) = NotificationModel(
                 recording = s.isRecording,
                 startedAt = s.startedAt,
-                part = s.partNumber,
                 background = s.backgroundVoices,
                 finishing = s.finishingCount,
                 latest = s.liveText.takeLast(300),
@@ -131,7 +129,6 @@ class RecordingService : Service() {
         if (s.isRecording) {
             val title = buildString {
                 append("Recording")
-                if (s.partNumber > 1) append(" · part ${s.partNumber}")
                 if (s.backgroundVoices) append(" · background voices")
             }
             val text = s.liveText.ifBlank { "Listening…" }

@@ -193,7 +193,7 @@ private fun TopPane(
             Spacer(Modifier.width(16.dp))
             Text(
                 when {
-                    live -> "Live" + (if (state.partNumber > 1) " · part ${state.partNumber}" else "")
+                    live -> "Live"
                     note != null -> "Note ${index + 1} of $count · " +
                         DateUtils.getRelativeTimeSpanString(note.createdAt).toString()
                     else -> ""

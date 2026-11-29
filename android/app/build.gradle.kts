@@ -213,6 +213,14 @@ android {
             // x86_64 keeps the emulator working during development.
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
+        // The locally built test version. Its own app id and name ("VPNext"), debug
+        // signed, so it installs next to the CI/release VoicePad instead of fighting
+        // it over signatures (a local debug build cannot replace a release-signed app).
+        create("next") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".next"
+            resValue("string", "app_name", "VPNext")
+        }
         release {
             // Every current phone is arm64; leaving out the emulator ABI halves the APK.
             ndk { abiFilters += listOf("arm64-v8a") }
@@ -230,6 +238,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     externalNativeBuild {

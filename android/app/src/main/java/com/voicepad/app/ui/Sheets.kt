@@ -382,7 +382,8 @@ fun SettingsSheet(
                         "While recording, show what's being said as large live captions, like conversation mode " +
                             "but without translation: the newest words big and bright, earlier ones smaller above. " +
                             "For reading speech, e.g. if you're hard of hearing. With Separate speakers on, each " +
-                            "speaker gets their own colour. Also in the \u22ee menu.",
+                            "speaker gets their own colour. Also in the \u22ee menu. The CC button in the top bar " +
+                            "opens the black OLED field.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -407,6 +408,28 @@ fun SettingsSheet(
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                     maxLines = 1,
                 )
+                Spacer(Modifier.height(10.dp))
+                if (state.captionView) {
+                    Text(
+                        "Screen refresh: ${state.captionHz} Hz",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    androidx.compose.material3.Slider(
+                        value = state.captionHz.toFloat(),
+                        onValueChange = { controller.setCaptionHz(it.toInt()) },
+                        valueRange = RecordingController.CAPTION_HZ.first.toFloat()..RecordingController.CAPTION_HZ.last.toFloat(),
+                        steps = (RecordingController.CAPTION_HZ.last - RecordingController.CAPTION_HZ.first) / 5 - 1,
+                    )
+                    Text(
+                        "How often the OLED captions redraw, and how fast the screen may run while they do. " +
+                            "Lower asks the display for fewer frames; screens with variable refresh can then slow " +
+                            "to match and save battery. Below ~15 Hz the ripple steps instead of flowing \u2014 " +
+                            "that is the trade.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
             AutoCleanupSection(state, controller)
