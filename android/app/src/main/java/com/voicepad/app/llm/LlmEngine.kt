@@ -21,9 +21,16 @@ interface LlmEngine {
 
     /**
      * The same rewrite, with [onChunk] receiving the reply as it is written — a
-     * character or a few at a time, never half a character.
+     * character or a few at a time, never half a character. [withExample] sends the
+     * worked example with the request; leave it off to ask again when the model
+     * parrots the example instead of editing.
      */
-    suspend fun transformStream(text: String, instruction: String, onChunk: (String) -> Unit): String
+    suspend fun transformStream(
+        text: String,
+        instruction: String,
+        withExample: Boolean = true,
+        onChunk: (String) -> Unit,
+    ): String
 
     fun release()
 }

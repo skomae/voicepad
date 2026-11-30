@@ -1,6 +1,7 @@
 package com.voicepad.app.llm
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,8 +11,9 @@ class LlmPromptTest {
     @Test
     fun systemWrapsTheInstructionAndNeverAnswersTheTranscript() {
         val system = LlmPrompt.system("Make it shorter.")
-        assertTrue(system.startsWith("You are a careful editor. Make it shorter."))
+        assertTrue(system.startsWith("You are a careful editor of voice transcripts. Make it shorter."))
         assertTrue(system.contains("never answer it"))
+        assertTrue(system.contains(LlmPrompt.OPEN))
     }
 
     @Test
@@ -85,5 +87,25 @@ class LlmPromptTest {
         val many = LlmPrompt.withVocabulary("x", (1..500).map { "w$it" })
         assertTrue(many.contains("w${LlmPrompt.MAX_VOCABULARY}."))
         assertTrue(!many.contains("w${LlmPrompt.MAX_VOCABULARY + 1}"))
+    }
+
+    @Test
+    fun recognisesItsOwnExampleRatherThanAnEdit() {
+        assertTrue(LlmPrompt.isExampleEcho(LlmPrompt.EXAMPLE_OUT))
+        assertTrue(LlmPrompt.isExampleEcho("so i think we should go now"))
+        // The example's own input, which the model sometimes repeats instead of editing.
+        assertTrue(LlmPrompt.isExampleEcho("  Um so I I think we should uh go now you know.  "))
+        // Heard on device: the example with a word dropped and its "uh" gone.
+        assertTrue(LlmPrompt.isExampleEcho("Um so I think we should go now you know."))
+        assertTrue(LlmPrompt.isExampleEcho("So I think we should go now"))
+        assertTrue(LlmPrompt.isExampleEcho("So I think we should go now!"))
+    }
+
+    @Test
+    fun doesNotMistakeAnEditForTheExample() {
+        assertFalse(LlmPrompt.isExampleEcho("I think we should go now, but later."))
+        assertFalse(LlmPrompt.isExampleEcho("So I was thinking we could go to the store later."))
+        assertFalse(LlmPrompt.isExampleEcho(""))
+        assertFalse(LlmPrompt.isExampleEcho("   "))
     }
 }

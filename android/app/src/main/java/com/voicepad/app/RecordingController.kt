@@ -2126,7 +2126,10 @@ class RecordingController(
                 if (tail.text.isBlank()) return@launch
                 var first = true
                 val made = try {
-                    rewrite(tail.text, instruction) { chunk ->
+                    rewrite(
+                        tail.text,
+                        instruction,
+                        onChunk = { chunk ->
                         _state.update { state ->
                             val running = state.liveTransform
                                 ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
@@ -2143,7 +2146,18 @@ class RecordingController(
                                 ),
                             )
                         }
-                    }
+                        },
+                        onReset = {
+                            // The reply shown was the example, not an edit: start over.
+                            first = true
+                            _state.update { state ->
+                                state.copy(
+                                    liveTransform = (state.liveTransform ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel()))
+                                        .copy(tail = "", status = LiveTransform.Status.WAITING),
+                                )
+                            }
+                        },
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -2184,14 +2198,26 @@ class RecordingController(
         return NoteRewrite(revisionId = revisionId, text = text, prompt = rewriteLabel())
     }
 
-    /** One pass through the model, holding the engine so two rewrites never overlap. */
-    private suspend fun rewrite(text: String, instruction: String, onChunk: (String) -> Unit = {}): String =
-        llmMutex.withLock {
-            val current = llm ?: throw IllegalStateException("The model isn't loaded.")
-            // The user's dictionary words, so the rewrite spells them their way.
-            val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
-            current.transformStream(text, ask, onChunk)
-        }
+    /**
+     * One pass through the model, holding the engine so two rewrites never overlap.
+     * A reply that is the worked example come back is not an edit, so it is asked
+     * again once without the example ([onReset] clears whatever was shown).
+     */
+    private suspend fun rewrite(
+        text: String,
+        instruction: String,
+        onChunk: (String) -> Unit = {},
+        onReset: () -> Unit = {},
+    ): String = llmMutex.withLock {
+        val current = llm ?: throw IllegalStateException("The model isn't loaded.")
+        // The user's dictionary words, so the rewrite spells them their way.
+        val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
+        val first = current.transformStream(text, ask, onChunk = onChunk)
+        if (!LlmPrompt.isExampleEcho(first)) return@withLock first
+        Log.i(TAG, "reply was the worked example; asking again without it")
+        onReset()
+        current.transformStream(text, ask, withExample = false, onChunk = onChunk)
+    }
 
     /** The loaded engine, waiting for the chosen model to load first (null if it can't). */
     private suspend fun awaitLlm(): LlmEngine? {

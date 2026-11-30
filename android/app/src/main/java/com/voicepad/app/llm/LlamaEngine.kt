@@ -25,6 +25,7 @@ class LlamaEngine private constructor(
     override suspend fun transformStream(
         text: String,
         instruction: String,
+        withExample: Boolean,
         onChunk: (String) -> Unit,
     ): String = withContext(Dispatchers.Default) {
         val startedAt = System.currentTimeMillis()
@@ -58,8 +59,8 @@ class LlamaEngine private constructor(
         val finished = LlamaJni.completeStreaming(
             handle,
             LlmPrompt.system(instruction, text),
-            LlmPrompt.EXAMPLE_IN,
-            LlmPrompt.EXAMPLE_OUT,
+            if (withExample) LlmPrompt.EXAMPLE_IN else "",
+            if (withExample) LlmPrompt.EXAMPLE_OUT else "",
             LlmPrompt.user(text),
             LlmPrompt.maxTokens(text),
             stream,

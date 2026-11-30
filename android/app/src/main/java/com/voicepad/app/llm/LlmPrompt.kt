@@ -67,6 +67,38 @@ object LlmPrompt {
     const val CLOSE = "</transcript>"
 
     /**
+     * True when [reply] is the worked example come back instead of an edit: the model
+     * sometimes answers with the example's own sentence (or repeats the example's
+     * input) rather than editing the transcript. Worth asking again without the
+     * example, which is one request away.
+     */
+    fun isExampleEcho(reply: String): Boolean {
+        val got = fold(reply)
+        // Short replies can be a fair edit; the example is a whole sentence.
+        if (got.length < MIN_ECHO_CHARS) return false
+        // The model rarely repeats the example exactly: it drops a word here, an "uh"
+        // there. Anything that is the example with pieces missing came from the example.
+        return isSubsequence(got, fold(EXAMPLE_OUT)) || isSubsequence(got, fold(EXAMPLE_IN))
+    }
+
+    /** Fewer characters than this and a reply is too short to be the example. */
+    private const val MIN_ECHO_CHARS = 12
+
+    private fun isSubsequence(part: String, whole: String): Boolean {
+        var at = 0
+        for (char in part) {
+            while (at < whole.length && whole[at] != char) at++
+            if (at == whole.length) return false
+            at++
+        }
+        return true
+    }
+
+    /** Letters and digits only, lowercase: "Um so I think we should go now you know." folds to the example. */
+    private fun fold(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
+
+
+    /**
      * Only for a transcript that names its speakers: told this when it isn't needed,
      * the model adds a "Speaker 1:" of its own.
      */
