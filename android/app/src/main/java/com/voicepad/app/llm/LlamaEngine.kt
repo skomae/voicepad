@@ -55,7 +55,6 @@ class LlamaEngine private constructor(
 
             override fun isCancelled(): Boolean = job?.isActive == false
         }
-        Log.i(TAG, "engine noThinking=$noThinking")
         val finished = LlamaJni.completeStreaming(
             handle,
             LlmPrompt.system(instruction, text),

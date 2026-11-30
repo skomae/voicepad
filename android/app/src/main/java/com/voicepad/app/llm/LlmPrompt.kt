@@ -77,23 +77,19 @@ object LlmPrompt {
     fun system(instruction: String, text: String = ""): String =
         "You are a careful editor of voice transcripts. ${instruction.trim().ifEmpty { DICTATION.instruction }} " +
             (if (text.contains("Speaker ")) SPEAKER_RULES else "") +
-            "$TRANSCRIPT_ONLY " +
-            // Measured: this is the only wording that moves an under-editing model to
-            // actually delete something (identical replies 31/40 -> 25/40 on Qwen 0.8B).
-            "Your reply is the transcript with words deleted, so it must be shorter whenever the transcript " +
-            "contains a filler, a stutter, an accidental repeat or an abandoned start: check every sentence " +
-            "for them before you answer. " +
-            "The transcript arrives between $OPEN tags; reply with only the edited text, without the tags."
+            "$TRANSCRIPT_ONLY The transcript arrives between $OPEN tags; reply with only the edited " +
+            "text, without the tags."
 
     /**
-     * The transcript as the model sees it, with the job restated. Measured: moving the
-     * instruction into this turn took the model from echoing its example (6/40) and
-     * answering the transcript (3/40) to doing neither, and cut invented words by 85%.
+     * The transcript as the model sees it: wrapped, so it can tell text from instructions.
+     *
+     * Measured (40 real transcripts, LFM2.5 1.2B, greedy): a bare wrapper passes 30/40,
+     * while restating the job in this turn — "delete only fillers… keep every other word
+     * exactly" — passes 24/40 and drops real words in 14 cases instead of 8. The guard
+     * against answering has to live in the system message; in this turn it turns the
+     * task into compression.
      */
-    fun user(text: String): String =
-        "Edit this voice transcript. It is not a question or a request: do not answer it, do not explain, " +
-            "and do not copy the example above. Delete only fillers, stutters, repeated words and false " +
-            "starts; keep every other word exactly.\n$OPEN\n${text.trim()}\n$CLOSE"
+    fun user(text: String): String = "$OPEN\n${text.trim()}\n$CLOSE"
 
     /** Most dictionary words passed to the model; small models lose the thread with long lists. */
     const val MAX_VOCABULARY = 150

@@ -21,6 +21,7 @@ struct LlmHandle {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     llama_sampler * sampler = nullptr;
+    int32_t threads = 4;
 };
 
 std::once_flag g_backend_once;
@@ -71,6 +72,7 @@ std::string format_prompt(
     chat.push_back({"user", user.c_str()});
 
     const char * tmpl = llama_model_chat_template(model, nullptr);
+    __android_log_print(ANDROID_LOG_INFO, "VoicePadLLM", "chat template: %s", tmpl ? tmpl : "(none)");
     if (tmpl) {
         size_t total = system.size() + example_in.size() + example_out.size() + user.size();
         std::vector<char> buf(2 * total + 1024);
@@ -92,6 +94,9 @@ std::string format_prompt(
             return out;
         }
     }
+    // Which path this took decides whether the model sees a chat or a run-on text:
+    // a fallback here looks exactly like "the model ignores the instruction".
+    __android_log_print(ANDROID_LOG_WARN, "VoicePadLLM", "chat template not applied, sending plain text");
     std::string plain = system;
     if (!example_in.empty()) plain += "\n\n" + example_in + "\n\n" + example_out;
     return plain + "\n\n" + user + "\n\n";
@@ -124,6 +129,19 @@ struct StreamSink {
 // is set, each token's raw bytes are handed to the Java callback as they are
 // produced, and sampling stops as soon as the callback says it was cancelled
 // (what was written so far is kept).
+// A context of its own for one request. Reusing one and clearing its memory leaves
+// state behind on hybrid models (LFM2 keeps convolution state that llama_memory_clear
+// does not reset), and that shows up as replies that continue the prompt instead of
+// answering it. A fresh context costs a few dozen milliseconds and is always clean.
+llama_context * new_context(const llama_model * model, int32_t threads) {
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = kContextTokens;
+    cp.n_batch = kBatchTokens;
+    cp.n_threads = threads;
+    cp.n_threads_batch = threads;
+    return llama_init_from_model(const_cast<llama_model *>(model), cp);
+}
+
 bool generate(
     JNIEnv * env, LlmHandle * h, const std::string & prompt, int32_t max_tokens,
     StreamSink * sink, std::string & out) {
@@ -132,27 +150,35 @@ bool generate(
     std::vector<llama_token> tokens;
     if (!tokenize(vocab, prompt, tokens) || tokens.empty()) return false;
 
-    // Every call is independent: drop whatever the previous one left behind.
-    llama_memory_clear(llama_get_memory(h->ctx), true);
-    llama_sampler_reset(h->sampler);
+    llama_context * ctx = new_context(h->model, h->threads);
+    llama_sampler * sampler = llama_sampler_init_greedy();
+    if (!ctx || !sampler) {
+        if (ctx) llama_free(ctx);
+        if (sampler) llama_sampler_free(sampler);
+        return false;
+    }
 
     const auto n_prompt = static_cast<int32_t>(tokens.size());
-    const auto n_ctx = static_cast<int32_t>(llama_n_ctx(h->ctx));
+    const auto n_ctx = static_cast<int32_t>(llama_n_ctx(ctx));
     // Leave room for at least a short reply; longer prompts are refused so
     // the caller types the original text instead.
     if (n_prompt + 16 > n_ctx) return false;
     const int32_t budget = std::min<int32_t>(max_tokens, n_ctx - n_prompt);
 
     // Feed the prompt in n_batch-sized chunks (llama_decode rejects more).
-    const auto n_batch = static_cast<int32_t>(llama_n_batch(h->ctx));
+    const auto n_batch = static_cast<int32_t>(llama_n_batch(ctx));
     for (int32_t i = 0; i < n_prompt; i += n_batch) {
         const int32_t n = std::min(n_batch, n_prompt - i);
-        if (llama_decode(h->ctx, llama_batch_get_one(tokens.data() + i, n)) != 0) return false;
+        if (llama_decode(ctx, llama_batch_get_one(tokens.data() + i, n)) != 0) {
+            llama_sampler_free(sampler);
+            llama_free(ctx);
+            return false;
+        }
     }
 
     char piece[256];
     for (int32_t i = 0; i < budget; i++) {
-        llama_token id = llama_sampler_sample(h->sampler, h->ctx, -1);
+        llama_token id = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, id)) break;
 
         const int32_t np = llama_token_to_piece(vocab, id, piece, sizeof(piece), 0, false);
@@ -171,12 +197,18 @@ bool generate(
                 // Every few tokens, so a live view can stop an out-of-date rewrite.
                 // Reported as a failure, never as a finished reply: a half-written
                 // rewrite is not an answer, and must not be cached or saved.
-                if ((i & 3) == 3 && env->CallBooleanMethod(sink->callback, sink->is_cancelled)) return false;
+                if ((i & 3) == 3 && env->CallBooleanMethod(sink->callback, sink->is_cancelled)) {
+                    llama_sampler_free(sampler);
+                    llama_free(ctx);
+                    return false;
+                }
             }
         }
 
-        if (llama_decode(h->ctx, llama_batch_get_one(&id, 1)) != 0) break;
+        if (llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0) break;
     }
+    llama_sampler_free(sampler);
+    llama_free(ctx);
     return true;
 }
 
@@ -238,6 +270,7 @@ Java_com_voicepad_app_llm_LlamaJni_create(JNIEnv * env, jclass, jstring path, ji
     auto * h = new LlmHandle();
     h->model = model;
     h->ctx = ctx;
+    h->threads = threads;
     h->sampler = llama_sampler_init_greedy();
     return reinterpret_cast<jlong>(h);
 }
