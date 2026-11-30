@@ -69,6 +69,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -119,6 +121,20 @@ class RecordingController(
     sealed interface PreloadStatus {
         data object Idle : PreloadStatus
         data class Running(val progress: Double, val label: String) : PreloadStatus
+    }
+
+    /**
+     * The on-device model's version of what is being said, shown under the live
+     * transcript instead of a translation: [Status.WAITING] while the model loads
+     * or thinks, [Status.WRITING] while the words arrive, then done.
+     */
+    data class LiveTransform(
+        val text: String = "",
+        val status: Status = Status.WAITING,
+        /** The instruction being followed, e.g. "Clean dictation". */
+        val label: String = "",
+    ) {
+        enum class Status { WAITING, WRITING, DONE, FAILED }
     }
 
     data class UiState(
@@ -182,6 +198,8 @@ class RecordingController(
         val activeInputName: String? = null,
         /** Translation of the note being recorded, updated as it is spoken. */
         val liveTranslation: NoteTranslation? = null,
+        /** The on-device model's rewrite of what's being said, in place of the translation. */
+        val liveTransform: LiveTransform? = null,
         /** Which part of a split recording is being recorded (1 = not split). */
         val partNumber: Int = 1,
         /** Stopped or split-off notes still being transcribed (the notification stays until 0). */
@@ -192,7 +210,7 @@ class RecordingController(
         /** Whether the optional LLM transform runs before typing. */
         val llmEnabled: Boolean = false,
         val llmStatus: LlmStatus = LlmStatus.Idle,
-        val llmChoice: LlmChoice = LlmChoice.QWEN_0_5B,
+        val llmChoice: LlmChoice = LlmChoice.LFM2_5_1_2B,
         /** Instruction the LLM follows before typing (a preset or the user's own). */
         val typePrompt: String = LlmPrompt.DICTATION.instruction,
         /** Prompt 2: the laptop pad's second rewrite button. */
@@ -238,6 +256,8 @@ class RecordingController(
         const val DEFAULT_CAPTION_HZ = 60
         val CAPTION_HZ = 5..120
         private const val AUTO_CLEANUP_INTERVAL_MS = 15 * 60 * 1000L
+        /** How long the live transcript must hold still before the model is asked to rewrite it. */
+        private const val LIVE_TRANSFORM_DEBOUNCE_MS = 900L
         /**
          * Most robust to distant, noisy speech: in testing with echo and
          * background noise it made 10% word errors where Parakeet made 41%.
@@ -291,7 +311,7 @@ class RecordingController(
             selectedInputKey = prefs.getString("inputDevice", null),
             llmEnabled = prefs.getBoolean("llmEnabled", false),
             llmChoice = prefs.getString("llmChoice", null)
-                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.QWEN_0_5B,
+                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
             typePrompt = prefs.getString("typePrompt", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
                 ?: LlmPrompt.DICTATION.instruction,
             typePrompt2 = prefs.getString("typePrompt2", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
@@ -315,6 +335,8 @@ class RecordingController(
     private var loadJob: Job? = null
     private var preloadJob: Job? = null
     private var liveJob: Job? = null
+    /** Debounced rewrite of the live transcript, and the model call behind it. */
+    private var liveTransformJob: Job? = null
     private var queueJob: Job? = null
     private var translateJob: Job? = null
     /** Notes already attempted since the app was last opened; failures wait for the next open. */
@@ -380,6 +402,7 @@ class RecordingController(
         // Before anything records: repair what a crash or kill left behind.
         store.recoverAfterRestart()
         refreshInstalled()
+        watchLiveText()
         // First launch with nothing downloaded: offer to pre-download before
         // the app quietly starts fetching the active model.
         _state.update {
@@ -1997,6 +2020,80 @@ class RecordingController(
         } ?: return null
         interpretationCache[prompt to text] = result
         return result
+    }
+
+    /**
+     * Keeps the live transcript's rewrite current: whenever the words settle for a
+     * moment while recording, the model is asked for its version and the answer is
+     * shown as it is written. New words cancel a run that is still going, so what
+     * is shown always belongs to what was just said.
+     */
+    private fun watchLiveText() {
+        scope.launch {
+            _state
+                .map { Triple(it.liveText, it.isRecording, it.llmEnabled) }
+                .distinctUntilChanged()
+                .collect { (text, recording, enabled) ->
+                    liveTransformJob?.cancel()
+                    liveTransformJob = null
+                    if (!recording || !enabled || text.isBlank()) {
+                        if (_state.value.liveTransform != null) _state.update { it.copy(liveTransform = null) }
+                        return@collect
+                    }
+                    liveTransformJob = scope.launch {
+                        delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+                        transformLive(text)
+                    }
+                }
+        }
+    }
+
+    /** One rewrite of the live transcript, streamed into [UiState.liveTransform] as it arrives. */
+    private suspend fun transformLive(text: String) {
+        val instruction = _state.value.typePrompt.ifBlank { LlmPrompt.DICTATION.instruction }
+        val label = LlmPrompt.presetFor(instruction)?.label ?: "Rewrite"
+        _state.update { it.copy(liveTransform = LiveTransform(label = label)) }
+        if (awaitLlm() == null) {
+            _state.update { it.copy(liveTransform = LiveTransform(label = label, status = LiveTransform.Status.FAILED)) }
+            return
+        }
+        try {
+            llmMutex.withLock {
+                val current = llm ?: throw IllegalStateException("The model isn't loaded.")
+                // The user's dictionary words, so the rewrite spells them their way.
+                val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
+                current.transformStream(text, ask) { chunk ->
+                    _state.update { state ->
+                        val running = state.liveTransform ?: LiveTransform(label = label)
+                        state.copy(
+                            liveTransform = running.copy(
+                                text = running.text + chunk,
+                                status = LiveTransform.Status.WRITING,
+                            ),
+                        )
+                    }
+                }
+            }
+            _state.update { state ->
+                val done = state.liveTransform ?: return@update state
+                state.copy(liveTransform = done.copy(text = done.text.trim(), status = LiveTransform.Status.DONE))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            _state.update { state ->
+                val shown = state.liveTransform ?: return@update state
+                state.copy(liveTransform = shown.copy(status = LiveTransform.Status.FAILED))
+            }
+        }
+    }
+
+    /** The loaded engine, waiting for the chosen model to load first (null if it can't). */
+    private suspend fun awaitLlm(): LlmEngine? {
+        llm?.let { return it }
+        if (llmLoadJob?.isActive != true) loadLlm(force = true)
+        llmLoadJob?.join()
+        return llm
     }
 
     // endregion

@@ -48,6 +48,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -535,6 +540,76 @@ private fun metadata(note: Note): String {
     return parts.joinToString(" · ")
 }
 
+/**
+ * The model's version of what is being said, under the live transcript: a quiet
+ * row of dots while it waits (the model is loading, or thinking), then the words
+ * as they are written with a caret while it is still going.
+ */
+@Composable
+private fun LiveTransformSection(transform: RecordingController.LiveTransform, color: Color) {
+    val muted = color.copy(alpha = 0.7f)
+    Column(Modifier.padding(top = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 2.dp)) {
+            Icon(Icons.Default.AutoAwesome, null, Modifier.size(12.dp), tint = muted)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                transform.label.ifBlank { "Rewrite" }.uppercase(),
+                color = muted,
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        when (transform.status) {
+            RecordingController.LiveTransform.Status.WAITING -> WaitingDots(color)
+            RecordingController.LiveTransform.Status.WRITING -> Row(verticalAlignment = Alignment.Bottom) {
+                Text(transform.text, color = color)
+                WritingCaret(color)
+            }
+            RecordingController.LiveTransform.Status.DONE -> Text(transform.text, color = color)
+            RecordingController.LiveTransform.Status.FAILED -> Text(
+                "Couldn't rewrite this.",
+                color = muted,
+                fontStyle = FontStyle.Italic,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+/** Three dots that breathe in turn, rather than a spinner: the model is working on it. */
+@Composable
+private fun WaitingDots(color: Color) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(vertical = 3.dp),
+    ) {
+        repeat(3) { index ->
+            val alpha by rememberInfiniteTransition(label = "dots").animateFloat(
+                initialValue = 0.18f,
+                targetValue = 0.95f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 520, delayMillis = index * 165),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot-$index",
+            )
+            Box(Modifier.size(5.dp).background(color.copy(alpha = alpha), CircleShape))
+        }
+    }
+}
+
+/** A thin blinking bar after the text while the model is still writing. */
+@Composable
+private fun WritingCaret(color: Color) {
+    val alpha by rememberInfiniteTransition(label = "caret").animateFloat(
+        initialValue = 0.9f,
+        targetValue = 0.1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 550), RepeatMode.Reverse),
+        label = "caret-alpha",
+    )
+    Box(Modifier.padding(start = 2.dp, bottom = 3.dp).width(2.dp).height(15.dp).background(color.copy(alpha = alpha)))
+}
+
 /** The bubble for the recording in progress; text streams in live. */
 @Composable
 fun LiveBubble(state: RecordingController.UiState) {
@@ -557,6 +632,12 @@ fun LiveBubble(state: RecordingController.UiState) {
         ) {
             if (state.liveText.isEmpty()) {
                 Text(text, color = colors.onSurfaceVariant, fontStyle = FontStyle.Italic)
+            } else if (state.liveTransform != null) {
+                // Original (with its pinyin); the model's version takes the translation's place.
+                Column {
+                    TextWithTranslation(state.liveText, null, colors.onSurface, emptyList(), onRetry = {})
+                    LiveTransformSection(state.liveTransform, colors.onSurface)
+                }
             } else {
                 // Original, pinyin and English update together as you speak.
                 TextWithTranslation(state.liveText, state.liveTranslation, colors.onSurface, emptyList(), onRetry = {})

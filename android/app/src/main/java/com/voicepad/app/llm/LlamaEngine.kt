@@ -1,18 +1,74 @@
 package com.voicepad.app.llm
 
+import android.util.Log
+import com.voicepad.app.BuildConfig
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * llama.cpp-backed [LlmEngine] (GGUF) over the `voicepad_llm` JNI library
- * built from `src/main/cpp`. Each [transform] starts from an empty context,
+ * built from `src/main/cpp`. Each transform starts from an empty context,
  * so notes never leak into one another.
  */
 class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
 
-    override suspend fun transform(text: String, instruction: String): String {
-        val bytes = LlamaJni.complete(handle, LlmPrompt.system(instruction), text, LlmPrompt.maxTokens(text))
-            ?: throw IllegalStateException("The model couldn't process this text.")
-        return String(bytes, Charsets.UTF_8).trim()
+    override suspend fun transformStream(
+        text: String,
+        instruction: String,
+        onChunk: (String) -> Unit,
+    ): String = withContext(Dispatchers.Default) {
+        val startedAt = System.currentTimeMillis()
+        // A token can end in the middle of a multi-byte character, so bytes are
+        // decoded as they become complete rather than per token.
+        val decoder = Charsets.UTF_8.newDecoder()
+        val held = ByteBuffer.allocate(4)
+        val chars = CharBuffer.allocate(512)
+        val reply = StringBuilder()
+        val job = coroutineContext[Job]
+        var tokens = 0
+        val stream = object : LlmStream {
+            override fun onBytes(piece: ByteArray) {
+                tokens++
+                held.flip()
+                val bytes = ByteBuffer.allocate(held.remaining() + piece.size)
+                bytes.put(held).put(piece).flip()
+                chars.clear()
+                decoder.decode(bytes, chars, false)
+                chars.flip()
+                held.clear()
+                held.put(bytes) // what's left is half a character, kept for the next token
+                if (!chars.hasRemaining()) return
+                val fresh = chars.toString()
+                reply.append(fresh)
+                onChunk(fresh)
+            }
+
+            override fun isCancelled(): Boolean = job?.isActive == false
+        }
+        val finished = LlamaJni.completeStreaming(
+            handle,
+            LlmPrompt.system(instruction),
+            LlmPrompt.EXAMPLE_IN,
+            LlmPrompt.EXAMPLE_OUT,
+            LlmPrompt.user(text),
+            LlmPrompt.maxTokens(text),
+            stream,
+        )
+        if (!finished) throw IllegalStateException("The model couldn't process this text.")
+        // Dev builds only: lets a prompt change be judged from logcat while tuning.
+        if (BuildConfig.DEBUG) Log.d(TAG, "reply (${text.length} chars in): $reply")
+        val ms = System.currentTimeMillis() - startedAt
+        Log.i(
+            TAG,
+            "transform: ${text.length} chars in, $tokens tokens out, ${reply.length} chars, " +
+                "${ms} ms" + if (ms > 0) " (${tokens * 1000 / ms} tok/s)" else "",
+        )
+        reply.toString().trim()
     }
 
     override fun release() = LlamaJni.release(handle)
@@ -21,7 +77,14 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
     class ModelLoadException(message: String) : Exception(message)
 
     companion object {
-        private const val THREADS = 2 // leaves the speech model its own cores
+        private const val TAG = "VoicePadLLM"
+
+        /**
+         * Threads for the model. The speech model keeps its own cores busy while
+         * this runs; four is the point where a small model reads faster without
+         * starving live transcription.
+         */
+        const val DEFAULT_THREADS = 4
 
         private val nativeLoadError: Throwable? by lazy {
             runCatching { System.loadLibrary("voicepad_llm") }.exceptionOrNull()
@@ -32,7 +95,7 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
          * [nativeLibDir]. Throws [ModelLoadException] if llama.cpp rejects
          * the file, or [IllegalStateException] if the engine itself can't run.
          */
-        fun create(modelFile: File, nativeLibDir: String): LlamaEngine {
+        fun create(modelFile: File, nativeLibDir: String, threads: Int = DEFAULT_THREADS): LlamaEngine {
             nativeLoadError?.let { throw IllegalStateException("On-device LLM isn't available in this build.", it) }
             if (!LlamaJni.init(nativeLibDir)) {
                 throw IllegalStateException(
@@ -41,7 +104,7 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
                 )
             }
             if (!modelFile.exists()) throw ModelLoadException("Model file is missing.")
-            val handle = LlamaJni.create(modelFile.absolutePath, THREADS)
+            val handle = LlamaJni.create(modelFile.absolutePath, threads)
             if (handle == 0L) {
                 val why = LlamaJni.lastError().takeIf { it.isNotBlank() } ?: "unknown error"
                 throw ModelLoadException("Couldn't load ${modelFile.name}: $why")
@@ -55,6 +118,18 @@ internal object LlamaJni {
     @JvmStatic external fun init(nativeLibDir: String): Boolean
     @JvmStatic external fun lastError(): String
     @JvmStatic external fun create(path: String, threads: Int): Long
-    @JvmStatic external fun complete(handle: Long, system: String, user: String, maxTokens: Int): ByteArray?
+    @JvmStatic external fun complete(
+        handle: Long, system: String, exampleIn: String, exampleOut: String, user: String, maxTokens: Int,
+    ): ByteArray?
+
+    @JvmStatic external fun completeStreaming(
+        handle: Long,
+        system: String,
+        exampleIn: String,
+        exampleOut: String,
+        user: String,
+        maxTokens: Int,
+        stream: LlmStream,
+    ): Boolean
     @JvmStatic external fun release(handle: Long)
 }

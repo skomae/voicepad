@@ -14,6 +14,28 @@ enum class LlmChoice(
     val downloadSizeMb: Int,
     val inferenceRamGb: Double,
 ) {
+    /**
+     * Liquid AI's edge-first hybrid: 16 layers, 32k context, under 1 GB of RAM,
+     * no thinking mode to wait for. Strong instruction following for its size,
+     * which is what a rewrite needs.
+     */
+    LFM2_5_1_2B(
+        "LFM2.5 1.2B Instruct",
+        "LFM2.5 1.2B",
+        "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+        "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+        731,
+        1.0,
+    ),
+    /** Smallest of the current generation: quicker to read, a little more literal. */
+    QWEN_3_5_0_8B(
+        "Qwen3.5 0.8B",
+        "Qwen3.5 0.8B",
+        "Qwen3.5-0.8B-Q4_0.gguf",
+        "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf",
+        563,
+        0.8,
+    ),
     QWEN_0_5B(
         "Qwen2.5 0.5B Instruct",
         "Qwen 0.5B",
