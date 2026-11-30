@@ -18,6 +18,7 @@ import com.voicepad.app.conversation.SpeakerEmbedder
 import com.voicepad.app.conversation.SpeakerTranscript
 import com.voicepad.app.data.AutoSplit
 import com.voicepad.app.data.DictionaryStore
+import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteCleanup
 import com.voicepad.app.data.NoteRewrite
@@ -69,8 +70,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -129,12 +128,18 @@ class RecordingController(
      * or thinks, [Status.WRITING] while the words arrive, then done.
      */
     data class LiveTransform(
-        val text: String = "",
+        /** The finished part: the model's version of words already said, never redone. */
+        val settled: String = "",
+        /** The part being written now, for the words still being spoken. */
+        val tail: String = "",
         val status: Status = Status.WAITING,
         /** The instruction being followed, e.g. "Clean dictation". */
         val label: String = "",
     ) {
         enum class Status { WAITING, WRITING, DONE, FAILED }
+
+        /** Both parts as one piece of text. */
+        val text: String get() = LiveRewrite.join(settled, tail)
     }
 
     data class UiState(
@@ -258,6 +263,8 @@ class RecordingController(
         private const val AUTO_CLEANUP_INTERVAL_MS = 15 * 60 * 1000L
         /** How long the live transcript must hold still before the model is asked to rewrite it. */
         private const val LIVE_TRANSFORM_DEBOUNCE_MS = 900L
+        /** A note longer than this is not rewritten: a small model would lose its thread. */
+        private const val MAX_NOTE_REWRITE_CHARS = 4000
         /**
          * Most robust to distant, noisy speech: in testing with echo and
          * background noise it made 10% word errors where Parakeet made 41%.
@@ -336,7 +343,7 @@ class RecordingController(
     private var preloadJob: Job? = null
     private var liveJob: Job? = null
     /** Debounced rewrite of the live transcript, and the model call behind it. */
-    private var liveTransformJob: Job? = null
+    private var rewriteJob: Job? = null
     private var queueJob: Job? = null
     private var translateJob: Job? = null
     /** Notes already attempted since the app was last opened; failures wait for the next open. */
@@ -354,6 +361,8 @@ class RecordingController(
         var english: String? = null
         var romanization: String? = null
         var translated = false
+        /** The model's version of this segment, once written. Never redone. */
+        var rewritten: String? = null
     }
 
     /**
@@ -402,7 +411,6 @@ class RecordingController(
         // Before anything records: repair what a crash or kill left behind.
         store.recoverAfterRestart()
         refreshInstalled()
-        watchLiveText()
         // First launch with nothing downloaded: offer to pre-download before
         // the app quietly starts fetching the active model.
         _state.update {
@@ -753,6 +761,7 @@ class RecordingController(
                 startedAt = System.currentTimeMillis(),
                 liveText = "",
                 liveTranslation = null,
+                liveTransform = null,
                 recordingNoteId = note.id,
                 partNumber = part,
             )
@@ -790,9 +799,10 @@ class RecordingController(
         markFinishing(current)
         session = null
         tailTranslateJob?.cancel()
+        rewriteJob?.cancel()
         _state.update {
             it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null,
-                liveText = "", liveTranslation = null, partNumber = 1)
+                liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1)
         }
         recorder.writeError?.let { showError("Part of this recording couldn't be saved: $it") }
         // Taken now, so a quick restart's new live job isn't the one cancelled.
@@ -835,7 +845,11 @@ class RecordingController(
                     // (and the transcription is the current text, not behind an edit).
                     val current = done.revisions.lastOrNull()
                     if (current != null && current.source == RevisionSource.TRANSCRIPTION && current.text == text.trim()) {
-                        done.copy(translation = liveTranslationFor(s.segments, current.id))
+                        // The rewrite made while the words were being said travels with them.
+                        done.copy(
+                            translation = liveTranslationFor(s.segments, current.id),
+                            rewrite = liveRewriteFor(s.segments, current.id),
+                        )
                     } else {
                         done
                     }
@@ -845,11 +859,47 @@ class RecordingController(
             }
             // Every finished part is copied: after Stop, a manual split or an auto-split.
             if (error == null) copyWhenDone(noteId)
+            // The words that just left the live view keep their rewrite on the note.
+            if (error == null) rewriteNote(noteId)
             dropAudioIfImmediate(noteId)
         } finally {
             s.detector?.release()
             unmarkFinishing(s)
             processQueue()
+        }
+    }
+
+    /**
+     * Gives a finished note the model's version of its text, in the background: the
+     * note is saved and shown straight away, and the rewrite appears under it when
+     * it is ready. Skipped when the note already has one, when the transform is off,
+     * and for notes too long for a small model to hold.
+     */
+    private fun rewriteNote(noteId: String) {
+        if (!_state.value.llmEnabled) return
+        scope.launch {
+            val note = store.notes.value.firstOrNull { it.id == noteId } ?: return@launch
+            val revision = note.revisions.lastOrNull() ?: return@launch
+            val text = revision.text.trim()
+            if (text.isEmpty() || text.length > MAX_NOTE_REWRITE_CHARS) return@launch
+            if (note.currentRewrite != null || !NoSpeechText.isSubstantive(revision.text)) return@launch
+            if (awaitLlm() == null) return@launch
+            val written = try {
+                rewrite(text, rewriteInstruction())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@launch
+            }
+            if (written.isBlank()) return@launch
+            store.update(noteId) { current ->
+                // Only while the text it was made from is still the note's text.
+                if (current.revisions.lastOrNull()?.id == revision.id) {
+                    current.copy(rewrite = NoteRewrite(revisionId = revision.id, text = written, prompt = rewriteLabel()))
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -872,7 +922,11 @@ class RecordingController(
                 else -> s.pending.isNotEmpty() &&
                     now - s.pending.first().start >= (WHISPER_BATCH_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
             }
-            if (batchReady && s.pending.isNotEmpty()) commit(s, now)
+            if (batchReady && s.pending.isNotEmpty()) {
+                commit(s, now)
+                // A finished utterance keeps the rewrite it gets now for good.
+                rewriteLive(s)
+            }
 
             if (!final && s === session) {
                 // Preview: whatever is still uncommitted, but only while there's speech.
@@ -901,6 +955,7 @@ class RecordingController(
                 if (tail.text != s.tail.text) {
                     s.tail = LiveSegment(tail.text, tail.language)
                     translateTail(s)
+                    rewriteLive(s)
                 }
                 _state.update { it.copy(liveText = join(s.committedText, tail.text)) }
                 publishLiveTranslation(s)
@@ -2022,71 +2077,113 @@ class RecordingController(
         return result
     }
 
+    /** The instruction the live rewrite follows. */
+    private fun rewriteInstruction(): String =
+        _state.value.typePrompt.ifBlank { LlmPrompt.DICTATION.instruction }
+
+    /** The name of the instruction, shown above the rewrite. */
+    private fun rewriteLabel(): String = LlmPrompt.presetFor(rewriteInstruction())?.label ?: "Rewrite"
+
     /**
-     * Keeps the live transcript's rewrite current: whenever the words settle for a
-     * moment while recording, the model is asked for its version and the answer is
-     * shown as it is written. New words cancel a run that is still going, so what
-     * is shown always belongs to what was just said.
+     * Rewrites the live transcript one finished utterance at a time: each is done
+     * once and then left alone, so words already written are never thrown away. Only
+     * the utterance still being spoken is redone — one run at a time — and it is
+     * shown as it arrives.
      */
-    private fun watchLiveText() {
-        scope.launch {
-            _state
-                .map { Triple(it.liveText, it.isRecording, it.llmEnabled) }
-                .distinctUntilChanged()
-                .collect { (text, recording, enabled) ->
-                    liveTransformJob?.cancel()
-                    liveTransformJob = null
-                    if (!recording || !enabled || text.isBlank()) {
-                        if (_state.value.liveTransform != null) _state.update { it.copy(liveTransform = null) }
-                        return@collect
+    private fun rewriteLive(s: LiveSession) {
+        if (!_state.value.llmEnabled) return
+        // One run at a time: a newer request is picked up by the loop when the run in
+        // hand finishes, rather than cancelling it and starting over.
+        if (rewriteJob?.isActive == true) return
+        rewriteJob = scope.launch {
+            while (true) {
+                delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+                if (awaitLlm() == null) return@launch
+                val instruction = rewriteInstruction()
+                // One quiet pass for each finished utterance that doesn't have one yet.
+                for (segment in s.segments) {
+                    if (segment.rewritten != null || !NoSpeechText.isSubstantive(segment.text)) continue
+                    val made = try {
+                        rewrite(segment.text, instruction)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        return@launch
                     }
-                    liveTransformJob = scope.launch {
-                        delay(LIVE_TRANSFORM_DEBOUNCE_MS)
-                        transformLive(text)
-                    }
+                    segment.rewritten = made
+                    publishLiveRewrite(s, LiveTransform.Status.DONE)
                 }
+                if (s !== session) return@launch
+                publishLiveRewrite(s)
+                val tail = s.tail
+                if (tail.text.isBlank()) return@launch
+                var first = true
+                val made = try {
+                    rewrite(tail.text, instruction) { chunk ->
+                        _state.update { state ->
+                            val running = state.liveTransform
+                                ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
+                            state.copy(
+                                liveTransform = running.copy(
+                                    settled = settledRewrite(s),
+                                    tail = if (first) {
+                                        first = false
+                                        chunk
+                                    } else {
+                                        running.tail + chunk
+                                    },
+                                    status = LiveTransform.Status.WRITING,
+                                ),
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    return@launch
+                }
+                // The words moved on while this was being written: leave it on screen
+                // (still writing) and go round again for the newer ones.
+                if (s.tail === tail) {
+                    tail.rewritten = made
+                    publishLiveRewrite(s, LiveTransform.Status.DONE)
+                    return@launch
+                }
+                if (s !== session) return@launch
+            }
         }
     }
 
-    /** One rewrite of the live transcript, streamed into [UiState.liveTransform] as it arrives. */
-    private suspend fun transformLive(text: String) {
-        val instruction = _state.value.typePrompt.ifBlank { LlmPrompt.DICTATION.instruction }
-        val label = LlmPrompt.presetFor(instruction)?.label ?: "Rewrite"
-        _state.update { it.copy(liveTransform = LiveTransform(label = label)) }
-        if (awaitLlm() == null) {
-            _state.update { it.copy(liveTransform = LiveTransform(label = label, status = LiveTransform.Status.FAILED)) }
-            return
-        }
-        try {
-            llmMutex.withLock {
-                val current = llm ?: throw IllegalStateException("The model isn't loaded.")
-                // The user's dictionary words, so the rewrite spells them their way.
-                val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
-                current.transformStream(text, ask) { chunk ->
-                    _state.update { state ->
-                        val running = state.liveTransform ?: LiveTransform(label = label)
-                        state.copy(
-                            liveTransform = running.copy(
-                                text = running.text + chunk,
-                                status = LiveTransform.Status.WRITING,
-                            ),
-                        )
-                    }
-                }
-            }
-            _state.update { state ->
-                val done = state.liveTransform ?: return@update state
-                state.copy(liveTransform = done.copy(text = done.text.trim(), status = LiveTransform.Status.DONE))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            _state.update { state ->
-                val shown = state.liveTransform ?: return@update state
-                state.copy(liveTransform = shown.copy(status = LiveTransform.Status.FAILED))
-            }
+    /** The settled part of [s]'s rewrite: every finished utterance that has one. */
+    private fun settledRewrite(s: LiveSession): String = s.segments.mapNotNull { it.rewritten }.joinToString(" ")
+
+    /** Pushes [s]'s rewrite to the UI: finished utterances, then the one being spoken. */
+    private fun publishLiveRewrite(s: LiveSession, status: LiveTransform.Status = LiveTransform.Status.WAITING) {
+        if (!_state.value.llmEnabled) return
+        val settled = settledRewrite(s)
+        val tail = s.tail.rewritten.orEmpty()
+        if (settled.isEmpty() && tail.isEmpty()) return
+        _state.update {
+            it.copy(liveTransform = LiveTransform(settled = settled, tail = tail, status = status, label = rewriteLabel()))
         }
     }
+
+    /** The rewrite of every live segment, when there is one for all of them. */
+    private fun liveRewriteFor(segments: List<LiveSegment>, revisionId: String): NoteRewrite? {
+        if (!_state.value.llmEnabled || segments.isEmpty() || segments.any { it.rewritten == null }) return null
+        val text = segments.mapNotNull { it.rewritten }.joinToString(" ")
+        if (text.isBlank()) return null
+        return NoteRewrite(revisionId = revisionId, text = text, prompt = rewriteLabel())
+    }
+
+    /** One pass through the model, holding the engine so two rewrites never overlap. */
+    private suspend fun rewrite(text: String, instruction: String, onChunk: (String) -> Unit = {}): String =
+        llmMutex.withLock {
+            val current = llm ?: throw IllegalStateException("The model isn't loaded.")
+            // The user's dictionary words, so the rewrite spells them their way.
+            val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
+            current.transformStream(text, ask, onChunk)
+        }
 
     /** The loaded engine, waiting for the chosen model to load first (null if it can't). */
     private suspend fun awaitLlm(): LlmEngine? {

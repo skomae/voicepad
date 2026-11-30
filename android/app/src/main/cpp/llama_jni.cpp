@@ -160,7 +160,9 @@ bool generate(
                     return false;
                 }
                 // Every few tokens, so a live view can stop an out-of-date rewrite.
-                if ((i & 3) == 3 && env->CallBooleanMethod(sink->callback, sink->is_cancelled)) return true;
+                // Reported as a failure, never as a finished reply: a half-written
+                // rewrite is not an answer, and must not be cached or saved.
+                if ((i & 3) == 3 && env->CallBooleanMethod(sink->callback, sink->is_cancelled)) return false;
             }
         }
 

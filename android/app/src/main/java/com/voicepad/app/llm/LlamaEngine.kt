@@ -5,6 +5,7 @@ import com.voicepad.app.BuildConfig
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -59,9 +60,15 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
             LlmPrompt.maxTokens(text),
             stream,
         )
-        if (!finished) throw IllegalStateException("The model couldn't process this text.")
+        if (!finished) {
+            // A run stopped because the words moved on is not a failure, and its
+            // half-written reply is not an answer: the caller must not use it.
+            if (job?.isActive == false) throw CancellationException("The words moved on.")
+            throw IllegalStateException("The model couldn't process this text.")
+        }
         // Dev builds only: lets a prompt change be judged from logcat while tuning.
-        if (BuildConfig.DEBUG) Log.d(TAG, "reply (${text.length} chars in): $reply")
+        if (BuildConfig.DEBUG) Log.d(TAG, "in (${text.length}): $text")
+        if (BuildConfig.DEBUG) Log.d(TAG, "out (${reply.length}): $reply")
         val ms = System.currentTimeMillis() - startedAt
         Log.i(
             TAG,

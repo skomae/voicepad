@@ -543,7 +543,8 @@ private fun metadata(note: Note): String {
 /**
  * The model's version of what is being said, under the live transcript: a quiet
  * row of dots while it waits (the model is loading, or thinking), then the words
- * as they are written with a caret while it is still going.
+ * as they are written with a caret while it is still going. Words already settled
+ * never change again.
  */
 @Composable
 private fun LiveTransformSection(transform: RecordingController.LiveTransform, color: Color) {
@@ -558,19 +559,26 @@ private fun LiveTransformSection(transform: RecordingController.LiveTransform, c
                 style = MaterialTheme.typography.labelSmall,
             )
         }
-        when (transform.status) {
-            RecordingController.LiveTransform.Status.WAITING -> WaitingDots(color)
-            RecordingController.LiveTransform.Status.WRITING -> Row(verticalAlignment = Alignment.Bottom) {
-                Text(transform.text, color = color)
-                WritingCaret(color)
-            }
-            RecordingController.LiveTransform.Status.DONE -> Text(transform.text, color = color)
-            RecordingController.LiveTransform.Status.FAILED -> Text(
+        val status = transform.status
+        val text = transform.text
+        when {
+            status == RecordingController.LiveTransform.Status.FAILED && text.isEmpty() -> Text(
                 "Couldn't rewrite this.",
                 color = muted,
                 fontStyle = FontStyle.Italic,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            // Settled words stay put while the rest is redone, so the text only ever
+            // grows: dots for "still working", a caret for "words arriving now".
+            text.isEmpty() -> WaitingDots(color)
+            else -> Row(verticalAlignment = Alignment.Bottom) {
+                Text(text, color = color)
+                when (status) {
+                    RecordingController.LiveTransform.Status.WRITING -> WritingCaret(color)
+                    RecordingController.LiveTransform.Status.WAITING -> WaitingDots(color)
+                    else -> Unit
+                }
+            }
         }
     }
 }
