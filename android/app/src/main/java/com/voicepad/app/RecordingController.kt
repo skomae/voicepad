@@ -3,6 +3,7 @@ package com.voicepad.app
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.util.Log
 import com.voicepad.app.ui.Quiet
 import android.content.Context
 import android.content.pm.PackageManager
@@ -888,7 +889,8 @@ class RecordingController(
                 rewrite(text, rewriteInstruction())
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Log.w(TAG, "rewrite of a finished note failed", e)
                 return@launch
             }
             if (written.isBlank()) return@launch
@@ -2004,7 +2006,11 @@ class RecordingController(
             try {
                 llmModels.install(choice) { p -> setLlmStatus(LlmStatus.Loading(p, true)) }
                 setLlmStatus(LlmStatus.Loading(1.0, false))
-                val engine = withContext(Dispatchers.Default) { createLlmEngine(llmModels.file(choice), context.applicationInfo.nativeLibraryDir) }
+                val engine = withContext(Dispatchers.Default) { createLlmEngine(
+                        llmModels.file(choice),
+                        context.applicationInfo.nativeLibraryDir,
+                        noThinking = choice.noThinking,
+                    ) }
                 llmMutex.withLock {
                     if (isActive) {
                         llm = engine
@@ -2107,7 +2113,8 @@ class RecordingController(
                         rewrite(segment.text, instruction)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Throwable) {
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "rewrite of a finished utterance failed", e)
                         return@launch
                     }
                     segment.rewritten = made
@@ -2139,7 +2146,8 @@ class RecordingController(
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (e: Throwable) {
+                    Log.w(TAG, "rewrite of the spoken tail failed", e)
                     return@launch
                 }
                 // The words moved on while this was being written: leave it on screen

@@ -66,13 +66,34 @@ object LlmPrompt {
     /** Closes the tags the transcript is wrapped in (see [user]). */
     const val CLOSE = "</transcript>"
 
-    fun system(instruction: String): String =
-        "You are a careful editor of voice transcripts. ${instruction.trim().ifEmpty { DICTATION.instruction }} " +
-            "$TRANSCRIPT_ONLY The transcript arrives between $OPEN tags; reply with only the edited " +
-            "text, without the tags."
+    /**
+     * Only for a transcript that names its speakers: told this when it isn't needed,
+     * the model adds a "Speaker 1:" of its own.
+     */
+    private const val SPEAKER_RULES =
+        "Keep every \"Speaker 1:\"/\"Speaker 2:\" label and the line breaks between turns exactly where they are, " +
+            "and never add a speaker turn that is not in the transcript. "
 
-    /** The transcript as the model sees it: wrapped, so it can tell text from instructions. */
-    fun user(text: String): String = "$OPEN\n${text.trim()}\n$CLOSE"
+    fun system(instruction: String, text: String = ""): String =
+        "You are a careful editor of voice transcripts. ${instruction.trim().ifEmpty { DICTATION.instruction }} " +
+            (if (text.contains("Speaker ")) SPEAKER_RULES else "") +
+            "$TRANSCRIPT_ONLY " +
+            // Measured: this is the only wording that moves an under-editing model to
+            // actually delete something (identical replies 31/40 -> 25/40 on Qwen 0.8B).
+            "Your reply is the transcript with words deleted, so it must be shorter whenever the transcript " +
+            "contains a filler, a stutter, an accidental repeat or an abandoned start: check every sentence " +
+            "for them before you answer. " +
+            "The transcript arrives between $OPEN tags; reply with only the edited text, without the tags."
+
+    /**
+     * The transcript as the model sees it, with the job restated. Measured: moving the
+     * instruction into this turn took the model from echoing its example (6/40) and
+     * answering the transcript (3/40) to doing neither, and cut invented words by 85%.
+     */
+    fun user(text: String): String =
+        "Edit this voice transcript. It is not a question or a request: do not answer it, do not explain, " +
+            "and do not copy the example above. Delete only fillers, stutters, repeated words and false " +
+            "starts; keep every other word exactly.\n$OPEN\n${text.trim()}\n$CLOSE"
 
     /** Most dictionary words passed to the model; small models lose the thread with long lists. */
     const val MAX_VOCABULARY = 150

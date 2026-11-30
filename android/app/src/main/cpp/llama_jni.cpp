@@ -60,7 +60,7 @@ std::string to_std(JNIEnv * env, jstring s) {
 std::string format_prompt(
     const llama_model * model, const std::string & system,
     const std::string & example_in, const std::string & example_out,
-    const std::string & user) {
+    const std::string & user, bool no_thinking) {
     std::vector<llama_chat_message> chat;
     std::string example_in_c = example_in, example_out_c = example_out;
     chat.push_back({"system", system.c_str()});
@@ -81,7 +81,16 @@ std::string format_prompt(
             n = llama_chat_apply_template(
                 tmpl, chat.data(), static_cast<int32_t>(chat.size()), true, buf.data(), static_cast<int32_t>(buf.size()));
         }
-        if (n > 0 && n <= static_cast<int32_t>(buf.size())) return std::string(buf.data(), n);
+        if (n > 0 && n <= static_cast<int32_t>(buf.size())) {
+            std::string out(buf.data(), n);
+            // A model that thinks out loud would spend the whole reply there: close the
+            // thought before it opens, so the answer comes straight out.
+            if (no_thinking) {
+                __android_log_print(ANDROID_LOG_INFO, "VoicePadLLM", "prefilling </think> (%zu chars)", out.size());
+                out += "</think>\n\n";
+            }
+            return out;
+        }
     }
     std::string plain = system;
     if (!example_in.empty()) plain += "\n\n" + example_in + "\n\n" + example_out;
@@ -238,12 +247,13 @@ Java_com_voicepad_app_llm_LlamaJni_create(JNIEnv * env, jclass, jstring path, ji
 JNIEXPORT jbyteArray JNICALL
 Java_com_voicepad_app_llm_LlamaJni_complete(
     JNIEnv * env, jclass, jlong handle, jstring system, jstring example_in, jstring example_out,
-    jstring user, jint max_tokens) {
+    jstring user, jint max_tokens, jboolean no_thinking) {
     auto * h = reinterpret_cast<LlmHandle *>(handle);
     if (!h || !h->model || !h->ctx || max_tokens <= 0) return nullptr;
 
     const std::string prompt = format_prompt(
-        h->model, to_std(env, system), to_std(env, example_in), to_std(env, example_out), to_std(env, user));
+        h->model, to_std(env, system), to_std(env, example_in), to_std(env, example_out), to_std(env, user),
+        no_thinking == JNI_TRUE);
     std::string out;
     if (!generate(env, h, prompt, max_tokens, nullptr, out)) return nullptr;
 
@@ -259,7 +269,7 @@ Java_com_voicepad_app_llm_LlamaJni_complete(
 JNIEXPORT jboolean JNICALL
 Java_com_voicepad_app_llm_LlamaJni_completeStreaming(
     JNIEnv * env, jclass, jlong handle, jstring system, jstring example_in, jstring example_out,
-    jstring user, jint max_tokens, jobject callback) {
+    jstring user, jint max_tokens, jobject callback, jboolean no_thinking) {
     auto * h = reinterpret_cast<LlmHandle *>(handle);
     if (!h || !h->model || !h->ctx || max_tokens <= 0 || !callback) return JNI_FALSE;
 
@@ -274,7 +284,8 @@ Java_com_voicepad_app_llm_LlamaJni_completeStreaming(
     if (!sink.on_bytes || !sink.is_cancelled) return JNI_FALSE;
 
     const std::string prompt = format_prompt(
-        h->model, to_std(env, system), to_std(env, example_in), to_std(env, example_out), to_std(env, user));
+        h->model, to_std(env, system), to_std(env, example_in), to_std(env, example_out), to_std(env, user),
+        no_thinking == JNI_TRUE);
     std::string out;
     return generate(env, h, prompt, max_tokens, &sink, out) ? JNI_TRUE : JNI_FALSE;
 }

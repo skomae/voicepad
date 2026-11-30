@@ -33,4 +33,5 @@ fun createLlmEngine(
     modelFile: File,
     nativeLibDir: String,
     threads: Int = LlamaEngine.DEFAULT_THREADS,
-): LlmEngine = LlamaEngine.create(modelFile, nativeLibDir, threads)
+    noThinking: Boolean = false,
+): LlmEngine = LlamaEngine.create(modelFile, nativeLibDir, threads, noThinking)

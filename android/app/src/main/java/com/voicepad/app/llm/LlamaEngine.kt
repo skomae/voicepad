@@ -16,7 +16,11 @@ import kotlin.coroutines.coroutineContext
  * built from `src/main/cpp`. Each transform starts from an empty context,
  * so notes never leak into one another.
  */
-class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
+class LlamaEngine private constructor(
+    private val handle: Long,
+    /** The model thinks out loud unless told not to, and thinking eats the whole reply. */
+    private val noThinking: Boolean = false,
+) : LlmEngine {
 
     override suspend fun transformStream(
         text: String,
@@ -51,14 +55,16 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
 
             override fun isCancelled(): Boolean = job?.isActive == false
         }
+        Log.i(TAG, "engine noThinking=$noThinking")
         val finished = LlamaJni.completeStreaming(
             handle,
-            LlmPrompt.system(instruction),
+            LlmPrompt.system(instruction, text),
             LlmPrompt.EXAMPLE_IN,
             LlmPrompt.EXAMPLE_OUT,
             LlmPrompt.user(text),
             LlmPrompt.maxTokens(text),
             stream,
+            noThinking,
         )
         if (!finished) {
             // A run stopped because the words moved on is not a failure, and its
@@ -102,7 +108,12 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
          * [nativeLibDir]. Throws [ModelLoadException] if llama.cpp rejects
          * the file, or [IllegalStateException] if the engine itself can't run.
          */
-        fun create(modelFile: File, nativeLibDir: String, threads: Int = DEFAULT_THREADS): LlamaEngine {
+        fun create(
+            modelFile: File,
+            nativeLibDir: String,
+            threads: Int = DEFAULT_THREADS,
+            noThinking: Boolean = false,
+        ): LlamaEngine {
             nativeLoadError?.let { throw IllegalStateException("On-device LLM isn't available in this build.", it) }
             if (!LlamaJni.init(nativeLibDir)) {
                 throw IllegalStateException(
@@ -116,7 +127,7 @@ class LlamaEngine private constructor(private val handle: Long) : LlmEngine {
                 val why = LlamaJni.lastError().takeIf { it.isNotBlank() } ?: "unknown error"
                 throw ModelLoadException("Couldn't load ${modelFile.name}: $why")
             }
-            return LlamaEngine(handle)
+            return LlamaEngine(handle, noThinking)
         }
     }
 }
@@ -126,7 +137,13 @@ internal object LlamaJni {
     @JvmStatic external fun lastError(): String
     @JvmStatic external fun create(path: String, threads: Int): Long
     @JvmStatic external fun complete(
-        handle: Long, system: String, exampleIn: String, exampleOut: String, user: String, maxTokens: Int,
+        handle: Long,
+        system: String,
+        exampleIn: String,
+        exampleOut: String,
+        user: String,
+        maxTokens: Int,
+        noThinking: Boolean,
     ): ByteArray?
 
     @JvmStatic external fun completeStreaming(
@@ -137,6 +154,7 @@ internal object LlamaJni {
         user: String,
         maxTokens: Int,
         stream: LlmStream,
+        noThinking: Boolean,
     ): Boolean
     @JvmStatic external fun release(handle: Long)
 }
