@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.BatteryManager
 import android.os.PowerManager
-import android.util.Log
 import androidx.core.content.edit
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -220,14 +220,14 @@ class FinalPass(
                 }
                 engine = loaded
                 _state.update { it.copy(status = Status.Ready) }
-                Log.i(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} loaded in ${seconds(System.nanoTime() - started)}")
+                DebugLog.i(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} loaded in ${seconds(System.nanoTime() - started)}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 // A broken download should not stick around.
                 models.discard(Qwen3AsrEngine.ARCHIVE)
                 _state.update { it.copy(status = Status.Failed(e.message ?: e.toString())) }
-                Log.w(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} failed to load", e)
+                DebugLog.w(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} failed to load", e)
             }
         }
     }
@@ -269,7 +269,7 @@ class FinalPass(
         fun record(outcome: String, reason: String?, final: String? = null, elapsedMs: Long? = null) =
             log.pass(noteId, outcome, reason, seconds, liveWords, live, liveEngine, final, elapsedMs)
         FinalPassCheck.skip(seconds, liveWords)?.let { why ->
-            Log.i(TAG, "skipped (${"%.1f".format(seconds)} s, $liveWords live words): $why")
+            DebugLog.i(TAG, "skipped (${"%.1f".format(seconds)} s, $liveWords live words): $why")
             record(FinalPassLog.SKIPPED, why)
             // Silence isn't worth a message; a long note is.
             if (why == "long note") report("Kept live text: long note")
@@ -279,7 +279,7 @@ class FinalPass(
         // keeps its live text, and the model carries on loading for the next.
         val current = engine ?: run {
             prepare()
-            Log.i(TAG, "not ready yet — live text used")
+            DebugLog.i(TAG, "not ready yet — live text used")
             report("Kept live text: model not ready yet")
             record(FinalPassLog.NOT_READY, "model loading")
             return Outcome.NotReady
@@ -297,7 +297,7 @@ class FinalPass(
             engineMutex.unlock()
             _state.update { it.copy(polishing = it.polishing - noteId) }
             if (e is CancellationException) throw e
-            Log.w(TAG, "couldn't read the note's audio", e)
+            DebugLog.w(TAG, "couldn't read the note's audio", e)
             record(FinalPassLog.KEPT, "audio unreadable")
             return Outcome.Kept("audio unreadable")
         }
@@ -322,7 +322,7 @@ class FinalPass(
         val length = "%.1f s".format(seconds)
         return when {
             outcome == null -> {
-                Log.i(TAG, "live text kept — took over ${TIMEOUT_MS / 1000} s on $length of audio")
+                DebugLog.i(TAG, "live text kept — took over ${TIMEOUT_MS / 1000} s on $length of audio")
                 report("Kept live text: too slow")
                 // Log what the model would have said, and how long it really took, once it's done.
                 work.invokeOnCompletion { error ->
@@ -336,7 +336,7 @@ class FinalPass(
             outcome.isFailure -> {
                 val e = outcome.exceptionOrNull()
                 if (e is CancellationException) throw e
-                Log.w(TAG, "live text kept — failed after $elapsed", e)
+                DebugLog.w(TAG, "live text kept — failed after $elapsed", e)
                 report("Kept live text: the final pass failed")
                 record(FinalPassLog.KEPT, "failed", elapsedMs = elapsedMs)
                 Outcome.Kept("failed")
@@ -346,12 +346,12 @@ class FinalPass(
                 val finalWords = FinalPassCheck.wordCount(result.text)
                 val problem = FinalPassCheck.problem(liveWords, finalWords)
                 if (problem != null) {
-                    Log.i(TAG, "live text kept — $problem (live $liveWords words, final $finalWords) after $elapsed on $length")
+                    DebugLog.i(TAG, "live text kept — $problem (live $liveWords words, final $finalWords) after $elapsed on $length")
                     report("Kept live text: $problem")
                     record(FinalPassLog.KEPT, problem, result.text, elapsedMs)
                     Outcome.Kept(problem)
                 } else {
-                    Log.i(TAG, "final text used (live $liveWords words, final $finalWords) in $elapsed on $length")
+                    DebugLog.i(TAG, "final text used (live $liveWords words, final $finalWords) in $elapsed on $length")
                     report("Polished")
                     record(FinalPassLog.POLISHED, null, result.text, elapsedMs)
                     Outcome.Polished(result)

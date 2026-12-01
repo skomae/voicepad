@@ -9,9 +9,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.voicepad.app.DebugLog
 import com.voicepad.app.MainActivity
 import com.voicepad.app.R
 import com.voicepad.app.VoicePadApplication
@@ -86,7 +86,7 @@ class ConversationService : Service() {
             // Android refuses a microphone service the app may not start right now
             // (in the background, or without the permission). Listening then falls
             // back to pausing when the app goes away; don't take the app down.
-            Log.w(TAG, "Couldn't keep listening in the background", e)
+            DebugLog.w(TAG, "Couldn't keep listening in the background", e)
             false
         }
         isForeground = foreground

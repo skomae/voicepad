@@ -28,6 +28,7 @@ class VoicePadApplication : Application() {
         super.onCreate()
         CrashLog.install(this)
         CrashGuard.init(this)
+        DebugLog.init(this)
         controller = RecordingController(this, NoteStore(filesDir))
         speech = SpeechOutput(this)
         glasses = GlassesController(this)

@@ -1,8 +1,8 @@
 package com.voicepad.app.llm
 
-import android.util.Log
 import com.voicepad.app.BuildConfig
 import com.voicepad.app.CrashGuard
+import com.voicepad.app.DebugLog
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -76,10 +76,10 @@ class LlamaEngine private constructor(
             throw IllegalStateException("The model couldn't process this text.")
         }
         // Dev builds only: lets a prompt change be judged from logcat while tuning.
-        if (BuildConfig.DEBUG) Log.d(TAG, "in (${text.length}): $text")
-        if (BuildConfig.DEBUG) Log.d(TAG, "out (${reply.length}): $reply")
+        if (BuildConfig.DEBUG) DebugLog.d(TAG, "in (${text.length}): $text")
+        if (BuildConfig.DEBUG) DebugLog.d(TAG, "out (${reply.length}): $reply")
         val ms = System.currentTimeMillis() - startedAt
-        Log.i(
+        DebugLog.i(
             TAG,
             "transform: ${text.length} chars in, $tokens tokens out, ${reply.length} chars, " +
                 "${ms} ms" + if (ms > 0) " (${tokens * 1000 / ms} tok/s)" else "",

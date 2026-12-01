@@ -7,8 +7,8 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
 import androidx.core.content.ContextCompat
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -117,7 +117,7 @@ suspend fun probeKeyboardSupport(context: Context, timeoutMs: Long = 1500): Keyb
     val quick = quickKeyboardSupport(context)
     if (quick != KeyboardSupport.UNKNOWN) return quick
     val adapter = context.bluetoothAdapter() ?: return KeyboardSupport.NO_BLUETOOTH
-    Log.i("VoicePadKeyboard", "probe: permission=${context.hasBluetoothPermission()}")
+    DebugLog.i("VoicePadKeyboard", "probe: permission=${context.hasBluetoothPermission()}")
 
     // true: the stack handed out a keyboard; false: it says there is none; null: it
     // wouldn't say (no permission, or it never answered).
@@ -138,16 +138,16 @@ suspend fun probeKeyboardSupport(context: Context, timeoutMs: Long = 1500): Keyb
             } catch (e: Throwable) {
                 // Android 12+ wants BLUETOOTH_CONNECT for this one. Without it there is
                 // no way to ask, so the answer stays unknown until the button asks.
-                Log.i("VoicePadKeyboard", "probe refused: $e")
+                DebugLog.i("VoicePadKeyboard", "probe refused: $e")
                 if (cont.isActive) cont.resume(null)
                 return@suspendCancellableCoroutine
             }
-            Log.i("VoicePadKeyboard", "HID profile proxy asked=$asked sdk=${Build.VERSION.SDK_INT}")
+            DebugLog.i("VoicePadKeyboard", "HID profile proxy asked=$asked sdk=${Build.VERSION.SDK_INT}")
             // Refused outright: this stack has no HID Device profile to hand out.
             if (!asked && cont.isActive) cont.resume(false)
         }
     }
-    Log.i("VoicePadKeyboard", "HID profile probe: $answered")
+    DebugLog.i("VoicePadKeyboard", "HID profile probe: $answered")
     return when (answered) {
         true -> KeyboardSupport.SUPPORTED
         false -> KeyboardSupport.NO_HID_PROFILE

@@ -2,6 +2,7 @@ package com.voicepad.app.ui
 
 import android.content.Context
 import android.widget.Toast
+import com.voicepad.app.DebugLog
 
 /**
  * Short messages over the app. While captions own the screen (either variant) they
@@ -13,6 +14,7 @@ object Quiet {
     var captions: Boolean = false
 
     fun toast(context: Context, text: CharSequence, long: Boolean = false) {
+        DebugLog.record("Toast", "I", text.toString())
         if (captions) return
         Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }

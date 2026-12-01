@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.voicepad.app.DebugLog
 import com.voicepad.app.RecordingController
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.RecordingController.LlmStatus
@@ -436,6 +437,7 @@ fun SettingsSheet(
     onOpenOnUnfoldChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             Text("Settings", style = MaterialTheme.typography.titleMedium)
@@ -771,6 +773,29 @@ fun SettingsSheet(
                 }
                 Spacer(Modifier.width(12.dp))
                 Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Debug", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Save debug log")
+                    Text(
+                        "Writes everything the app logs and toasts to a file on this device. " +
+                            "Off by default; turn it on to capture a crash, then copy it below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.debugLogEnabled, onCheckedChange = controller::setDebugLog)
+            }
+            TextButton(onClick = {
+                val log = DebugLog.read()
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("VoicePad debug log", log))
+                Quiet.toast(context, if (log.isBlank()) "Debug log is empty" else "Debug log copied")
+            }) {
+                Text("Copy debug log")
             }
             if (state.llmEnabled) {
                 Text("Prompts", style = MaterialTheme.typography.titleSmall)

@@ -1,6 +1,6 @@
 package com.voicepad.app.transcription
 
-import android.util.Log
+import com.voicepad.app.DebugLog
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.RevisionSource
 import com.voicepad.app.data.TextSimilarity
@@ -216,11 +216,11 @@ class FinalPassLog(private val file: File) {
                     val lines = file.readLines()
                     file.writeText(lines.drop(lines.size / 2).joinToString("\n", postfix = "\n"))
                 }
-            }.onFailure { e -> runCatching { Log.w(TAG, "couldn't write the final-pass log", e) } }
+            }.onFailure { e -> runCatching { DebugLog.w(TAG, "couldn't write the final-pass log", e) } }
         }
         _stats.value = FinalPassStats.of(read())
         // Mirrored to logcat for adb; best effort (absent in plain JVM tests).
-        runCatching { Log.d(TAG, json.encodeToString(FinalPassEntry.serializer(), entry)) }
+        runCatching { DebugLog.d(TAG, json.encodeToString(FinalPassEntry.serializer(), entry)) }
     }
 
     data class Verdict(val closer: String, val liveScore: Double, val finalScore: Double)

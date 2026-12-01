@@ -7,6 +7,7 @@ import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.edit
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -136,7 +137,7 @@ class SpeechOutput(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                android.util.Log.w(TAG, "couldn't say '${request.text}' as '${request.language}'", e)
+                DebugLog.w(TAG, "couldn't say '${request.text}' as '${request.language}'", e)
                 _state.update { it.copy(generating = false, error = e.message ?: "Couldn't speak that.") }
             }
             current = null
@@ -222,10 +223,10 @@ class SpeechOutput(private val context: Context) {
             }
             // Falling through to the phone's voice: worth a line, since on a phone with
             // no TTS engine that is exactly where "isn't available" comes from.
-            android.util.Log.w(TAG, "local voice declined ${local.name} for '$text'; falling back to the phone's voice")
+            DebugLog.w(TAG, "local voice declined ${local.name} for '$text'; falling back to the phone's voice")
             return systemClip(text, language, local, onSynthesize)
         } else {
-            android.util.Log.w(TAG, "no local voice for '$language'; using the phone's voice for '$text'")
+            DebugLog.w(TAG, "no local voice for '$language'; using the phone's voice for '$text'")
         }
         return systemClip(text, language, null, onSynthesize)
     }

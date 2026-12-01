@@ -3,7 +3,6 @@ package com.voicepad.app
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.util.Log
 import com.voicepad.app.ui.Quiet
 import android.content.Context
 import android.content.pm.PackageManager
@@ -186,6 +185,8 @@ class RecordingController(
         val installedEngines: Set<EngineChoice> = emptySet(),
         val autoRecordOnOpen: Boolean = true,
         val autoTranslate: Boolean = true,
+        /** Save a copy of everything the app logs and toasts to an on-device file (Settings > Debug). */
+        val debugLogEnabled: Boolean = false,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -343,6 +344,7 @@ class RecordingController(
                 ?: EngineChoice.PARAKEET_V3,
             autoRecordOnOpen = prefs.getBoolean("autoRecord", true),
             autoTranslate = prefs.getBoolean("autoTranslate", true),
+            debugLogEnabled = prefs.getBoolean("debugLogEnabled", false),
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -529,7 +531,7 @@ class RecordingController(
         scope.launch {
             val support = probeKeyboardSupport(context)
             if (support != _state.value.keyboardSupport) {
-                Log.i(TAG, "keyboard support: $support")
+                DebugLog.i(TAG, "keyboard support: $support")
                 _state.update { it.copy(keyboardSupport = support) }
             }
         }
@@ -591,6 +593,13 @@ class RecordingController(
     fun setAutoRecord(enabled: Boolean) {
         prefs.edit { putBoolean("autoRecord", enabled) }
         _state.update { it.copy(autoRecordOnOpen = enabled) }
+    }
+
+    /** Persists the on-device debug-log setting and applies it immediately. */
+    fun setDebugLog(enabled: Boolean) {
+        prefs.edit { putBoolean("debugLogEnabled", enabled) }
+        _state.update { it.copy(debugLogEnabled = enabled) }
+        DebugLog.setEnabled(enabled)
     }
 
     /**
@@ -877,7 +886,7 @@ class RecordingController(
         if (s.separateSpeakers) ensureSpeakerModel()
         beginNote(fileName, origin = 0, part = 1)
         _state.update { it.copy(isRecording = true, errorMessage = null) }
-        android.util.Log.i(TAG, "start: recording from ${s.selectedInputKey ?: "default input"}")
+        DebugLog.i(TAG, "start: recording from ${s.selectedInputKey ?: "default input"}")
         liveJob = scope.launch {
             while (isActive) {
                 delay(TICK_MS)
@@ -1067,7 +1076,7 @@ class RecordingController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.w(TAG, "rewrite of a finished note failed", e)
+                DebugLog.w(TAG, "rewrite of a finished note failed", e)
                 return@launch
             }
             if (written.isBlank()) return@launch
@@ -1491,7 +1500,7 @@ class RecordingController(
         val ready = engineReady
         val recording = _state.value.isRecording
         val conversing = conversationActive
-        android.util.Log.i(TAG, "processQueue: engineReady=$ready isRecording=$recording conversation=$conversing pending=${store.notes.value.count { it.needsTranscription }}")
+        DebugLog.i(TAG, "processQueue: engineReady=$ready isRecording=$recording conversation=$conversing pending=${store.notes.value.count { it.needsTranscription }}")
         queueJob = scope.launch {
             // Each note gets at most one attempt per pass; the next pass comes
             // with the next app launch, model load or finished recording.
@@ -1502,10 +1511,10 @@ class RecordingController(
                         it.id != _state.value.recordingNoteId && it.id !in tried
                 } ?: break
                 tried += next.id
-                android.util.Log.i(TAG, "processQueue: transcribing ${next.id} (attempt ${next.attempts + 1})")
+                DebugLog.i(TAG, "processQueue: transcribing ${next.id} (attempt ${next.attempts + 1})")
                 transcribeSaved(next.id)
             }
-            android.util.Log.i(TAG, "processQueue: done (engineReady=${engineReady} isRecording=${_state.value.isRecording} conversation=$conversationActive)")
+            DebugLog.i(TAG, "processQueue: done (engineReady=${engineReady} isRecording=${_state.value.isRecording} conversation=$conversationActive)")
             // Notes left at "No speech detected" get their second opinion while the
             // app is idle: a few per pass, never while anything is being recorded.
             sweepEmptyNotes()
@@ -1557,7 +1566,7 @@ class RecordingController(
         // Silence makes the model answer with fillers; only words count as proof.
         if (!NoSpeechText.isSubstantive(text)) return false
         store.update(note.id) { it.withTranscription(text, RevisionSource.TRANSCRIPTION, engineLabel(emptyList()), null) }
-        android.util.Log.i(TAG, "settleEmptyNote: \"no speech\" was wrong for ${note.id}; kept \"${text.take(40)}\"")
+        DebugLog.i(TAG, "settleEmptyNote: \"no speech\" was wrong for ${note.id}; kept \"${text.take(40)}\"")
         return true
     }
 
@@ -1573,7 +1582,7 @@ class RecordingController(
             note.id !in settledEmpty && !note.pinned && note.audioFileName != null &&
                 (NoteCleanup.isEmpty(note) || !NoSpeechText.isSubstantive(note.currentText))
         }
-        android.util.Log.i(TAG, "sweepEmptyNotes: $first to settle (engineReady=$engineReady recording=${_state.value.isRecording})")
+        DebugLog.i(TAG, "sweepEmptyNotes: $first to settle (engineReady=$engineReady recording=${_state.value.isRecording})")
         while (true) {
             val candidates = store.notes.value
                 .filter { note ->
@@ -1591,7 +1600,7 @@ class RecordingController(
                 if (settleEmptyNote(note)) kept++ else { delete(listOf(note.id)); dropped++ }
             }
         }
-        if (kept + dropped > 0) android.util.Log.i(TAG, "sweepEmptyNotes: kept $kept, deleted $dropped")
+        if (kept + dropped > 0) DebugLog.i(TAG, "sweepEmptyNotes: kept $kept, deleted $dropped")
     }
 
     private suspend fun transcribeSaved(noteId: String, userRequested: Boolean = false) {
@@ -1898,11 +1907,11 @@ class RecordingController(
         // Only once there are words to keep. A note with no text keeps its audio so the
         // second opinion can still be given, and so "no speech" stays explainable.
         if (note.pinned || note.status != TranscriptionStatus.DONE) {
-            android.util.Log.i(TAG, "dropAudioIfImmediate: skipped ${note.id} (status ${note.status})")
+            DebugLog.i(TAG, "dropAudioIfImmediate: skipped ${note.id} (status ${note.status})")
             return
         }
         if (note.audioFileName == null || note.currentText.isBlank()) return
-        android.util.Log.i(TAG, "dropAudioIfImmediate: deleting audio of ${note.id}")
+        DebugLog.i(TAG, "dropAudioIfImmediate: deleting audio of ${note.id}")
         store.deleteAudio(listOf(noteId))
     }
 
@@ -2665,7 +2674,7 @@ class RecordingController(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        Log.w(TAG, "rewrite of a finished utterance failed", e)
+                        DebugLog.w(TAG, "rewrite of a finished utterance failed", e)
                         return@launch
                     }
                     segment.rewritten = made
@@ -2712,7 +2721,7 @@ class RecordingController(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    Log.w(TAG, "rewrite of the spoken tail failed", e)
+                    DebugLog.w(TAG, "rewrite of the spoken tail failed", e)
                     return@launch
                 }
                 // The words moved on while this was being written: leave it on screen
@@ -2765,7 +2774,7 @@ class RecordingController(
         val ask = LlmPrompt.withVocabulary(instruction, dictionaries.activeWords())
         val first = current.transformStream(text, ask, onChunk = onChunk)
         if (!LlmPrompt.isExampleEcho(first)) return@withLock first
-        Log.i(TAG, "reply was the worked example; asking again without it")
+        DebugLog.i(TAG, "reply was the worked example; asking again without it")
         onReset()
         current.transformStream(text, ask, withExample = false, onChunk = onChunk)
     }

@@ -2,7 +2,7 @@ package com.voicepad.app.glasses.basis
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.util.Log
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +56,7 @@ internal class G1Device(
             manager = created
             scope.launch {
                 created.connectionState.collect {
-                    Log.d(TAG, "$name: $it")
+                    DebugLog.d(TAG, "$name: $it")
                     writableState.value = writableState.value.copy(connectionState = it)
                 }
             }
@@ -77,7 +77,7 @@ internal class G1Device(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            Log.e(TAG, "$name: couldn't connect: $e")
+            DebugLog.e(TAG, "$name: couldn't connect: $e")
             false
         }
     }

@@ -4,7 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,7 +88,7 @@ class G1 {
                     connectionState = connectionState,
                     batteryPercentage = batteryPercentage
                 )
-                Log.d("G1", "G1_STATE - composing - ${l} and ${r} = ${newState}")
+                DebugLog.d("G1", "G1_STATE - composing - ${l} and ${r} = ${newState}")
                 currentState = newState
                 newState
             }
@@ -162,7 +162,7 @@ class G1 {
             fun nameOf(result: ScanResult): String? = result.scanRecord?.deviceName ?: result.device.name
             val callback = object: ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
-                    Log.v("G1", "onScanResult: ${result.device.name ?: "(unnamed)"} @ ${result.device.address}")
+                    DebugLog.v("G1", "onScanResult: ${result.device.name ?: "(unnamed)"} @ ${result.device.address}")
                     val name = nameOf(result) ?: return
                     val parsed = G1Name.parse(name) ?: return
                     val side = parsed.side ?: return
@@ -188,7 +188,7 @@ class G1 {
                 }
 
                 override fun onScanFailed(errorCode: Int) {
-                    Log.w("G1", "BLE scan failed: errorCode=$errorCode")
+                    DebugLog.w("G1", "BLE scan failed: errorCode=$errorCode")
                 }
             }
             scanner.startScan(listOf(), settings, callback)

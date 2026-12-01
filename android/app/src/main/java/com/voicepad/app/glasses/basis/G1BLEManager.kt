@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.content.Context
 import android.util.Log
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,7 +77,7 @@ internal class G1BLEManager(
         requestMtu(251).enqueue()
         setNotificationCallback(readCharacteristic).with { _, data ->
             val bytes = data.value ?: return@with
-            Log.v(TAG, "received ${G1Protocol.hex(bytes)}")
+            DebugLog.v(TAG, "received ${G1Protocol.hex(bytes)}")
             onIncoming(bytes)
         }
         enableNotifications(readCharacteristic).enqueue()
@@ -85,7 +86,7 @@ internal class G1BLEManager(
     /** Writes [bytes], retrying twice; false if the write never went through. */
     suspend fun send(bytes: ByteArray): Boolean {
         val characteristic = writeCharacteristic ?: return false
-        Log.v(TAG, "send ${G1Protocol.hex(bytes)}")
+        DebugLog.v(TAG, "send ${G1Protocol.hex(bytes)}")
         repeat(3) { attempt ->
             try {
                 writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT).suspend()
@@ -93,7 +94,7 @@ internal class G1BLEManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.d(TAG, "write failed (attempt ${attempt + 1}): $e")
+                DebugLog.d(TAG, "write failed (attempt ${attempt + 1}): $e")
             }
         }
         return false
