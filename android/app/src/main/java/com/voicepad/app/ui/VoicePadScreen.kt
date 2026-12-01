@@ -119,6 +119,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val context = LocalContext.current
 
     var editingId by remember { mutableStateOf<String?>(null) }
+    // The vocal-confirm gate's "nope" opens that note in the editor.
+    LaunchedEffect(state.editRequest) {
+        state.editRequest?.let { id ->
+            editingId = id
+            controller.clearEditRequest()
+        }
+    }
     /** Words an edit just introduced, offered for a dictionary. */
     var newWords by remember { mutableStateOf<List<String>?>(null) }
     var historyId by remember { mutableStateOf<String?>(null) }
