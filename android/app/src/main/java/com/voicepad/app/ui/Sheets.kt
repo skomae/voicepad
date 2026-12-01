@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AssistChipDefaults
@@ -91,12 +93,25 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 
+/**
+ * The full-screen editor for one note's text. When the note also has an on-device
+ * rewrite that differs from the transcript, a read-only three-way diff preview is
+ * shown above the field so the user can compare the two versions and pick which
+ * one to start editing from; saving stays unchanged either way.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditNoteDialog(initialText: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+fun EditNoteDialog(
+    initialText: String,
+    transformedText: String?,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
     var value by remember { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // The rewrite only matters when it is present, non-empty and different from the transcript.
+    val transformed = transformedText?.takeIf { it.isNotBlank() && it != initialText }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -115,6 +130,14 @@ fun EditNoteDialog(initialText: String, onDismiss: () -> Unit, onSave: (String) 
                 },
             ) { padding ->
                 Column(Modifier.padding(padding).padding(16.dp).imePadding()) {
+                    if (transformed != null) {
+                        EditDiffPreview(
+                            initialText = initialText,
+                            transformedText = transformed,
+                            onStartFrom = { text -> value = TextFieldValue(text, TextRange(text.length)) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     OutlinedTextField(
                         value = value,
                         onValueChange = { value = it },
@@ -129,6 +152,69 @@ fun EditNoteDialog(initialText: String, onDismiss: () -> Unit, onSave: (String) 
                 }
             }
         }
+    }
+}
+
+/**
+ * A read-only comparison of the transcript ([initialText]) and the model's
+ * rewrite ([transformedText]): three ways to view the difference, and a choice
+ * of which version to start editing from (which calls [onStartFrom]).
+ */
+@Composable
+private fun EditDiffPreview(
+    initialText: String,
+    transformedText: String,
+    onStartFrom: (String) -> Unit,
+) {
+    var view by remember { mutableStateOf("Unified") }
+    var startFrom by remember { mutableStateOf("Transcript") }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("Unified", "New", "Old").forEach { option ->
+            FilterChip(
+                selected = view == option,
+                onClick = { view = option },
+                label = { Text(option) },
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+            when (view) {
+                "New" -> Text(transformedText)
+                "Old" -> Text(initialText)
+                else -> DiffText(initialText, transformedText, MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+    Text(
+        "Start editing from:",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        FilterChip(
+            selected = startFrom == "Transcript",
+            onClick = {
+                startFrom = "Transcript"
+                onStartFrom(initialText)
+            },
+            label = { Text("Transcript") },
+        )
+        FilterChip(
+            selected = startFrom == "Transformed",
+            onClick = {
+                startFrom = "Transformed"
+                onStartFrom(transformedText)
+            },
+            label = { Text("Transformed") },
+        )
     }
 }
 

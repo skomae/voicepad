@@ -437,6 +437,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
         controller.store.note(id)?.let { note ->
             EditNoteDialog(
                 initialText = note.currentText,
+                transformedText = note.rewrite?.text,
                 onDismiss = { editingId = null },
                 onSave = { text ->
                     val before = note.currentText

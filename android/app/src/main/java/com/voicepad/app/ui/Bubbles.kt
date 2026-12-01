@@ -481,7 +481,7 @@ private fun LanguageLabel(name: String, color: Color) {
  * drawn without decoration.
  */
 @Composable
-private fun DiffText(original: String, rewritten: String, color: Color, modifier: Modifier = Modifier) {
+internal fun DiffText(original: String, rewritten: String, color: Color, modifier: Modifier = Modifier) {
     val spans = TextDiff.diff(original, rewritten)
     if (spans.all { it is DiffSpan.Unchanged }) {
         Text(rewritten, color = color, modifier = modifier)
