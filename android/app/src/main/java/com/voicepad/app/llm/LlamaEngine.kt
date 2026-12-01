@@ -2,6 +2,7 @@ package com.voicepad.app.llm
 
 import android.util.Log
 import com.voicepad.app.BuildConfig
+import com.voicepad.app.CrashGuard
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -56,16 +57,18 @@ class LlamaEngine private constructor(
 
             override fun isCancelled(): Boolean = job?.isActive == false
         }
-        val finished = LlamaJni.completeStreaming(
-            handle,
-            LlmPrompt.system(instruction, text),
-            if (withExample) LlmPrompt.EXAMPLE_IN else "",
-            if (withExample) LlmPrompt.EXAMPLE_OUT else "",
-            LlmPrompt.user(text),
-            LlmPrompt.maxTokens(text),
-            stream,
-            noThinking,
-        )
+        val finished = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
+            LlamaJni.completeStreaming(
+                handle,
+                LlmPrompt.system(instruction, text),
+                if (withExample) LlmPrompt.EXAMPLE_IN else "",
+                if (withExample) LlmPrompt.EXAMPLE_OUT else "",
+                LlmPrompt.user(text),
+                LlmPrompt.maxTokens(text),
+                stream,
+                noThinking,
+            )
+        }
         if (!finished) {
             // A run stopped because the words moved on is not a failure, and its
             // half-written reply is not an answer: the caller must not use it.
@@ -124,7 +127,7 @@ class LlamaEngine private constructor(
                 )
             }
             if (!modelFile.exists()) throw ModelLoadException("Model file is missing.")
-            val handle = LlamaJni.create(modelFile.absolutePath, threads)
+            val handle = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaJni.create(modelFile.absolutePath, threads) }
             if (handle == 0L) {
                 val why = LlamaJni.lastError().takeIf { it.isNotBlank() } ?: "unknown error"
                 throw ModelLoadException("Couldn't load ${modelFile.name}: $why")

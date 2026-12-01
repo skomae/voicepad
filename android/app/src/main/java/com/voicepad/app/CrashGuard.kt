@@ -18,6 +18,7 @@ object CrashGuard {
         VOICE_ID("telling speakers apart by voice", "Turn it off", "Keep it on"),
         OUTER_SCREEN("showing the conversation on the outer screen", "Stop using it", "Keep using it"),
         LOCAL_VOICE("speaking with an on-device voice", "Use the phone's voice", "Keep on-device voices"),
+        LOCAL_LLM("rewriting text with the on-device model", "Turn the LLM off", "Keep it on"),
     }
 
     private const val KEY = "running"

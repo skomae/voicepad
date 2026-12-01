@@ -86,7 +86,10 @@ class MainActivity : ComponentActivity() {
                 val conversationState by conversation.state.collectAsStateWithLifecycle()
                 val crashedDuring = conversationState.crashedDuring.firstOrNull()
                 if (crashedDuring != null) {
-                    CrashGuardDialog(crashedDuring, onAnswer = { off -> conversation.answerCrashPrompt(crashedDuring, off) })
+                    CrashGuardDialog(crashedDuring, onAnswer = { off ->
+                        if (crashedDuring == CrashGuard.Risky.LOCAL_LLM && off) controller.setLlmEnabled(false)
+                        conversation.answerCrashPrompt(crashedDuring, off)
+                    })
                 } else {
                     CrashReportDialog()
                 }

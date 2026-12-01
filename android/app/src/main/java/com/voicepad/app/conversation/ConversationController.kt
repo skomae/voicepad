@@ -501,6 +501,7 @@ class ConversationController(
             CrashGuard.Risky.VOICE_ID -> changeSettings { it.copy(identifyVoices = false) }
             CrashGuard.Risky.OUTER_SCREEN -> changeSettings { it.copy(coverScreen = false) }
             CrashGuard.Risky.LOCAL_VOICE -> speech.setUseLocalVoices(false)
+            CrashGuard.Risky.LOCAL_LLM -> Unit // the LLM lives in RecordingController; MainActivity turns it off
         }
         if (!_state.value.visible) return
         if (risky == CrashGuard.Risky.VOICE_ID && settings.identifyVoices) ensureVoiceModel()
