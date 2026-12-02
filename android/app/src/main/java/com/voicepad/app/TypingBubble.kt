@@ -34,6 +34,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
@@ -61,6 +65,7 @@ object TypingBubble {
         owner = lifecycleOwner
         val compose = ComposeView(app).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
                 VoicePadTheme(ThemeMode.DARK) {
                     val l by level.collectAsState()
@@ -152,11 +157,14 @@ private fun Waveform(level: Float) {
  * so the waveform keeps animating even while VoicePad's activity sits behind
  * another app (the overlay's whole point).
  */
-private class OverlayLifecycleOwner : LifecycleOwner {
+private class OverlayLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
     private val registry = LifecycleRegistry(this)
+    private val savedState = SavedStateRegistryController.create(this)
     override val lifecycle: Lifecycle get() = registry
+    override val savedStateRegistry: SavedStateRegistry get() = savedState.savedStateRegistry
 
     fun start() {
+        savedState.performRestore(null)
         registry.currentState = Lifecycle.State.RESUMED
     }
 
