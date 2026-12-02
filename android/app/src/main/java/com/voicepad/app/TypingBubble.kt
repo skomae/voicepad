@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Mic
@@ -85,6 +86,10 @@ object TypingBubble {
         val level: Float = 0f,
         /** Current custom silence seconds — the starting point for the drag-to-set. */
         val splitSeconds: Int = 3,
+        /** Whether a known, still-paired Bluetooth keyboard host exists (shows the icon). */
+        val bluetoothAvailable: Boolean = false,
+        /** Whether the current typing destination is Bluetooth (highlight) vs this device. */
+        val bluetoothOn: Boolean = false,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -96,6 +101,7 @@ object TypingBubble {
     private var onStop: () -> Unit = {}
     private var onStart: () -> Unit = {}
     private var onSetSeconds: (Int) -> Unit = {}
+    private var onToggleBluetooth: () -> Unit = {}
 
     val isShowing: Boolean get() = view != null
 
@@ -105,12 +111,14 @@ object TypingBubble {
         onStop: () -> Unit,
         onStart: () -> Unit,
         onSetSeconds: (Int) -> Unit,
+        onToggleBluetooth: () -> Unit = {},
     ) {
         if (view != null) return
         this.onCut = onCut
         this.onStop = onStop
         this.onStart = onStart
         this.onSetSeconds = onSetSeconds
+        this.onToggleBluetooth = onToggleBluetooth
         val app = context.applicationContext
         val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
         owner = lifecycleOwner
@@ -141,13 +149,23 @@ object TypingBubble {
     }
 
     /** Pushes the latest state into the bubble. */
-    fun update(recording: Boolean, text: String, splitWait: Float?, level: Float, splitSeconds: Int) {
+    fun update(
+        recording: Boolean,
+        text: String,
+        splitWait: Float?,
+        level: Float,
+        splitSeconds: Int,
+        bluetoothAvailable: Boolean = false,
+        bluetoothOn: Boolean = false,
+    ) {
         _ui.value = Ui(
             recording = recording,
             text = text,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
+            bluetoothAvailable = bluetoothAvailable,
+            bluetoothOn = bluetoothOn,
         )
     }
 
@@ -155,6 +173,7 @@ object TypingBubble {
     fun stop() = onStop()
     fun start() = onStart()
     fun setSeconds(seconds: Int) = onSetSeconds(seconds)
+    fun toggleBluetooth() = onToggleBluetooth()
 
     /** Drags the bubble by the given pixel delta. */
     fun move(dx: Float, dy: Float) {
@@ -306,6 +325,15 @@ private fun ExpandedBubble(ui: TypingBubble.Ui) {
                     contentDescription = "Cut now",
                     tint = if (selecting) Color(0xFFFF5A5A) else Color.White,
                 )
+            }
+            if (ui.bluetoothAvailable) {
+                IconButton(onClick = { TypingBubble.toggleBluetooth() }) {
+                    Icon(
+                        Icons.Default.Bluetooth,
+                        contentDescription = if (ui.bluetoothOn) "Typing to Bluetooth — tap for this device" else "Tap to type to Bluetooth",
+                        tint = if (ui.bluetoothOn) Color(0xFF4FC3F7) else Color.White.copy(alpha = 0.6f),
+                    )
+                }
             }
             IconButton(onClick = { TypingBubble.stop() }) {
                 Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))

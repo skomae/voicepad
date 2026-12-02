@@ -118,6 +118,14 @@ import org.json.JSONArray
  * audio is dropped from memory (it is in the WAV), and saved recordings are
  * read from disk piece by piece, so length is limited only by storage.
  */
+
+/**
+ * Where a finished transcript is typed: this phone's focused field via Shizuku,
+ * or the paired computer via the Bluetooth keyboard. The typing bubble's
+ * Bluetooth icon toggles between the two.
+ */
+enum class TypingDestination { ON_DEVICE, BLUETOOTH }
+
 class RecordingController(
     private val context: Context,
     val store: NoteStore,
@@ -198,6 +206,8 @@ class RecordingController(
         val shizukuTyping: Boolean = false,
         /** Whether Shizuku is running and authorized (see [ShizukuStatus]). */
         val shizukuStatus: ShizukuStatus = ShizukuStatus.UNKNOWN,
+        /** Where finished transcripts are typed: this device (Shizuku) or a paired computer (Bluetooth). */
+        val typingDestination: TypingDestination = TypingDestination.ON_DEVICE,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -360,6 +370,8 @@ class RecordingController(
             debugLogEnabled = prefs.getBoolean("debugLogEnabled", false),
             shizukuTyping = prefs.getBoolean("shizukuTyping", false),
             shizukuStatus = ShizukuInput.status(),
+            typingDestination = prefs.getString("typingDestination", null)
+                ?.let { runCatching { TypingDestination.valueOf(it) }.getOrNull() } ?: TypingDestination.ON_DEVICE,
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -1286,16 +1298,27 @@ class RecordingController(
             onStop = ::stop,
             onStart = ::start,
             onSetSeconds = ::setCustomSilence,
+            onToggleBluetooth = ::toggleTypingDestination,
         )
         if (bubbleLevelJob?.isActive == true) return
+        var lastTransmit = _state.value.transmitStatus
+        var bluetoothAvailable = bluetoothAvailableNow()
         bubbleLevelJob = scope.launch {
             while (isActive) {
+                // Enumerating bonded devices is a binder call; only refresh the
+                // Bluetooth icon when the sink actually changes, not every tick.
+                if (_state.value.transmitStatus != lastTransmit) {
+                    lastTransmit = _state.value.transmitStatus
+                    bluetoothAvailable = bluetoothAvailableNow()
+                }
                 TypingBubble.update(
                     recording = _state.value.isRecording,
                     text = _state.value.liveText,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: 3,
+                    bluetoothAvailable = bluetoothAvailable,
+                    bluetoothOn = _state.value.typingDestination == TypingDestination.BLUETOOTH,
                 )
                 delay(100)
             }
@@ -1318,6 +1341,20 @@ class RecordingController(
         ShizukuInput.requestPermission()
     }
 
+    /** Flips where finished transcripts are typed; on Bluetooth, connects to the last known computer if none is connected. */
+    fun toggleTypingDestination() {
+        val next = if (_state.value.typingDestination == TypingDestination.ON_DEVICE) TypingDestination.BLUETOOTH else TypingDestination.ON_DEVICE
+        prefs.edit { putString("typingDestination", next.name) }
+        _state.update { it.copy(typingDestination = next) }
+        if (next == TypingDestination.BLUETOOTH && _state.value.transmitStatus != SinkStatus.CONNECTED) {
+            keyboard.hosts().firstOrNull { it.isKnown && it.isBonded }?.let { connectKeyboard(it.address) }
+        }
+    }
+
+    /** Whether the bubble should offer Bluetooth: a remembered still-paired computer, or one already connected. */
+    private fun bluetoothAvailableNow(): Boolean =
+        _state.value.transmitStatus == SinkStatus.CONNECTED || keyboard.hosts().any { it.isKnown && it.isBonded }
+
     /** Puts a just-finished recording's transcript on the clipboard and says so with a toast. */
     private fun copyWhenDone(noteId: String) {
         val text = store.note(noteId)?.currentText?.takeIf { it.isNotBlank() } ?: return
@@ -1326,10 +1363,17 @@ class RecordingController(
             context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("VoicePad transcript", text))
         }
-        // Shizuku types into this device's own focused field; the keyboard sink
-        // types into a paired computer. Both can fire on the same finished note.
-        val shizukuTyped = _state.value.shizukuTyping && ShizukuInput.typeText(text)
-        val typing = sendToKeyboardIfConnected(text, noteId)
+        // The typing bubble's destination picks the sink: Shizuku types into this
+        // device's focused field, the keyboard sink types into a paired computer.
+        // Without the bubble, the keyboard auto-send still fires when connected.
+        val shizukuActive = _state.value.shizukuTyping
+        val destination = _state.value.typingDestination
+        val shizukuTyped = shizukuActive && destination == TypingDestination.ON_DEVICE && ShizukuInput.typeText(text)
+        val typing = if (shizukuActive) {
+            destination == TypingDestination.BLUETOOTH && sendToKeyboardIfConnected(text, noteId)
+        } else {
+            sendToKeyboardIfConnected(text, noteId)
+        }
         if (copy || shizukuTyped || typing) {
             toast(
                 when {
