@@ -165,7 +165,7 @@ private fun Bubble(ui: TypingBubble.Ui) {
         color = Color(0xF0222228),
         contentColor = Color.White,
         shadowElevation = 8.dp,
-        modifier = Modifier.widthIn(max = 280.dp),
+        modifier = Modifier.widthIn(max = 200.dp),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             // The top strip is the drag handle: grip, mic and voice meter.
