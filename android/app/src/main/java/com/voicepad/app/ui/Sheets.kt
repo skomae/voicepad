@@ -875,6 +875,21 @@ fun SettingsSheet(
                     Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
                 }
             }
+            if (matches(query, "Detect hum during speech", "hum", "snip", "cut", "speech", "vocal")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Detect hum during speech")
+                        Text(
+                            "A hum while recording cuts the note there and sends it at once, " +
+                                "instead of waiting for the silence split.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.detectDuringSpeech, onCheckedChange = controller::setDetectDuringSpeech)
+                }
+            }
             if (query.isBlank()) {
                 Spacer(Modifier.height(12.dp))
             }

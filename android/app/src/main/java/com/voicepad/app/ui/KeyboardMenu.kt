@@ -174,6 +174,19 @@ fun KeyboardMenu(
                 Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Detect hum during speech")
+                    Text(
+                        "A hum while recording cuts the note and sends it at once",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.detectDuringSpeech, onCheckedChange = controller::setDetectDuringSpeech)
+            }
+
             Spacer(Modifier.height(16.dp))
             Text("Prompts", style = MaterialTheme.typography.titleSmall)
             PromptSlots(controller, state)

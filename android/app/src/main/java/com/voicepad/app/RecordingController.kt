@@ -272,6 +272,8 @@ class RecordingController(
          * silence leaves the note. Off, auto-send behaves as before.
          */
         val confirmSendsByVoice: Boolean = false,
+        /** While recording, a hum cuts the note and sends it at once (no confirm gate). */
+        val detectDuringSpeech: Boolean = false,
         /** The note waiting for a vocal hum, while the confirm gate is armed. */
         val confirmingText: String? = null,
         /** When the confirm gate's window ends (epoch ms); drives the yellow timeout bar. */
@@ -414,6 +416,7 @@ class RecordingController(
             autoSend = prefs.getString("autoSend", null)
                 ?.let { runCatching { AutoSend.valueOf(it) }.getOrNull() } ?: AutoSend.ON_COPY,
             confirmSendsByVoice = prefs.getBoolean("confirmSendsByVoice", false),
+            detectDuringSpeech = prefs.getBoolean("detectDuringSpeech", false),
             keyboardSend = prefs.getString("keyboardSend", null)
                 ?.let { runCatching { KeyboardSend.valueOf(it) }.getOrNull() } ?: KeyboardSend.DEFAULT,
             keyboardSendTimerSeconds = prefs.getInt("keyboardSendTimerSeconds", KeyboardSendTimer.DEFAULT)
@@ -523,6 +526,8 @@ class RecordingController(
         var lastVoiceAt: Int? = null
         /** Ended with Stop (not a split). */
         var stoppedByUser = false
+        /** Cut by a mid-recording hum, so it sends without the confirm gate. */
+        var snipConfirmed = false
         /** Language latched for the in-progress utterance (Auto: Asian + English). */
         var latchedLanguage: String? = null
         /** [quietAt] last time we checked, to detect a new utterance. */
@@ -1082,7 +1087,7 @@ class RecordingController(
             // The final pass's text, when it's better, replaces the live one before it's copied.
             if (error == null && s.speakers == null) applyFinalPass(noteId, text, duration)
             // Every finished part is copied: after Stop, a manual split or an auto-split.
-            if (error == null) finishOrConfirm(noteId)
+            if (error == null) finishOrConfirm(noteId, sendNow = s.snipConfirmed)
             // The words that just left the live view keep their rewrite on the note.
             if (error == null) rewriteNote(noteId)
             dropAudioIfImmediate(noteId)
@@ -1426,9 +1431,9 @@ class RecordingController(
      * back for a vocal confirmation instead (see [armConfirmation]); otherwise it
      * behaves exactly as before.
      */
-    private fun finishOrConfirm(noteId: String) {
+    private fun finishOrConfirm(noteId: String, sendNow: Boolean = false) {
         val text = store.note(noteId)?.currentText ?: ""
-        if (_state.value.confirmSendsByVoice && text.isNotBlank()) {
+        if (!sendNow && _state.value.confirmSendsByVoice && text.isNotBlank()) {
             armConfirmation(noteId)
         } else {
             copyWhenDone(noteId)
@@ -2479,6 +2484,12 @@ class RecordingController(
         if (!enabled) cancelConfirmation()
     }
 
+    /** Turns the mid-recording hum-to-snip on or off (off by default). */
+    fun setDetectDuringSpeech(enabled: Boolean) {
+        prefs.edit { putBoolean("detectDuringSpeech", enabled) }
+        _state.update { it.copy(detectDuringSpeech = enabled) }
+    }
+
     /** The UI opened the editor for [UiState.editRequest]; clear the one-shot signal. */
     fun clearEditRequest() = _state.update { it.copy(editRequest = null) }
 
@@ -2560,6 +2571,13 @@ class RecordingController(
 
     /** Feeds the newest audio to the live hum detector; snips the note when a hum lands. */
     private fun maybeSnipOnHum() {
+        // Only listen for a mid-recording hum while this toggle is on.
+        if (!_state.value.detectDuringSpeech) {
+            liveHumFeedUpTo = recorder.sampleCount
+            liveHumCarry = ShortArray(0)
+            liveHumDetector.reset()
+            return
+        }
         // The confirm gate's hum (or "nope") is a confirmation, not a snip: skip it.
         if (_state.value.confirmingText != null) {
             liveHumFeedUpTo = recorder.sampleCount
@@ -2597,6 +2615,9 @@ class RecordingController(
     private fun snipOnHum() {
         val s = session ?: return
         if (!_state.value.isRecording) return
+        // The hum both cuts and confirms: this note is sent the moment it
+        // finishes transcribing, skipping the confirm gate.
+        s.snipConfirmed = true
         // The hum is the tail of the current note: drop it from the transcription,
         // then cut the note here instead of waiting for the silence auto-split.
         val humStart = maxOf(s.origin, recorder.sampleCount - AudioRecorder.SAMPLE_RATE * 3 / 2)
