@@ -475,6 +475,8 @@ class RecordingController(
     private var humCarry = ShortArray(0)
     /** Recording position already fed to [humDetector]. */
     private var humFeedUpTo = 0
+    /** Recording position when the confirm gate armed; its audio is discarded on resolve. */
+    private var confirmArmPos = 0
 
     /** One finished utterance (or chunk) of a live recording, with its translation. */
     private class LiveSegment(val text: String, val language: String?) {
@@ -499,7 +501,7 @@ class RecordingController(
         var detectedUpTo = origin
         /** Last position at which the detector heard no speech; the current utterance began after it. */
         var quietAt = origin
-        val detector: SpeechDetector? = newDetector()
+        var detector: SpeechDetector? = newDetector()
         /** Finished utterances not yet committed. */
         val pending = mutableListOf<Span>()
         val languages = mutableListOf<String>()
@@ -2487,6 +2489,7 @@ class RecordingController(
         humDetector.reset()
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
+        confirmArmPos = recorder.sampleCount
         _state.update {
             it.copy(
                 confirmingText = store.note(noteId)?.currentText?.takeIf { t -> t.isNotBlank() },
@@ -2500,12 +2503,14 @@ class RecordingController(
             while (isActive && System.currentTimeMillis() < deadline) {
                 if (containsNegation(noteId)) {
                     clearConfirmingState()
+                    discardGateAudio(confirmArmPos)
                     DebugLog.i(TAG, "vocalConfirm: \"nope\" heard -> open editor $noteId")
                     _state.update { it.copy(editRequest = noteId) }
                     return@launch
                 }
                 if (feedHumFromRecorder()) {
                     clearConfirmingState()
+                    discardGateAudio(confirmArmPos)
                     DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
                     copyWhenDone(noteId)
                     return@launch
@@ -2513,6 +2518,7 @@ class RecordingController(
                 delay(CONFIRM_POLL_MS)
             }
             clearConfirmingState()
+            discardGateAudio(confirmArmPos)
             DebugLog.i(TAG, "vocalConfirm: timed out for $noteId (no hum)")
         }
     }
@@ -2527,6 +2533,23 @@ class RecordingController(
     /** Clears the "waiting for a hum" state the bubble shows. */
     private fun clearConfirmingState() {
         _state.update { it.copy(confirmingText = null, confirmDeadline = null) }
+    }
+
+    /** Drops the confirm gate's audio (the hum or "nope") so it isn't transcribed into the next note. */
+    private fun discardGateAudio(from: Int) {
+        val s = session ?: return
+        val to = recorder.sampleCount
+        s.pending.removeAll { it.start >= from }
+        s.pending.replaceAll { if (it.start < from && it.end > from) Span(it.start, from) else it }
+        // Reset the speech detector so the gate audio never becomes text, and
+        // resume detection from after the gate.
+        s.detector = newDetector()
+        s.detectedUpTo = to
+        s.quietAt = to
+        s.lastQuietAt = to
+        s.lastVoiceAt = to
+        s.tail = LiveSegment("", s.tail.language)
+        _state.update { it.copy(liveText = s.committedText) }
     }
 
     /** True when [noteId]'s transcript, or the live text, says "nope"/"nah". */
