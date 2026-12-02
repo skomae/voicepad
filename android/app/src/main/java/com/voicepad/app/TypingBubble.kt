@@ -213,7 +213,7 @@ object TypingBubble {
 private const val TEXT_LINGER_MS = 1200L
 
 /** Duration of the grow/shrink size animation, so the bubble doesn't jump between sizes. */
-private const val GROW_MS = 250
+private const val GROW_MS = 100
 
 @Composable
 private fun Bubble(ui: TypingBubble.Ui) {
