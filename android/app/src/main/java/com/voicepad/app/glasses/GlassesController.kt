@@ -12,7 +12,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** How long the last caption words stay on the glasses after the text goes blank. */
+private const val CAPTION_LINGER_MS = 5_000L
 
 /**
  * Keeps a pair of Even Realities G1 glasses showing the conversation.
@@ -35,6 +39,8 @@ class GlassesController(private val context: Context) {
     private var closing: Job? = null
     /** The page already on the glasses, so the same one isn't written twice. */
     private var sent: List<String>? = null
+    /** A pending clear held back so the last caption words linger a moment. */
+    private var linger: Job? = null
 
     /** Whether the app still needs permission to use Bluetooth. */
     fun needsPermission(): Boolean = !BasisGlassesLink.hasPermission(context)
@@ -94,10 +100,24 @@ class GlassesController(private val context: Context) {
                     if (!connected) {
                         // Whatever was on the glasses is gone with the link.
                         sent = null
+                        linger?.cancel()
+                        linger = null
                         return@collect
                     }
                     if (page == sent) return@collect
-                    if (link.show(page)) sent = page
+                    if (page.all { it.isEmpty() }) {
+                        // Hold the last words a moment instead of wiping them the
+                        // instant the text goes blank (a stop, or a pause between notes).
+                        linger?.cancel()
+                        linger = scope.launch {
+                            delay(CAPTION_LINGER_MS)
+                            if (link.show(page)) sent = page
+                        }
+                    } else {
+                        linger?.cancel()
+                        linger = null
+                        if (link.show(page)) sent = page
+                    }
                 }
         }
     }
@@ -112,6 +132,8 @@ class GlassesController(private val context: Context) {
         session?.cancel()
         session = null
         sent = null
+        linger?.cancel()
+        linger = null
         closing = scope.launch {
             link.clear()
             link.close()
