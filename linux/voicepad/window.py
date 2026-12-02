@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import APP_ID, APP_NAME, VERSION, autosplit, cleanup, models, paths, speakers  # noqa: E402
+from . import APP_ID, APP_NAME, VERSION, autosplit, cleanup, dates, models, paths, speakers  # noqa: E402
 from .audio import Microphone, Player  # noqa: E402
 from .paste import Typist  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
@@ -31,23 +31,16 @@ CSS = """
 .record-button image { -gtk-icon-size: 28px; }
 .rec-dot { color: @destructive_bg_color; }
 .bottom-bar { padding: 10px 16px 14px 16px; }
-.paste-on { background: @accent_bg_color; color: @accent_fg_color; }
-.paste-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
+.toggle-on { background: @accent_bg_color; color: @accent_fg_color; }
+.toggle-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
 .elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
+.day-divider { font-size: 0.85em; font-weight: bold; opacity: 0.75; }
 """
 
 
 def _fmt_duration(seconds: float) -> str:
     s = int(round(seconds))
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
-
-
-def _fmt_date(ms: int) -> str:
-    t = time.localtime(ms / 1000)
-    today = time.localtime()
-    if t.tm_yday == today.tm_yday and t.tm_year == today.tm_year:
-        return time.strftime("Today %H:%M", t)
-    return time.strftime("%a %d %b %Y, %H:%M", t)
 
 
 class Waveform(Gtk.DrawingArea):
@@ -208,6 +201,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
         header.pack_end(self.search_button)
+
+        # One click to tell voices apart, and its state is visible from the
+        # accent colour, like the paste button.
+        self.speaker_button = Gtk.ToggleButton(icon_name="system-users-symbolic",
+                                               active=self.settings.separate_speakers)
+        self.speaker_button.connect("toggled", self._speaker_toggled)
+        self._style_speaker_button(self.settings.separate_speakers)
+        header.pack_end(self.speaker_button)
 
         self.paste_button = Gtk.ToggleButton(icon_name="edit-paste-symbolic", active=self.settings.paste_when_done,
                                              tooltip_text="Paste when done: type each finished note "
@@ -382,25 +383,42 @@ class VoicePadWindow(Adw.ApplicationWindow):
         action.set_state(value)
         self._apply_separate_speakers(value.get_boolean())
 
+    def _speaker_toggled(self, button):
+        self._apply_separate_speakers(button.get_active())
+
     def _apply_separate_speakers(self, on: bool):
-        """Persists the setting and tells the session. Nothing is labelled in a
-        note already being recorded: the setting applies from the next one."""
+        """Persists the setting and tells the session; the toolbar button, the
+        menu checkbox and the Preferences switch all follow it. Nothing is
+        labelled in a note already being recorded: it applies from the next one."""
         if on == self.settings.separate_speakers:
             return
         self.settings.separate_speakers = on
         self.session.set_separate_speakers(on)
+        self._sync_speaker_controls()
         self.toast("Separate speakers: on. Applies from the next note" if on
                    else "Separate speakers: off")
 
     def _speakers_switched(self, switch, _pspec):
-        """The Preferences switch: same setting as the menu's checkbox."""
-        on = switch.get_active()
-        if on == self.settings.separate_speakers:
-            return
-        self._apply_separate_speakers(on)
+        self._apply_separate_speakers(switch.get_active())
+
+    def _sync_speaker_controls(self):
+        on = self.settings.separate_speakers
+        if self.speaker_button.get_active() != on:
+            self.speaker_button.set_active(on)  # no loop: _apply returns when they're equal
+        self._style_speaker_button(on)
         action = self.lookup_action("separate-speakers")
         if action is not None and action.get_state().get_boolean() != on:
             action.set_state(GLib.Variant.new_boolean(on))
+
+    def _style_speaker_button(self, on: bool):
+        if on:
+            self.speaker_button.add_css_class("toggle-on")
+            self.speaker_button.set_tooltip_text("Separate speakers is ON: new notes are labelled "
+                                                 "Speaker 1, Speaker 2… Click to turn off.")
+        else:
+            self.speaker_button.remove_css_class("toggle-on")
+            self.speaker_button.set_tooltip_text("Separate speakers is off. Click to tell voices apart "
+                                                 "in new notes (downloads a 28 MB voice model once).")
 
     def _model_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -705,11 +723,11 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _update_paste_button(self):
         """Accent colour while on, plain while off, so the state is visible at a glance."""
         if self.paste_button.get_active():
-            self.paste_button.add_css_class("paste-on")
+            self.paste_button.add_css_class("toggle-on")
             self.paste_button.set_tooltip_text("Paste when done is ON: finished notes are typed into "
                                                "the app you're using. Click to turn off.")
         else:
-            self.paste_button.remove_css_class("paste-on")
+            self.paste_button.remove_css_class("toggle-on")
             self.paste_button.set_tooltip_text("Paste when done is off. Click to type each finished "
                                                "note into the app you're using.")
 
@@ -765,11 +783,16 @@ class VoicePadWindow(Adw.ApplicationWindow):
         notes = self.store.all()
         notes.sort(key=lambda n: (not n.get("pinned"), n["createdAt"] if not n.get("pinned") else -(n.get("pinnedAt") or 0)))
         shown = 0
+        group = None
         for n in notes:
             live = n["id"] in self.live
             text = self.live[n["id"]] if live else (current_text(n) or n.get("partialText") or "")
-            if self.query and self.query not in text.lower() and self.query not in _fmt_date(n["createdAt"]).lower():
+            if self.query and self.query not in text.lower() and self.query not in self._when_text(n):
                 continue
+            divider = "Pinned" if n.get("pinned") else dates.day_label(n["createdAt"])
+            if divider != group:
+                self.list_box.append(self._day_divider(divider))
+                group = divider
             self.list_box.append(self._note_card(n, text, live))
             shown += 1
         self.stack.set_visible_child_name("notes" if shown else "empty")
@@ -778,6 +801,20 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.empty.set_description(None)
         if at_bottom and not self.query:
             GLib.idle_add(self._scroll_to_bottom)
+
+    @staticmethod
+    def _when_text(n: dict) -> str:
+        """What the note's date reads, in either form, for search."""
+        created = n["createdAt"]
+        return f"{dates.relative(created)} {dates.absolute(created)} {dates.day_label(created)}".lower()
+
+    def _day_divider(self, label: str) -> Gtk.Widget:
+        """An interstitial between days: the date on the left, a rule to the right."""
+        row = Gtk.Box(spacing=10, margin_top=8, margin_bottom=2, margin_start=2, margin_end=2)
+        row.append(Gtk.Label(label=label, xalign=0, css_classes=["day-divider"]))
+        row.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, hexpand=True,
+                                 valign=Gtk.Align.CENTER))
+        return row
 
     def _at_bottom(self) -> bool:
         adj = self.scroller.get_vadjustment()
@@ -811,7 +848,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
             card.append(Gtk.Label(label="No speech detected", xalign=0, css_classes=["preview"]))
 
         status = n.get("status")
-        bits = [_fmt_date(n["createdAt"])]
+        # Relative on the card (the divider above gives the day), with the exact
+        # time in the tooltip.
+        bits = [dates.relative(n["createdAt"])]
         if n.get("durationSeconds"):
             bits.append(_fmt_duration(n["durationSeconds"]))
         revs = n.get("revisions") or []
@@ -826,7 +865,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
         elif status == FAILED:
             bits.append("failed — " + (n.get("lastError") or "will retry"))
         footer = Gtk.Box(spacing=4)
-        footer.append(Gtk.Label(label=" · ".join(bits), xalign=0, hexpand=True, wrap=True, css_classes=["meta"]))
+        footer.append(Gtk.Label(label=" · ".join(bits), xalign=0, hexpand=True, wrap=True, css_classes=["meta"],
+                                tooltip_text=dates.absolute(n["createdAt"])))
 
         if not live:
             if text:

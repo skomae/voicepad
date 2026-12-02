@@ -53,16 +53,21 @@ Flathub automatically.
   clipboard. GNOME asks once; the grant is remembered
   (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
   window, and notes you transcribe again aren't typed at all.
-- **Separate speakers** (menu → *Separate speakers*, off by default): tell
-  voices apart in new notes. Each utterance gets a voice fingerprint from
-  the same CAM++ model the Android app uses (28 MB, downloaded once), and a
-  note with a second voice in it is written as paragraphs labelled
-  "Speaker 1:", "Speaker 2:"… A note with one voice reads exactly as before.
-  The setting applies from the next note; turning it off releases the model.
-  In practice it tells two well-recorded voices apart (measured 0.14
-  similarity between different speakers, 0.92 within one); synthetic voices
-  and heavy background noise defeat it.
-- **Notes**: click a note to copy it. Each note has buttons to edit, pin
+- **Separate speakers** (the two-people button in the toolbar, also in the
+  menu; off by default): tell voices apart in new notes. Each utterance gets
+  a voice fingerprint from the same CAM++ model the Android app uses (28 MB,
+  downloaded once), and a note with a second voice in it is written as
+  paragraphs labelled "Speaker 1:", "Speaker 2:"… A note with one voice reads
+  exactly as before. The button is accent-coloured while it's on. The setting
+  applies from the next note; turning it off releases the model. In practice
+  it tells two well-recorded voices apart (measured 0.14 similarity between
+  different speakers, 0.92 within one); synthetic voices and heavy background
+  noise defeat it.
+- **Notes**: click a note to copy it. Each note shows how long ago it was
+  recorded ("2 min ago", "3 h ago"), with the exact time in its tooltip, and
+  the list is divided by day — *Today*, *Yesterday*, then e.g. *Wednesday 26
+  November* — with pinned notes under *Pinned* at the top. Each note has
+  buttons to edit, pin
   (pinned notes stay at the top) and play. The ⋮ menu has *Transcribe again*
   with the current model, *Restore the transcribed text* after an edit, and
   delete. Search with Ctrl+F. An edit is saved as a new revision, so the
@@ -127,6 +132,7 @@ voicepad/
   models.py           EngineChoice.kt + ModelManager.kt
   speakers.py         SpeakerEmbedder.kt + SpeakerClustering.kt + SpeakerTranscript.kt
   text.py             joining utterance text (no space between Chinese/Japanese)
+  dates.py            relative times on notes, absolute day dividers
   notes.py            Note/NoteStore schema, WAV writing and repair
   audio.py            GStreamer microphone capture and playback
 ```

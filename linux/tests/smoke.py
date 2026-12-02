@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, "/app/lib/voicepad")
 
-from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, paths, speakers  # noqa: E402
+from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, dates, paths, speakers  # noqa: E402
 from voicepad.detector import SpeechDetector  # noqa: E402
 from voicepad.notes import DONE, WavWriter, new_note, read_wav  # noqa: E402
 from voicepad.session import join_text  # noqa: E402
@@ -59,6 +59,25 @@ check("a custom rule waits its own number of seconds",
       and seven.should_split(0, SAMPLE_RATE * 20, False, SAMPLE_RATE * 12, SAMPLE_RATE))
 check("custom seconds are kept in range",
       autosplit.custom(0).silence_seconds == 1 and autosplit.custom(99999).silence_seconds == 3600)
+
+# Notes read relative, and the list is divided into days with absolute labels.
+NOW = int(time.time() * 1000)
+check("a note just made reads 'Just now'", dates.relative(NOW - 5_000) == "Just now")
+check("minutes ago", dates.relative(NOW - 5 * 60_000) == "5 min ago")
+check("hours ago", dates.relative(NOW - 3 * 3_600_000) == "3 h ago")
+check("days ago", dates.relative(NOW - 2 * 86_400_000) == "2 d ago")
+check("a month-old note shows its date", dates.relative(NOW - 45 * 86_400_000)[-4:].isdigit())
+check("today's divider", dates.day_label(NOW) == "Today")
+check("today's exact time stays absolute", dates.absolute(NOW).startswith("Today "))
+_now = time.localtime()
+_midnight = time.mktime((_now.tm_year, _now.tm_mon, _now.tm_mday, 0, 0, 0, 0, 0, -1))
+check("yesterday's divider", dates.day_label(int((_midnight - 12 * 3600) * 1000)) == "Yesterday")
+_old = NOW - 400 * 86_400_000
+check("an older divider names the day and its year",
+      dates.day_label(_old) not in ("Today", "Yesterday")
+      and str(time.localtime(_old / 1000).tm_year) in dates.day_label(_old))
+check("an older note's absolute time carries the year",
+      str(time.localtime(_old / 1000).tm_year) in dates.absolute(_old))
 
 check("Chinese joins without a space", join_text(["你好", "世界"]) == "你好世界")
 
