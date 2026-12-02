@@ -30,6 +30,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
@@ -47,13 +51,16 @@ object TypingBubble {
     private val level = MutableStateFlow(0f)
     private var view: View? = null
     private var manager: WindowManager? = null
+    private var owner: OverlayLifecycleOwner? = null
 
     val isShowing: Boolean get() = view != null
-
     fun show(context: Context) {
         if (view != null) return
         val app = context.applicationContext
+        val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
+        owner = lifecycleOwner
         val compose = ComposeView(app).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
             setContent {
                 VoicePadTheme(ThemeMode.DARK) {
                     val l by level.collectAsState()
@@ -88,6 +95,8 @@ object TypingBubble {
         view = null
         manager = null
         level.value = 0f
+        owner?.stop()
+        owner = null
     }
 }
 
@@ -134,5 +143,24 @@ private fun Waveform(level: Float) {
             val y = (maxH - h) / 2
             drawRoundRect(bar, Offset(x, y), Size(barWidth, h), CornerRadius(barWidth / 2))
         }
+    }
+}
+
+/**
+ * A [LifecycleOwner] for the bubble's ComposeView, which lives in a window
+ * rather than an activity. Kept RESUMED for as long as the bubble is shown,
+ * so the waveform keeps animating even while VoicePad's activity sits behind
+ * another app (the overlay's whole point).
+ */
+private class OverlayLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    fun start() {
+        registry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun stop() {
+        registry.currentState = Lifecycle.State.DESTROYED
     }
 }
