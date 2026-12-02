@@ -78,6 +78,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.TextButton
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.voicepad.app.glasses.GlassesStatus
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Caption view: what's being said, as a teleprompter. Like conversation mode's
@@ -111,6 +117,20 @@ fun CaptionStage(
     val textSize = state.captionTextSize
     val oled = state.captionOled
     val hz = state.captionHz.coerceIn(RecordingController.CAPTION_HZ)
+    // The G1 glasses mirror the captions when a pair is connected; here is their
+    // status and a way to connect or retry, since caption view has nowhere else for it.
+    val glasses = controller.glasses
+    val glassesStatus by remember(glasses) {
+        glasses?.status ?: MutableStateFlow<GlassesStatus>(GlassesStatus.Off)
+    }.collectAsStateWithLifecycle()
+    val glassesPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.all { it }) controller.glasses?.retry()
+    }
+    val lookForGlasses: () -> Unit = {
+        controller.glasses?.let { g ->
+            if (g.needsPermission()) glassesPermission.launch(g.permissions()) else g.retry()
+        }
+    }
     // Debug builds can seed captions for screenshots (see [DemoCaption]); the seed
     // gives way the moment real words arrive, so it can never stand in for speech
     // that was not there.
@@ -296,6 +316,7 @@ fun CaptionStage(
                     }
                 }
             }
+            GlassesCaptionStatus(glassesStatus, lookForGlasses, oled = false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (hero == null && !oled) {
                     Text(
@@ -402,6 +423,7 @@ fun CaptionStage(
                     }
                 }
             }
+            GlassesCaptionStatus(glassesStatus, lookForGlasses, oled = true)
         }
     }
 }
@@ -590,4 +612,34 @@ private fun Context.findActivity(): Activity? {
         context = context.baseContext
     }
     return null
+}
+
+/**
+ * The G1 glasses' connection state in caption view, with a way to connect or
+ * retry. Renders nothing once the glasses are connected (nothing to say) or
+ * off, so the caption field stays clean when everything is working.
+ */
+@Composable
+private fun GlassesCaptionStatus(status: GlassesStatus?, onLookForGlasses: () -> Unit, oled: Boolean) {
+    val (text, action) = when (status) {
+        GlassesStatus.Scanning -> "Looking for G1 glasses…" to null
+        is GlassesStatus.Connecting -> "Connecting to ${status.name}…" to null
+        GlassesStatus.NotFound -> "No G1 glasses found." to "Look again"
+        GlassesStatus.Disconnected -> "G1 glasses disconnected." to "Look again"
+        is GlassesStatus.Failed -> "Glasses: ${status.message}" to "Try again"
+        GlassesStatus.NeedsPermission -> "Glasses need Bluetooth permission." to "Grant"
+        null, GlassesStatus.Off, is GlassesStatus.Connected -> return
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = if (oled) 22.dp else 16.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (oled) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (action != null) TextButton(onClick = onLookForGlasses) { Text(action) }
+    }
 }
