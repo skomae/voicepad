@@ -144,6 +144,21 @@ fun KeyboardMenu(
             Text("Auto send", style = MaterialTheme.typography.titleSmall)
             AutoSendChooser(state.autoSend, onSelect = controller::setAutoSend)
 
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Type into this device (Shizuku)")
+                    Text(
+                        state.shizukuStatus.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
+            }
+
             Spacer(Modifier.height(16.dp))
             Text("Prompts", style = MaterialTheme.typography.titleSmall)
             PromptSlots(controller, state)

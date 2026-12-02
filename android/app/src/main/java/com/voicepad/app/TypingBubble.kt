@@ -38,6 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -60,22 +64,27 @@ import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * A floating capsule drawn over other apps while VoicePad listens for Shizuku
- * typing: the live text being written, a bar that drains as the next auto-split
- * approaches, and two actions — cut now (split) and stop (the app's red button).
- * Tap the text to return to the app; drag the grip to move it.
- * Needs "Display over other apps".
+ * A floating capsule drawn over other apps for Shizuku typing. While recording
+ * it shows the live text, a bar draining toward the next auto-split, and two
+ * actions — cut now (split) and stop; holding the cut and dragging picks the
+ * split-silence seconds. When recording stops it collapses to a small "tap to
+ * record" pill instead of disappearing. Tap the text to return to the app;
+ * drag the grip to move it. Needs "Display over other apps".
  */
 object TypingBubble {
 
     /** What the bubble shows, pushed by the controller a few times a second. */
     data class Ui(
+        val recording: Boolean = false,
         val text: String = "",
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
+        /** Current custom silence seconds — the starting point for the drag-to-set. */
+        val splitSeconds: Int = 3,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -85,13 +94,23 @@ object TypingBubble {
 
     private var onCut: () -> Unit = {}
     private var onStop: () -> Unit = {}
+    private var onStart: () -> Unit = {}
+    private var onSetSeconds: (Int) -> Unit = {}
 
     val isShowing: Boolean get() = view != null
 
-    fun show(context: Context, onCut: () -> Unit, onStop: () -> Unit) {
+    fun show(
+        context: Context,
+        onCut: () -> Unit,
+        onStop: () -> Unit,
+        onStart: () -> Unit,
+        onSetSeconds: (Int) -> Unit,
+    ) {
         if (view != null) return
         this.onCut = onCut
         this.onStop = onStop
+        this.onStart = onStart
+        this.onSetSeconds = onSetSeconds
         val app = context.applicationContext
         val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
         owner = lifecycleOwner
@@ -121,13 +140,21 @@ object TypingBubble {
         view = compose
     }
 
-    /** Pushes the latest text, split-wait fraction and mic level into the bubble. */
-    fun update(text: String, splitWait: Float?, level: Float) {
-        _ui.value = Ui(text = text, splitWait = splitWait, level = level.coerceIn(0f, 1f))
+    /** Pushes the latest state into the bubble. */
+    fun update(recording: Boolean, text: String, splitWait: Float?, level: Float, splitSeconds: Int) {
+        _ui.value = Ui(
+            recording = recording,
+            text = text,
+            splitWait = splitWait,
+            level = level.coerceIn(0f, 1f),
+            splitSeconds = splitSeconds,
+        )
     }
 
     fun cut() = onCut()
     fun stop() = onStop()
+    fun start() = onStart()
+    fun setSeconds(seconds: Int) = onSetSeconds(seconds)
 
     /** Drags the bubble by the given pixel delta. */
     fun move(dx: Float, dy: Float) {
@@ -169,40 +196,119 @@ private fun Bubble(ui: TypingBubble.Ui) {
         shadowElevation = 8.dp,
         modifier = Modifier.widthIn(max = 200.dp),
     ) {
-        if (ui.text.isBlank()) {
-            // Nothing said yet: just the recording indicator and the stop button.
-            CompactBubble(ui.level)
+        when {
+            !ui.recording -> StoppedBubble()
+            ui.text.isBlank() -> CompactBubble(ui.level)
+            else -> ExpandedBubble(ui)
+        }
+    }
+}
+
+/** Recording stopped: a small pill that restarts recording on tap. */
+@Composable
+private fun StoppedBubble() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Icon(
+            Icons.Default.DragHandle,
+            contentDescription = "Drag to move",
+            tint = Color.White.copy(alpha = 0.45f),
+            modifier = Modifier
+                .size(20.dp)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        TypingBubble.move(dragAmount.x, dragAmount.y)
+                    }
+                },
+        )
+        Spacer(Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clickable { TypingBubble.start() },
+        ) {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = "Start recording",
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "Tap to record",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.7f),
+            )
+        }
+    }
+}
+
+/** Recording with words: the full layout — text, timer, cut and stop. */
+@Composable
+private fun ExpandedBubble(ui: TypingBubble.Ui) {
+    var selecting by remember { mutableStateOf(false) }
+    var seconds by remember { mutableFloatStateOf(ui.splitSeconds.toFloat()) }
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        DragStrip(ui.level)
+
+        if (selecting) {
+            Text(
+                "Split after ${seconds.roundToInt()} s of silence",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFFF5A5A),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
         } else {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                DragStrip(ui.level)
+            // The live text; tapping it (not the grip or the buttons) opens the app.
+            Text(
+                ui.text.takeLast(120),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { TypingBubble.openApp() }
+                    .padding(vertical = 4.dp),
+            )
+        }
 
-                // The live text; tapping it (not the grip or the buttons) opens the app.
-                Text(
-                    ui.text.takeLast(120),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { TypingBubble.openApp() }
-                        .padding(vertical = 4.dp),
+        TimerBar(ui.splitWait)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        ) {
+            IconButton(
+                onClick = { TypingBubble.cut() },
+                modifier = Modifier.pointerInput(ui.splitSeconds) {
+                    detectDragGestures(
+                        onDragStart = {
+                            selecting = true
+                            seconds = ui.splitSeconds.toFloat()
+                        },
+                        onDragEnd = {
+                            selecting = false
+                            TypingBubble.setSeconds(seconds.roundToInt())
+                        },
+                        onDragCancel = { selecting = false },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        seconds = (seconds + dragAmount.x / 14f).coerceIn(1f, 30f)
+                    }
+                },
+            ) {
+                Icon(
+                    Icons.Default.ContentCut,
+                    contentDescription = "Cut now",
+                    tint = if (selecting) Color(0xFFFF5A5A) else Color.White,
                 )
-
-                TimerBar(ui.splitWait)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                ) {
-                    IconButton(onClick = { TypingBubble.cut() }) {
-                        Icon(Icons.Default.ContentCut, contentDescription = "Cut now", tint = Color.White)
-                    }
-                    IconButton(onClick = { TypingBubble.stop() }) {
-                        Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
-                    }
-                }
+            }
+            IconButton(onClick = { TypingBubble.stop() }) {
+                Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
             }
         }
     }

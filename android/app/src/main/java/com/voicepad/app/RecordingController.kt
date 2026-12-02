@@ -1003,7 +1003,6 @@ class RecordingController(
             it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null,
                 liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1)
         }
-        hideTypingBubble()
         recorder.writeError?.let { showError("Part of this recording couldn't be saved: $it") }
         // Taken now, so a quick restart's new live job isn't the one cancelled.
         val job = liveJob
@@ -1261,6 +1260,7 @@ class RecordingController(
             refreshShizuku()
             // The bubble draws over other apps; ask for that the first time it's needed.
             if (!Settings.canDrawOverlays(context)) requestOverlayPermission()
+            showTypingBubble()
         } else {
             hideTypingBubble()
         }
@@ -1280,11 +1280,23 @@ class RecordingController(
     private fun showTypingBubble() {
         if (!_state.value.shizukuTyping) return
         if (!Settings.canDrawOverlays(context)) return
-        TypingBubble.show(context, onCut = ::split, onStop = ::stop)
-        bubbleLevelJob?.cancel()
+        TypingBubble.show(
+            context,
+            onCut = ::split,
+            onStop = ::stop,
+            onStart = ::start,
+            onSetSeconds = ::setCustomSilence,
+        )
+        if (bubbleLevelJob?.isActive == true) return
         bubbleLevelJob = scope.launch {
             while (isActive) {
-                TypingBubble.update(text = _state.value.liveText, splitWait = autoSplitWait, level = level)
+                TypingBubble.update(
+                    recording = _state.value.isRecording,
+                    text = _state.value.liveText,
+                    splitWait = autoSplitWait,
+                    level = level,
+                    splitSeconds = _state.value.customSilenceSeconds ?: 3,
+                )
                 delay(100)
             }
         }
