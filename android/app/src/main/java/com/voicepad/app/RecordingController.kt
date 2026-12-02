@@ -1280,14 +1280,20 @@ class RecordingController(
     private fun showTypingBubble() {
         if (!_state.value.shizukuTyping) return
         if (!Settings.canDrawOverlays(context)) return
-        TypingBubble.show(context)
+        TypingBubble.show(context, onCut = ::split, onStop = ::stop, onSend = ::pasteLiveNow)
         bubbleLevelJob?.cancel()
         bubbleLevelJob = scope.launch {
             while (isActive) {
-                TypingBubble.setLevel(level)
-                delay(60)
+                TypingBubble.update(text = _state.value.liveText, splitWait = autoSplitWait, level = level)
+                delay(100)
             }
         }
+    }
+
+    /** Types the current live text into the focused field now, without splitting. */
+    fun pasteLiveNow() {
+        val text = _state.value.liveText.takeIf { it.isNotBlank() } ?: return
+        if (_state.value.shizukuTyping && ShizukuInput.typeText(text)) toast("Typed into the focused field")
     }
 
     private fun hideTypingBubble() {

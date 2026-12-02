@@ -1,6 +1,7 @@
 package com.voicepad.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.View
@@ -8,15 +9,30 @@ import android.view.WindowManager
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,7 +45,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -38,28 +57,44 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import androidx.compose.ui.unit.dp
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
 
 /**
- * A small floating capsule drawn over other apps while VoicePad listens for
- * Shizuku typing — an iOS-dictation-style bubble: a mic, a voice waveform that
- * pulses with the microphone level, and a "Listening…" label. Because it is a
- * [WindowManager] overlay it stays visible while the user is in whatever app
- * the text will be typed into. Needs "Display over other apps".
+ * A floating capsule drawn over other apps while VoicePad listens for Shizuku
+ * typing: the live text being written, a bar that drains as the next auto-split
+ * approaches, and three actions — cut now (split), stop (the app's red button),
+ * and send now. Tap the text to return to the app; drag the grip to move it.
+ * Needs "Display over other apps".
  */
 object TypingBubble {
-    private val level = MutableStateFlow(0f)
+
+    /** What the bubble shows, pushed by the controller a few times a second. */
+    data class Ui(
+        val text: String = "",
+        /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
+        val splitWait: Float? = null,
+        val level: Float = 0f,
+    )
+
+    private val _ui = MutableStateFlow(Ui())
     private var view: View? = null
     private var manager: WindowManager? = null
     private var owner: OverlayLifecycleOwner? = null
 
+    private var onCut: () -> Unit = {}
+    private var onStop: () -> Unit = {}
+    private var onSend: () -> Unit = {}
+
     val isShowing: Boolean get() = view != null
-    fun show(context: Context) {
+
+    fun show(context: Context, onCut: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
         if (view != null) return
+        this.onCut = onCut
+        this.onStop = onStop
+        this.onSend = onSend
         val app = context.applicationContext
         val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
         owner = lifecycleOwner
@@ -68,8 +103,8 @@ object TypingBubble {
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
                 VoicePadTheme(ThemeMode.DARK) {
-                    val l by level.collectAsState()
-                    Bubble(l)
+                    val ui by _ui.collectAsState()
+                    Bubble(ui)
                 }
             }
         }
@@ -89,9 +124,32 @@ object TypingBubble {
         view = compose
     }
 
-    /** 0..1 microphone level, animating the waveform. */
-    fun setLevel(value: Float) {
-        level.value = value.coerceIn(0f, 1f)
+    /** Pushes the latest text, split-wait fraction and mic level into the bubble. */
+    fun update(text: String, splitWait: Float?, level: Float) {
+        _ui.value = Ui(text = text, splitWait = splitWait, level = level.coerceIn(0f, 1f))
+    }
+
+    fun cut() = onCut()
+    fun stop() = onStop()
+    fun send() = onSend()
+
+    /** Drags the bubble by the given pixel delta. */
+    fun move(dx: Float, dy: Float) {
+        val v = view ?: return
+        val m = manager ?: return
+        val p = v.layoutParams as? WindowManager.LayoutParams ?: return
+        p.x += dx.toInt()
+        p.y += dy.toInt()
+        runCatching { m.updateViewLayout(v, p) }
+    }
+
+    /** Brings VoicePad back to the front. */
+    fun openApp() {
+        val ctx = view?.context ?: return
+        val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent != null) runCatching { ctx.startActivity(intent) }
     }
 
     fun hide() {
@@ -99,35 +157,101 @@ object TypingBubble {
         runCatching { manager?.removeView(v) }
         view = null
         manager = null
-        level.value = 0f
         owner?.stop()
         owner = null
     }
 }
 
 @Composable
-private fun Bubble(l: Float) {
+private fun Bubble(ui: TypingBubble.Ui) {
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(20.dp),
         color = Color(0xF0222228),
         contentColor = Color.White,
         shadowElevation = 8.dp,
+        modifier = Modifier.widthIn(max = 280.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
-            Icon(
-                Icons.Default.Mic,
-                contentDescription = null,
-                tint = Color(0xFFFF5A5A),
-                modifier = Modifier.size(18.dp),
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            // The top strip is the drag handle: grip, mic and voice meter.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            TypingBubble.move(dragAmount.x, dragAmount.y)
+                        }
+                    },
+            ) {
+                Icon(
+                    Icons.Default.DragHandle,
+                    contentDescription = "Drag to move",
+                    tint = Color.White.copy(alpha = 0.45f),
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = Color(0xFFFF5A5A),
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Waveform(ui.level)
+            }
+
+            // The live text; tapping it (not the grip or the buttons) opens the app.
+            Text(
+                ui.text.ifBlank { "Listening…" }.takeLast(120),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { TypingBubble.openApp() }
+                    .padding(vertical = 4.dp),
             )
-            Spacer(Modifier.width(8.dp))
-            Waveform(l)
-            Spacer(Modifier.width(8.dp))
-            Text("Listening…", style = MaterialTheme.typography.labelMedium)
+
+            TimerBar(ui.splitWait)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            ) {
+                IconButton(onClick = { TypingBubble.cut() }) {
+                    Icon(Icons.Default.ContentCut, contentDescription = "Cut now", tint = Color.White)
+                }
+                IconButton(onClick = { TypingBubble.stop() }) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
+                }
+                IconButton(onClick = { TypingBubble.send() }) {
+                    Icon(Icons.Default.Send, contentDescription = "Send now", tint = Color.White)
+                }
+            }
         }
+    }
+}
+
+/** Drains from full to empty as the next auto-split approaches; hidden when there's no timer. */
+@Composable
+private fun TimerBar(wait: Float?) {
+    if (wait == null) return
+    val fraction = wait.coerceIn(0f, 1f)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(2.dp)),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(fraction)
+                .fillMaxHeight()
+                .background(Color(0xFFFF5A5A), RoundedCornerShape(2.dp)),
+        )
     }
 }
 
@@ -136,7 +260,7 @@ private fun Bubble(l: Float) {
 private fun Waveform(level: Float) {
     val smooth by animateFloatAsState(level, animationSpec = tween(120), label = "waveform")
     val bar = Color(0xFFFF5A5A)
-    Canvas(Modifier.size(width = 22.dp, height = 16.dp)) {
+    Canvas(Modifier.size(width = 22.dp, height = 14.dp)) {
         val count = 5
         val slot = size.width / (count * 2 - 1)
         val barWidth = slot
