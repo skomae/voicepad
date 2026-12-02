@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,8 +64,8 @@ import kotlin.math.abs
 /**
  * A floating capsule drawn over other apps while VoicePad listens for Shizuku
  * typing: the live text being written, a bar that drains as the next auto-split
- * approaches, and three actions — cut now (split), stop (the app's red button),
- * and send now. Tap the text to return to the app; drag the grip to move it.
+ * approaches, and two actions — cut now (split) and stop (the app's red button).
+ * Tap the text to return to the app; drag the grip to move it.
  * Needs "Display over other apps".
  */
 object TypingBubble {
@@ -86,15 +85,13 @@ object TypingBubble {
 
     private var onCut: () -> Unit = {}
     private var onStop: () -> Unit = {}
-    private var onSend: () -> Unit = {}
 
     val isShowing: Boolean get() = view != null
 
-    fun show(context: Context, onCut: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+    fun show(context: Context, onCut: () -> Unit, onStop: () -> Unit) {
         if (view != null) return
         this.onCut = onCut
         this.onStop = onStop
-        this.onSend = onSend
         val app = context.applicationContext
         val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
         owner = lifecycleOwner
@@ -131,7 +128,6 @@ object TypingBubble {
 
     fun cut() = onCut()
     fun stop() = onStop()
-    fun send() = onSend()
 
     /** Drags the bubble by the given pixel delta. */
     fun move(dx: Float, dy: Float) {
@@ -226,9 +222,6 @@ private fun Bubble(ui: TypingBubble.Ui) {
                 }
                 IconButton(onClick = { TypingBubble.stop() }) {
                     Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
-                }
-                IconButton(onClick = { TypingBubble.send() }) {
-                    Icon(Icons.Default.Send, contentDescription = "Send now", tint = Color.White)
                 }
             }
         }
