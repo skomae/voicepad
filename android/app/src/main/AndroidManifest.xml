@@ -65,6 +65,16 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Shizuku: receives the shell-identity binder so VoicePad can inject
+             keystrokes into whichever field has focus (the floating-widget path). -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <service
             android:name=".audio.RecordingService"
             android:exported="false"

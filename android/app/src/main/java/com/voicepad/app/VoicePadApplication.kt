@@ -4,6 +4,7 @@ import android.app.Application
 import com.voicepad.app.conversation.ConversationController
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.glasses.GlassesController
+import com.voicepad.app.shizuku.ShizukuInput
 import com.voicepad.app.speech.SpeechOutput
 import com.voicepad.app.transcription.MlKitTranslationModels
 import com.voicepad.app.transcription.ModelFolder
@@ -29,6 +30,7 @@ class VoicePadApplication : Application() {
         CrashLog.install(this)
         CrashGuard.init(this)
         DebugLog.init(this)
+        ShizukuInput.init(this)
         controller = RecordingController(this, NoteStore(filesDir))
         speech = SpeechOutput(this)
         glasses = GlassesController(this)

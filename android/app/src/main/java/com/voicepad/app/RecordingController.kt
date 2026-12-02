@@ -38,6 +38,8 @@ import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.llm.LlmAdvice
 import com.voicepad.app.llm.LlmChoice
 import com.voicepad.app.llm.LlmEngine
+import com.voicepad.app.shizuku.ShizukuInput
+import com.voicepad.app.shizuku.ShizukuStatus
 import com.voicepad.app.llm.LlmGuidance
 import com.voicepad.app.llm.LlmModelManager
 import com.voicepad.app.llm.LlmPrompt
@@ -187,6 +189,10 @@ class RecordingController(
         val autoTranslate: Boolean = true,
         /** Save a copy of everything the app logs and toasts to an on-device file (Settings > Debug). */
         val debugLogEnabled: Boolean = false,
+        /** Type each finished transcript into this device's focused field via Shizuku. */
+        val shizukuTyping: Boolean = false,
+        /** Whether Shizuku is running and authorized (see [ShizukuStatus]). */
+        val shizukuStatus: ShizukuStatus = ShizukuStatus.UNKNOWN,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -345,6 +351,8 @@ class RecordingController(
             autoRecordOnOpen = prefs.getBoolean("autoRecord", true),
             autoTranslate = prefs.getBoolean("autoTranslate", true),
             debugLogEnabled = prefs.getBoolean("debugLogEnabled", false),
+            shizukuTyping = prefs.getBoolean("shizukuTyping", false),
+            shizukuStatus = ShizukuInput.status(),
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -505,6 +513,8 @@ class RecordingController(
     init {
         // Before anything records: repair what a crash or kill left behind.
         store.recoverAfterRestart()
+        // Shizuku's binder and authorization can change at any time; reflect it in the UI.
+        ShizukuInput.statusChanged = { _state.update { it.copy(shizukuStatus = ShizukuInput.status()) } }
         refreshInstalled()
         // First launch with nothing downloaded: offer to pre-download before
         // the app quietly starts fetching the active model.
@@ -1206,6 +1216,22 @@ class RecordingController(
         _state.update { it.copy(copyWhenDone = enabled) }
     }
 
+    fun setShizukuTyping(enabled: Boolean) {
+        prefs.edit { putBoolean("shizukuTyping", enabled) }
+        _state.update { it.copy(shizukuTyping = enabled) }
+        if (enabled) refreshShizuku()
+    }
+
+    /** Re-reads Shizuku's running/authorized state and updates the UI. */
+    fun refreshShizuku() {
+        _state.update { it.copy(shizukuStatus = ShizukuInput.status()) }
+    }
+
+    /** Asks Shizuku for permission (Shizuku shows the system dialog itself). */
+    fun requestShizukuPermission() {
+        ShizukuInput.requestPermission()
+    }
+
     /** Puts a just-finished recording's transcript on the clipboard and says so with a toast. */
     private fun copyWhenDone(noteId: String) {
         val text = store.note(noteId)?.currentText?.takeIf { it.isNotBlank() } ?: return
@@ -1214,11 +1240,15 @@ class RecordingController(
             context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("VoicePad transcript", text))
         }
-        // Auto-send applies to every finished recording, copied or not.
+        // Shizuku types into this device's own focused field; the keyboard sink
+        // types into a paired computer. Both can fire on the same finished note.
+        val shizukuTyped = _state.value.shizukuTyping && ShizukuInput.typeText(text)
         val typing = sendToKeyboardIfConnected(text, noteId)
-        if (copy || typing) {
+        if (copy || shizukuTyped || typing) {
             toast(
                 when {
+                    shizukuTyped && typing -> "Typed into the field and the keyboard"
+                    shizukuTyped -> "Typed into the focused field"
                     copy && typing -> "Transcript copied and typing on the keyboard"
                     typing -> "Typing the transcript on the keyboard"
                     else -> "Transcript copied to clipboard"

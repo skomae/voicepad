@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.voicepad.app.DebugLog
+import com.voicepad.app.shizuku.ShizukuStatus
 import com.voicepad.app.RecordingController
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.RecordingController.LlmStatus
@@ -796,6 +797,29 @@ fun SettingsSheet(
                 Quiet.toast(context, if (log.isBlank()) "Debug log is empty" else "Debug log copied")
             }) {
                 Text("Copy debug log")
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Type into this device", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Shizuku typing")
+                    Text(
+                        state.shizukuStatus.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
+            }
+            if (state.shizukuStatus == ShizukuStatus.NO_PERMISSION) {
+                TextButton(onClick = controller::requestShizukuPermission) {
+                    Text("Grant Shizuku permission")
+                }
+            } else if (state.shizukuStatus == ShizukuStatus.NOT_RUNNING) {
+                TextButton(onClick = controller::refreshShizuku) {
+                    Text("Check again")
+                }
             }
             if (state.llmEnabled) {
                 Text("Prompts", style = MaterialTheme.typography.titleSmall)

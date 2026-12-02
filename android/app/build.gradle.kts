@@ -292,6 +292,10 @@ dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:language-id:17.0.6")
 
+    // Shizuku: shell-level input injection (type into this device's focused field).
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+
     testImplementation("junit:junit:4.13.2")
     // Same ICU transforms Android ships, for testing romanisation on the JVM.
     testImplementation("com.ibm.icu:icu4j:78.1")
