@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
@@ -429,6 +430,12 @@ private fun AutoAgeRow(
     }
 }
 
+/** True when [query] is blank (show everything) or any [haystack] contains it, case-insensitively. */
+private fun matches(query: String, vararg haystack: String): Boolean {
+    val q = query.trim()
+    return q.isEmpty() || haystack.any { it.contains(q, ignoreCase = true) }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
@@ -439,389 +446,490 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
             Text("Settings", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Record when app opens", Modifier.weight(1f))
-                Switch(checked = state.autoRecordOnOpen, onCheckedChange = controller::setAutoRecord)
-            }
-            Text("Theme", style = MaterialTheme.typography.titleSmall)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(top = 6.dp, bottom = 12.dp).horizontalScroll(rememberScrollState()),
-            ) {
-                ThemeMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = state.themeMode == mode,
-                        onClick = { controller.setThemeMode(mode) },
-                        label = { Text(mode.label) },
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Copy transcript when done")
-                    Text(
-                        "When a recording finishes transcribing (after Stop, a split or an auto-split), it's copied to the clipboard.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.copyWhenDone, onCheckedChange = controller::setCopyWhenDone)
-            }
-            Spacer(Modifier.height(12.dp))
-            NoteTapSetting(state.noteTapAction, onSelect = controller::setNoteTapAction)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Tabletop layout when half-folded")
-                    Text(
-                        "On a foldable stood up like a laptop: transcript on the top half, big controls " +
-                            "(previous/next, send, send with LLM, pause, split) on the bottom half.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.tabletopLayout, onCheckedChange = controller::setTabletopLayout)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("Spoken language", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Auto decides per sentence and picks the model to match, which is right for mixed speech. " +
-                    "Pinning one language sends every sentence to the model that knows it, so a familiar " +
-                    "word or a name can't flip a Chinese sentence to English. SenseVoice and Whisper take " +
-                    "the setting; Parakeet has no language to set (v2 is English-only, v3 detects European " +
-                    "languages itself).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("Search settings") },
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
-            ) {
-                SpokenLanguage.entries.forEach { language ->
-                    FilterChip(
-                        selected = state.spokenLanguage == language,
-                        onClick = { controller.setSpokenLanguage(language) },
-                        label = { Text(language.label) },
-                    )
+            Spacer(Modifier.height(8.dp))
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Record when app opens", "auto record", "start recording")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Record when app opens", Modifier.weight(1f))
+                    Switch(checked = state.autoRecordOnOpen, onCheckedChange = controller::setAutoRecord)
                 }
             }
-            if (state.spokenLanguage.pinned && state.activeEngine.kind == com.voicepad.app.transcription.EngineChoice.Kind.TRANSDUCER) {
+            if (matches(query, "Theme", "dark", "light", "oled", "pure black")) {
+                Text("Theme", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 6.dp, bottom = 12.dp).horizontalScroll(rememberScrollState()),
+                ) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.themeMode == mode,
+                            onClick = { controller.setThemeMode(mode) },
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+            }
+            if (matches(query, "Copy transcript when done", "clipboard", "copy")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Copy transcript when done")
+                        Text(
+                            "When a recording finishes transcribing (after Stop, a split or an auto-split), it's copied to the clipboard.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.copyWhenDone, onCheckedChange = controller::setCopyWhenDone)
+                }
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Tap a note to", "note action", "long-press", "double-tap", "edit")) {
+                NoteTapSetting(state.noteTapAction, onSelect = controller::setNoteTapAction)
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Tabletop layout when half-folded", "foldable", "laptop", "half-folded")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tabletop layout when half-folded")
+                        Text(
+                            "On a foldable stood up like a laptop: transcript on the top half, big controls " +
+                                "(previous/next, send, send with LLM, pause, split) on the bottom half.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.tabletopLayout, onCheckedChange = controller::setTabletopLayout)
+                }
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(16.dp))
+            }
+            if (matches(query, "Spoken language", "language", "mandarin", "cantonese", "japanese", "korean", "sensevoice", "whisper")) {
+                Text("Spoken language", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "The active model is ${state.activeEngine.shortName}, which has no language setting: " +
-                        "this only takes effect with SenseVoice or Whisper.",
+                    "Auto decides per sentence and picks the model to match, which is right for mixed speech. " +
+                        "Pinning one language sends every sentence to the model that knows it, so a familiar " +
+                        "word or a name can't flip a Chinese sentence to English. SenseVoice and Whisper take " +
+                        "the setting; Parakeet has no language to set (v2 is English-only, v3 detects European " +
+                        "languages itself).",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
                 )
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Stable language detection")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                ) {
+                    SpokenLanguage.entries.forEach { language ->
+                        FilterChip(
+                            selected = state.spokenLanguage == language,
+                            onClick = { controller.setSpokenLanguage(language) },
+                            label = { Text(language.label) },
+                        )
+                    }
+                }
+                if (state.spokenLanguage.pinned && state.activeEngine.kind == com.voicepad.app.transcription.EngineChoice.Kind.TRANSDUCER) {
                     Text(
-                        "Hold the detected language for the whole sentence instead of re-deciding as you speak. " +
-                            "Stops a single English-sounding word from flipping a Mandarin sentence to the English model. " +
-                            "Auto models only.",
+                        "The active model is ${state.activeEngine.shortName}, which has no language setting: " +
+                            "this only takes effect with SenseVoice or Whisper.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.stableLanguage, onCheckedChange = controller::setStableLanguage)
             }
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Fast live preview")
-                    Text(
-                        "Show a quicker preview while speaking and refine it once you pause. " +
-                            "Uses less power during long recordings. Auto models only.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Stable language detection", "language detection", "sentence")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Stable language detection")
+                        Text(
+                            "Hold the detected language for the whole sentence instead of re-deciding as you speak. " +
+                                "Stops a single English-sounding word from flipping a Mandarin sentence to the English model. " +
+                                "Auto models only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.stableLanguage, onCheckedChange = controller::setStableLanguage)
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.quickPreview, onCheckedChange = controller::setQuickPreview)
             }
-            Spacer(Modifier.height(16.dp))
+            if (query.isBlank()) {
+                Spacer(Modifier.height(16.dp))
+            }
+            if (matches(query, "Fast live preview", "preview", "power")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Fast live preview")
+                        Text(
+                            "Show a quicker preview while speaking and refine it once you pause. " +
+                                "Uses less power during long recordings. Auto models only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.quickPreview, onCheckedChange = controller::setQuickPreview)
+                }
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(16.dp))
+            }
             // Where the keyboard role is missing, say so in the same place the other
             // device settings live, rather than in a toast nobody reads twice.
             if (!state.keyboardSupport.showsKeyboard) {
-                Spacer(Modifier.height(16.dp))
-                KeyboardUnavailableSection(state.keyboardSupport)
-            }
-            MicrophoneSection(state, onSelect = controller::setInputDevice)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Capture background voices")
-                    Text(
-                        "For announcements, a TV or someone across the room. Records the whole room instead of " +
-                            "just your voice, evens out the loudness, and uses Whisper turbo (~560 MB download, " +
-                            "slower), which in testing made a quarter of the errors on distant, noisy speech. " +
-                            "Also picks up nearby chatter, so leave it off for normal notes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (query.isBlank()) {
+                    Spacer(Modifier.height(16.dp))
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.backgroundVoices, onCheckedChange = controller::setBackgroundVoices)
+                if (matches(query, "Type as a keyboard", "type as keyboard", "keyboard", "hid", "bluetooth")) {
+                    KeyboardUnavailableSection(state.keyboardSupport)
+                }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Separate speakers")
-                    Text(
-                        "Tell voices apart in notes, like conversation mode does: when a second person talks, " +
-                            "the note is split into paragraphs labelled Speaker 1, Speaker 2… A note with one voice " +
-                            "stays as it is. Uses the ${com.voicepad.app.conversation.SpeakerEmbedder.SIZE_LABEL} voice " +
-                            "model (downloads once, runs on the phone). Applies from the next note; re-transcribe an " +
-                            "older note to separate it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (state.separateSpeakers) state.speakerModelStatus?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (matches(query, "Microphone", "microphone", "mic", "input", "headset")) {
+                MicrophoneSection(state, onSelect = controller::setInputDevice)
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Capture background voices", "tv", "announcements", "whisper turbo", "room")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Capture background voices")
+                        Text(
+                            "For announcements, a TV or someone across the room. Records the whole room instead of " +
+                                "just your voice, evens out the loudness, and uses Whisper turbo (~560 MB download, " +
+                                "slower), which in testing made a quarter of the errors on distant, noisy speech. " +
+                                "Also picks up nearby chatter, so leave it off for normal notes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.backgroundVoices, onCheckedChange = controller::setBackgroundVoices)
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.separateSpeakers, onCheckedChange = controller::setSeparateSpeakers)
             }
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Caption view")
-                    Text(
-                        "While recording, show what's being said as large live captions, like conversation mode " +
-                            "but without translation: the newest words big and bright, earlier ones smaller above. " +
-                            "For reading speech, e.g. if you're hard of hearing. With Separate speakers on, each " +
-                            "speaker gets their own colour. Also in the \u22ee menu. The CC button in the top bar " +
-                            "opens the black OLED field.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Separate speakers", "speaker", "diarization", "voices")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Separate speakers")
+                        Text(
+                            "Tell voices apart in notes, like conversation mode does: when a second person talks, " +
+                                "the note is split into paragraphs labelled Speaker 1, Speaker 2… A note with one voice " +
+                                "stays as it is. Uses the ${com.voicepad.app.conversation.SpeakerEmbedder.SIZE_LABEL} voice " +
+                                "model (downloads once, runs on the phone). Applies from the next note; re-transcribe an " +
+                                "older note to separate it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.separateSpeakers) state.speakerModelStatus?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.separateSpeakers, onCheckedChange = controller::setSeparateSpeakers)
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.captionView, onCheckedChange = controller::setCaptionView)
             }
-            if (state.captionView) {
-                Text(
-                    "Caption size: ${state.captionTextSize}",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                androidx.compose.material3.Slider(
-                    value = state.captionTextSize.toFloat(),
-                    onValueChange = { controller.setCaptionTextSize(it.toInt()) },
-                    valueRange = RecordingController.CAPTION_SIZES.first.toFloat()..RecordingController.CAPTION_SIZES.last.toFloat(),
-                )
-                Text(
-                    "Aa \u2014 how captions look",
-                    fontSize = state.captionTextSize.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.height(10.dp))
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Caption view", "caption", "captions", "subtitles", "oled", "refresh rate", "size")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Caption view")
+                        Text(
+                            "While recording, show what's being said as large live captions, like conversation mode " +
+                                "but without translation: the newest words big and bright, earlier ones smaller above. " +
+                                "For reading speech, e.g. if you're hard of hearing. With Separate speakers on, each " +
+                                "speaker gets their own colour. Also in the \u22ee menu. The CC button in the top bar " +
+                                "opens the black OLED field.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.captionView, onCheckedChange = controller::setCaptionView)
+                }
                 if (state.captionView) {
                     Text(
-                        "Screen refresh: ${state.captionHz} Hz",
+                        "Caption size: ${state.captionTextSize}",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp),
                     )
                     androidx.compose.material3.Slider(
-                        value = state.captionHz.toFloat(),
-                        onValueChange = { controller.setCaptionHz(it.toInt()) },
-                        valueRange = RecordingController.CAPTION_HZ.first.toFloat()..RecordingController.CAPTION_HZ.last.toFloat(),
-                        steps = (RecordingController.CAPTION_HZ.last - RecordingController.CAPTION_HZ.first) / 5 - 1,
+                        value = state.captionTextSize.toFloat(),
+                        onValueChange = { controller.setCaptionTextSize(it.toInt()) },
+                        valueRange = RecordingController.CAPTION_SIZES.first.toFloat()..RecordingController.CAPTION_SIZES.last.toFloat(),
                     )
                     Text(
-                        "How often the OLED captions redraw, and how fast the screen may run while they do. " +
-                            "Lower asks the display for fewer frames; screens with variable refresh can then slow " +
-                            "to match and save battery. Below ~15 Hz the ripple steps instead of flowing \u2014 " +
-                            "that is the trade.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Aa \u2014 how captions look",
+                        fontSize = state.captionTextSize.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        maxLines = 1,
                     )
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            AutoCleanupSection(state, controller)
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Translate to English automatically")
-                    Text(
-                        "Detects the spoken language (e.g. Mandarin, French, Spanish) and shows the English " +
-                            "translation, plus pinyin for Mandarin. Runs on the phone; each language's " +
-                            "translation pack (~30 MB) downloads once.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.autoTranslate, onCheckedChange = controller::setAutoTranslate)
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Conversation mode when unfolded")
-                    Text(
-                        "On a foldable phone, unfolding it opens conversation mode (live two-way " +
-                            "translation in big text); folding it again goes back to notes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = openOnUnfold, onCheckedChange = onOpenOnUnfoldChange)
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            DictionariesSection(controller.dictionaries)
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            Text("Transcription model", style = MaterialTheme.typography.titleSmall)
-            EngineChoice.entries.forEach { choice ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = choice == state.engineChoice,
-                            role = Role.RadioButton,
-                            onClick = { controller.setEngineChoice(choice) },
-                        )
-                        .padding(vertical = 6.dp),
-                ) {
-                    RadioButton(selected = choice == state.engineChoice, onClick = null)
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(choice.displayName)
+                    Spacer(Modifier.height(10.dp))
+                    if (state.captionView) {
                         Text(
-                            "${choice.languages} · ${choice.approximateSize}",
+                            "Screen refresh: ${state.captionHz} Hz",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        androidx.compose.material3.Slider(
+                            value = state.captionHz.toFloat(),
+                            onValueChange = { controller.setCaptionHz(it.toInt()) },
+                            valueRange = RecordingController.CAPTION_HZ.first.toFloat()..RecordingController.CAPTION_HZ.last.toFloat(),
+                            steps = (RecordingController.CAPTION_HZ.last - RecordingController.CAPTION_HZ.first) / 5 - 1,
+                        )
+                        Text(
+                            "How often the OLED captions redraw, and how fast the screen may run while they do. " +
+                                "Lower asks the display for fewer frames; screens with variable refresh can then slow " +
+                                "to match and save battery. Below ~15 Hz the ripple steps instead of flowing \u2014 " +
+                                "that is the trade.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-            Text(
-                "Use Auto: Western for English and European languages, Auto: Asian + English when " +
-                    "you speak Mandarin, Cantonese, Japanese or Korean (and English). Both pick the " +
-                    "model per sentence. " +
-                    "Models run entirely on the device and are downloaded once on first use. " +
-                    "Recording starts immediately; text catches up once the model is ready.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
-            ModelFolderSection()
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            when (val status = state.engineStatus) {
-                EngineStatus.Idle -> Text("Model not loaded")
-                is EngineStatus.Loading -> Column {
-                    Text(if (status.downloading) "Downloading model…" else "Loading model…")
-                    Spacer(Modifier.height(6.dp))
-                    if (status.downloading) {
-                        LinearProgressIndicator(progress = { status.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            }
+            if (matches(query, "Automatic clean-up", "cleanup", "delete", "compress", "auto delete", "storage")) {
+                AutoCleanupSection(state, controller)
+            }
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            }
+            if (matches(query, "Translate to English automatically", "translate", "translation", "english", "pinyin")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Translate to English automatically")
+                        Text(
+                            "Detects the spoken language (e.g. Mandarin, French, Spanish) and shows the English " +
+                                "translation, plus pinyin for Mandarin. Runs on the phone; each language's " +
+                                "translation pack (~30 MB) downloads once.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.autoTranslate, onCheckedChange = controller::setAutoTranslate)
+                }
+            }
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            }
+            if (matches(query, "Conversation mode when unfolded", "unfold", "foldable", "two-way")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Conversation mode when unfolded")
+                        Text(
+                            "On a foldable phone, unfolding it opens conversation mode (live two-way " +
+                                "translation in big text); folding it again goes back to notes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = openOnUnfold, onCheckedChange = onOpenOnUnfoldChange)
+                }
+            }
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            }
+            if (matches(query, "Dictionaries", "dictionary", "dictionaries", "vocabulary", "correction", "words")) {
+                DictionariesSection(controller.dictionaries)
+            }
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            }
+            if (matches(query, "Transcription model", "transcription model", "engine", "model", "auto western", "auto asian", "parakeet", "sensevoice", "whisper", "model folder", "download")) {
+                Text("Transcription model", style = MaterialTheme.typography.titleSmall)
+                EngineChoice.entries.forEach { choice ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = choice == state.engineChoice,
+                                role = Role.RadioButton,
+                                onClick = { controller.setEngineChoice(choice) },
+                            )
+                            .padding(vertical = 6.dp),
+                    ) {
+                        RadioButton(selected = choice == state.engineChoice, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(choice.displayName)
+                            Text(
+                                "${choice.languages} · ${choice.approximateSize}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-                EngineStatus.Ready -> Text("Model ready", color = MaterialTheme.colorScheme.primary)
-                is EngineStatus.Failed -> Column {
-                    Text("Failed to load model", color = MaterialTheme.colorScheme.error)
-                    Text(status.message, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
-                    Button(onClick = controller::loadEngine) { Text("Retry") }
+                Text(
+                    "Use Auto: Western for English and European languages, Auto: Asian + English when " +
+                        "you speak Mandarin, Cantonese, Japanese or Korean (and English). Both pick the " +
+                        "model per sentence. " +
+                        "Models run entirely on the device and are downloaded once on first use. " +
+                        "Recording starts immediately; text catches up once the model is ready.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                ModelFolderSection()
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                when (val status = state.engineStatus) {
+                    EngineStatus.Idle -> Text("Model not loaded")
+                    is EngineStatus.Loading -> Column {
+                        Text(if (status.downloading) "Downloading model…" else "Loading model…")
+                        Spacer(Modifier.height(6.dp))
+                        if (status.downloading) {
+                            LinearProgressIndicator(progress = { status.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                    }
+                    EngineStatus.Ready -> Text("Model ready", color = MaterialTheme.colorScheme.primary)
+                    is EngineStatus.Failed -> Column {
+                        Text("Failed to load model", color = MaterialTheme.colorScheme.error)
+                        Text(status.message, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(6.dp))
+                        Button(onClick = controller::loadEngine) { Text("Retry") }
+                    }
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            FinalPassSection(controller.finalPass)
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Keep the on-device LLM loaded")
-                    Text(
-                        "A tiny on-device model rewrites text with your two prompts: the laptop-mode buttons " +
-                            "and \"Auto send after LLM prompt\". Off, it loads only when a rewrite is asked for. " +
-                            "Runs alongside the speech model; the picker recommends a size for this phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.llmEnabled, onCheckedChange = controller::setLlmEnabled)
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
             }
-            Text("Auto send", style = MaterialTheme.typography.titleSmall)
-            AutoSendChooser(state.autoSend, onSelect = controller::setAutoSend)
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Confirm sends by voice")
-                    Text(
-                        "After a recording finishes, wait a moment: say \u201cuh huh\u201d (a hum) to send it, " +
-                            "\u201cnope\u201d or \u201cno\u201d to open it for editing, or nothing to leave it. " +
-                            "Replaces auto-send while on.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
+            if (matches(query, "Final pass", "final pass", "punctuation", "capitalization", "cleanup")) {
+                FinalPassSection(controller.finalPass)
             }
-            Spacer(Modifier.height(12.dp))
-            Text("Debug", style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Save debug log")
-                    Text(
-                        "Writes everything the app logs and toasts to a file on this device. " +
-                            "Off by default; turn it on to capture a crash, then copy it below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.debugLogEnabled, onCheckedChange = controller::setDebugLog)
+            if (query.isBlank()) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
             }
-            TextButton(onClick = {
-                val log = DebugLog.read()
-                context.getSystemService(android.content.ClipboardManager::class.java)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("VoicePad debug log", log))
-                Quiet.toast(context, if (log.isBlank()) "Debug log is empty" else "Debug log copied")
-            }) {
-                Text("Copy debug log")
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("Type into this device", style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Shizuku typing")
-                    Text(
-                        state.shizukuStatus.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
-            }
-            if (state.shizukuStatus == ShizukuStatus.NO_PERMISSION) {
-                TextButton(onClick = controller::requestShizukuPermission) {
-                    Text("Grant Shizuku permission")
-                }
-            } else if (state.shizukuStatus == ShizukuStatus.NOT_RUNNING) {
-                TextButton(onClick = controller::refreshShizuku) {
-                    Text("Check again")
+            if (matches(query, "Keep the on-device LLM loaded", "llm", "rewrite", "on-device model")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Keep the on-device LLM loaded")
+                        Text(
+                            "A tiny on-device model rewrites text with your two prompts: the laptop-mode buttons " +
+                                "and \"Auto send after LLM prompt\". Off, it loads only when a rewrite is asked for. " +
+                                "Runs alongside the speech model; the picker recommends a size for this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.llmEnabled, onCheckedChange = controller::setLlmEnabled)
                 }
             }
-            if (state.llmEnabled) {
+            if (matches(query, "Auto send", "auto send", "send", "keyboard")) {
+                Text("Auto send", style = MaterialTheme.typography.titleSmall)
+                AutoSendChooser(state.autoSend, onSelect = controller::setAutoSend)
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Confirm sends by voice", "hum", "uh huh", "nope", "vocal", "confirm")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Confirm sends by voice")
+                        Text(
+                            "After a recording finishes, wait a moment: say \u201cuh huh\u201d (a hum) to send it, " +
+                                "\u201cnope\u201d or \u201cno\u201d to open it for editing, or nothing to leave it. " +
+                                "Replaces auto-send while on.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
+                }
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Debug", "debug", "debug log", "log", "crash")) {
+                Text("Debug", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Save debug log")
+                        Text(
+                            "Writes everything the app logs and toasts to a file on this device. " +
+                                "Off by default; turn it on to capture a crash, then copy it below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.debugLogEnabled, onCheckedChange = controller::setDebugLog)
+                }
+                TextButton(onClick = {
+                    val log = DebugLog.read()
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("VoicePad debug log", log))
+                    Quiet.toast(context, if (log.isBlank()) "Debug log is empty" else "Debug log copied")
+                }) {
+                    Text("Copy debug log")
+                }
+            }
+            if (query.isBlank()) {
+                Spacer(Modifier.height(12.dp))
+            }
+            if (matches(query, "Type into this device", "shizuku", "inject", "focused field", "floating", "type")) {
+                Text("Type into this device", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Shizuku typing")
+                        Text(
+                            state.shizukuStatus.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
+                }
+                if (state.shizukuStatus == ShizukuStatus.NO_PERMISSION) {
+                    TextButton(onClick = controller::requestShizukuPermission) {
+                        Text("Grant Shizuku permission")
+                    }
+                } else if (state.shizukuStatus == ShizukuStatus.NOT_RUNNING) {
+                    TextButton(onClick = controller::refreshShizuku) {
+                        Text("Check again")
+                    }
+                }
+            }
+            if (state.llmEnabled && matches(query, "prompt", "prompts", "rewrite", "llm", "model", "qwen", "gemma", "lfm")) {
                 Text("Prompts", style = MaterialTheme.typography.titleSmall)
                 PromptSlots(controller, state)
                 Text("Model", style = MaterialTheme.typography.titleSmall)
