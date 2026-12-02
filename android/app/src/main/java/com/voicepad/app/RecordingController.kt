@@ -206,6 +206,8 @@ class RecordingController(
          * for reading speech rather than taking notes, e.g. for someone hard of hearing.
          */
         val captionView: Boolean = false,
+        /** Mirror caption view onto the G1 glasses when a pair is available. */
+        val captionGlasses: Boolean = true,
         /** Caption view's text size, in sp. */
         val captionTextSize: Int = DEFAULT_CAPTION_SIZE,
         /** OLED captions: a black field with rainbow shimmering text and almost nothing else. */
@@ -381,6 +383,7 @@ class RecordingController(
             quickPreview = prefs.getBoolean("quickPreview", true),
             separateSpeakers = prefs.getBoolean("separateSpeakers", false),
             captionView = prefs.getBoolean("captionView", false),
+            captionGlasses = prefs.getBoolean("captionGlasses", true),
             captionTextSize = prefs.getInt("captionTextSize", DEFAULT_CAPTION_SIZE),
             captionHz = prefs.getInt("captionHz", DEFAULT_CAPTION_HZ).coerceIn(CAPTION_HZ),
             inputDevices = inputs.devices.value,
@@ -693,7 +696,18 @@ class RecordingController(
     /** Starts or stops the glasses' view of caption mode, following [UiState.captionView]. */
     private fun applyCaptionGlasses() {
         val g = glasses ?: return
-        if (_state.value.captionView) g.followCaptions(_state.map { it.liveText }) else g.stop()
+        if (_state.value.captionView && _state.value.captionGlasses) {
+            g.followCaptions(_state.map { it.liveText })
+        } else {
+            g.stop()
+        }
+    }
+
+    /** Turns the G1 on or off for caption view (the disconnect/connect control). */
+    fun setCaptionGlasses(enabled: Boolean) {
+        prefs.edit { putBoolean("captionGlasses", enabled) }
+        _state.update { it.copy(captionGlasses = enabled) }
+        applyCaptionGlasses()
     }
 
     fun setCaptionView(enabled: Boolean) {

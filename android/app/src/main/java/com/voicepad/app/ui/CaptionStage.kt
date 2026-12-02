@@ -124,13 +124,14 @@ fun CaptionStage(
         glasses?.status ?: MutableStateFlow<GlassesStatus>(GlassesStatus.Off)
     }.collectAsStateWithLifecycle()
     val glassesPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.all { it }) controller.glasses?.retry()
+        if (granted.values.all { it }) controller.setCaptionGlasses(true)
     }
-    val lookForGlasses: () -> Unit = {
+    val connectGlasses: () -> Unit = {
         controller.glasses?.let { g ->
-            if (g.needsPermission()) glassesPermission.launch(g.permissions()) else g.retry()
+            if (g.needsPermission()) glassesPermission.launch(g.permissions()) else controller.setCaptionGlasses(true)
         }
     }
+    val disconnectGlasses: () -> Unit = { controller.setCaptionGlasses(false) }
     // Debug builds can seed captions for screenshots (see [DemoCaption]); the seed
     // gives way the moment real words arrive, so it can never stand in for speech
     // that was not there.
@@ -316,7 +317,7 @@ fun CaptionStage(
                     }
                 }
             }
-            GlassesCaptionStatus(glassesStatus, lookForGlasses, oled = false)
+            GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (hero == null && !oled) {
                     Text(
@@ -423,7 +424,7 @@ fun CaptionStage(
                     }
                 }
             }
-            GlassesCaptionStatus(glassesStatus, lookForGlasses, oled = true)
+            GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = true)
         }
     }
 }
@@ -615,20 +616,37 @@ private fun Context.findActivity(): Activity? {
 }
 
 /**
- * The G1 glasses' connection state in caption view, with a way to connect or
- * retry. Renders nothing once the glasses are connected (nothing to say) or
- * off, so the caption field stays clean when everything is working.
+ * The G1 glasses control in caption view: connect/disconnect plus the live
+ * connection state. Off offers Connect, connected offers Disconnect, and
+ * otherwise the state is shown with a retry/grant action.
  */
 @Composable
-private fun GlassesCaptionStatus(status: GlassesStatus?, onLookForGlasses: () -> Unit, oled: Boolean) {
-    val (text, action) = when (status) {
-        GlassesStatus.Scanning -> "Looking for G1 glasses…" to null
-        is GlassesStatus.Connecting -> "Connecting to ${status.name}…" to null
-        GlassesStatus.NotFound -> "No G1 glasses found." to "Look again"
-        GlassesStatus.Disconnected -> "G1 glasses disconnected." to "Look again"
-        is GlassesStatus.Failed -> "Glasses: ${status.message}" to "Try again"
-        GlassesStatus.NeedsPermission -> "Glasses need Bluetooth permission." to "Grant"
-        null, GlassesStatus.Off, is GlassesStatus.Connected -> return
+private fun GlassesCaptionControl(
+    enabled: Boolean,
+    status: GlassesStatus?,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onRetry: () -> Unit,
+    oled: Boolean,
+) {
+    val text: String
+    val action: String?
+    val onAction: () -> Unit
+    when {
+        !enabled -> { text = "G1 glasses off."; action = "Connect"; onAction = onConnect }
+        status is GlassesStatus.Connected -> {
+            text = "G1 connected" + (status.battery?.let { " · $it%" } ?: "") + "."
+            action = "Disconnect"
+            onAction = onDisconnect
+        }
+        status == null || status == GlassesStatus.Off -> return
+        status == GlassesStatus.Scanning -> { text = "Looking for G1 glasses…"; action = null; onAction = {} }
+        status is GlassesStatus.Connecting -> { text = "Connecting to ${status.name}…"; action = null; onAction = {} }
+        status == GlassesStatus.NotFound -> { text = "No G1 glasses found."; action = "Look again"; onAction = onRetry }
+        status == GlassesStatus.Disconnected -> { text = "G1 glasses disconnected."; action = "Look again"; onAction = onRetry }
+        status is GlassesStatus.Failed -> { text = "Glasses: ${status.message}"; action = "Try again"; onAction = onRetry }
+        status == GlassesStatus.NeedsPermission -> { text = "Glasses need Bluetooth permission."; action = "Grant"; onAction = onRetry }
+        else -> return
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -640,6 +658,6 @@ private fun GlassesCaptionStatus(status: GlassesStatus?, onLookForGlasses: () ->
             color = if (oled) Color.White.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
-        if (action != null) TextButton(onClick = onLookForGlasses) { Text(action) }
+        if (action != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
