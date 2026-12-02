@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -497,7 +498,14 @@ private fun TimerBar(wait: Float?, color: Color = Color(0xFFFF5A5A)) {
 private fun Waveform(level: Float) {
     val smooth by animateFloatAsState(level, animationSpec = tween(120), label = "waveform")
     val bar = Color(0xFFFF5A5A)
-    Canvas(Modifier.size(width = 22.dp, height = 14.dp)) {
+    // Tapping the meter (not dragging it) is a shortcut back into the app.
+    Canvas(
+        Modifier
+            .size(width = 22.dp, height = 14.dp)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { TypingBubble.openApp() })
+            },
+    ) {
         val count = 5
         val slot = size.width / (count * 2 - 1)
         val barWidth = slot
