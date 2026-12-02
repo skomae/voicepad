@@ -1333,6 +1333,7 @@ class RecordingController(
                     bluetoothOn = _state.value.typingDestination == TypingDestination.BLUETOOTH,
                     confirmingText = _state.value.confirmingText,
                     confirmWait = deadline?.let { ((it - System.currentTimeMillis()) / CONFIRM_TIMEOUT_MS.toFloat()).coerceIn(0f, 1f) },
+                    noAudio = recorder.captureError != null,
                 )
                 delay(100)
             }

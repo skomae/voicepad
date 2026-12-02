@@ -97,6 +97,8 @@ object TypingBubble {
         val confirmingText: String? = null,
         /** Remaining fraction of the confirm window (1 = just armed, 0 = due). */
         val confirmWait: Float? = null,
+        /** No audio is arriving while recording (the microphone stopped delivering). */
+        val noAudio: Boolean = false,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -166,6 +168,7 @@ object TypingBubble {
         bluetoothOn: Boolean = false,
         confirmingText: String? = null,
         confirmWait: Float? = null,
+        noAudio: Boolean = false,
     ) {
         _ui.value = Ui(
             recording = recording,
@@ -177,6 +180,7 @@ object TypingBubble {
             bluetoothOn = bluetoothOn,
             confirmingText = confirmingText,
             confirmWait = confirmWait,
+            noAudio = noAudio,
         )
     }
 
@@ -251,7 +255,7 @@ private fun Bubble(ui: TypingBubble.Ui) {
         when {
             ui.confirmingText != null -> ConfirmingBubble(ui)
             !ui.recording -> StoppedBubble()
-            !hasText -> CompactBubble(ui.level)
+            !hasText -> CompactBubble(ui.level, ui.noAudio)
             else -> ExpandedBubble(displayText, ui)
         }
     }
@@ -303,7 +307,7 @@ private fun StoppedBubble() {
 @Composable
 private fun ConfirmingBubble(ui: TypingBubble.Ui) {
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-        DragStrip(ui.level)
+        DragStrip(ui.level, ui.noAudio)
         Text(
             ui.confirmingText.orEmpty().takeLast(90),
             style = MaterialTheme.typography.bodyMedium,
@@ -321,7 +325,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
     var selecting by remember { mutableStateOf(false) }
     var seconds by remember { mutableFloatStateOf(ui.splitSeconds.toFloat()) }
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-        DragStrip(ui.level)
+        DragStrip(ui.level, ui.noAudio)
 
         if (selecting) {
             Text(
@@ -397,7 +401,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
 
 /** No words yet: a compact pill with the recording indicator and the stop button. */
 @Composable
-private fun CompactBubble(level: Float) {
+private fun CompactBubble(level: Float, noAudio: Boolean) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -414,12 +418,16 @@ private fun CompactBubble(level: Float) {
         ) {
             Icon(
                 Icons.Default.Mic,
-                contentDescription = null,
-                tint = Color(0xFFFF5A5A),
+                contentDescription = if (noAudio) "No audio" else null,
+                tint = if (noAudio) Color(0xFFFFC107) else Color(0xFFFF5A5A),
                 modifier = Modifier.size(16.dp),
             )
             Spacer(Modifier.width(4.dp))
             Waveform(level)
+            if (noAudio) {
+                Spacer(Modifier.width(6.dp))
+                Text("No audio", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC107))
+            }
         }
         Spacer(Modifier.width(10.dp))
         IconButton(onClick = { TypingBubble.stop() }, modifier = Modifier.size(32.dp)) {
@@ -430,7 +438,7 @@ private fun CompactBubble(level: Float) {
 
 /** The drag handle strip: grip, mic and voice meter. */
 @Composable
-private fun DragStrip(level: Float) {
+private fun DragStrip(level: Float, noAudio: Boolean) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -451,12 +459,16 @@ private fun DragStrip(level: Float) {
         Spacer(Modifier.width(6.dp))
         Icon(
             Icons.Default.Mic,
-            contentDescription = null,
-            tint = Color(0xFFFF5A5A),
+            contentDescription = if (noAudio) "No audio" else null,
+            tint = if (noAudio) Color(0xFFFFC107) else Color(0xFFFF5A5A),
             modifier = Modifier.size(16.dp),
         )
         Spacer(Modifier.width(4.dp))
         Waveform(level)
+        if (noAudio) {
+            Spacer(Modifier.width(6.dp))
+            Text("No audio", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFC107))
+        }
     }
 }
 
