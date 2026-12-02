@@ -88,5 +88,19 @@
             android:name=".conversation.ConversationService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- VoicePad's keyboard: search/paste notes and a no-autocorrect keypad. -->
+        <service
+            android:name=".ime.VoicePadImeService"
+            android:exported="true"
+            android:label="@string/ime_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/ime_method" />
+        </service>
     </application>
 </manifest>
