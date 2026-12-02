@@ -20,7 +20,8 @@ from .notes import DONE, IN_PROGRESS, RECORDING, current_text, read_wav  # noqa:
 
 HOUR_MS = 60 * 60 * 1000
 DAY_MS = 24 * HOUR_MS
-INTERVAL_MS = 15 * 60 * 1000   # how often it runs while the app is open
+MINUTE_MS = 60 * 1000
+INTERVAL_MS = 60 * 1000        # how often it runs while the app is open
 BIT_RATE = 24_000              # ~0.18 MB a minute instead of ~1.9 MB for WAV
 
 
@@ -34,6 +35,9 @@ class AutoAge:
 AGES = [
     AutoAge("OFF", "Off", None),
     AutoAge("NOW", "Immediately", 0),
+    AutoAge("MINUTES_3", "3 minutes", 3 * MINUTE_MS),
+    AutoAge("MINUTES_15", "15 minutes", 15 * MINUTE_MS),
+    AutoAge("MINUTES_30", "30 minutes", 30 * MINUTE_MS),
     AutoAge("HOURS_1", "1 hour", HOUR_MS),
     AutoAge("HOURS_3", "3 hours", 3 * HOUR_MS),
     AutoAge("HOURS_24", "24 hours", DAY_MS),

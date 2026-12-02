@@ -630,7 +630,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         clean = Adw.PreferencesGroup(
             title="Automatic clean-up",
-            description="Runs when VoicePad opens and every 15 minutes while it's open. Notes still "
+            description="Runs when VoicePad opens and every minute while it's open. Notes still "
                         "recording or being transcribed are never touched.")
         labels = Gtk.StringList.new([a.label for a in cleanup.AGES])
         for action, title, detail in [

@@ -112,4 +112,24 @@ empty = [dict(new_note(), status=DONE, createdAt=old, pinned=p) for p in (False,
 picked = cleanup.select(empty, cleanup.DELETE_EMPTY, cleanup.AGE_BY_KEY["NOW"], old + cleanup.DAY_MS * 3, set())
 check("clean-up keeps pinned notes", len(picked) == 1 and not picked[0]["pinned"])
 
+# The minute-scale ages: 5 minutes old is old enough for a 3-minute rule, not
+# for a 15-minute one, and a 1-minute-old note waits either way.
+now = int(time.time() * 1000)
+note_5m = dict(new_note(), status=DONE, createdAt=now - 5 * 60_000,
+               revisions=[{"id": "r", "text": "hello", "timestamp": now, "source": "TRANSCRIPTION"}])
+note_1m = dict(note_5m, id="young", createdAt=now - 60_000)
+three = cleanup.AGE_BY_KEY["MINUTES_3"]
+fifteen = cleanup.AGE_BY_KEY["MINUTES_15"]
+check("3 minutes is an age", three.age_ms == 3 * 60_000)
+check("a 5-minute-old note is cleaned after 3 minutes",
+      [n["id"] for n in cleanup.select([note_5m], cleanup.DELETE_AUDIO, three, now, set())] == [note_5m["id"]])
+check("a 5-minute-old note survives a 15-minute rule",
+      cleanup.select([note_5m], cleanup.DELETE_AUDIO, fifteen, now, set()) == [])
+check("a 1-minute-old note survives a 3-minute rule",
+      cleanup.select([note_1m], cleanup.DELETE_AUDIO, three, now, set()) == [])
+check("a note still transcribing is never cleaned",
+      cleanup.select([dict(note_5m, status="IN_PROGRESS")], cleanup.DELETE_EMPTY, three, now, set()) == [])
+check("the age list reads in order",
+      [a.label for a in cleanup.AGES][:6] == ["Off", "Immediately", "3 minutes", "15 minutes", "30 minutes", "1 hour"])
+
 print("smoke test passed")
