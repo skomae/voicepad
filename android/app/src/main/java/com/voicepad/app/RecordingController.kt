@@ -1346,8 +1346,20 @@ class RecordingController(
         val next = if (_state.value.typingDestination == TypingDestination.ON_DEVICE) TypingDestination.BLUETOOTH else TypingDestination.ON_DEVICE
         prefs.edit { putString("typingDestination", next.name) }
         _state.update { it.copy(typingDestination = next) }
-        if (next == TypingDestination.BLUETOOTH && _state.value.transmitStatus != SinkStatus.CONNECTED) {
-            keyboard.hosts().firstOrNull { it.isKnown && it.isBonded }?.let { connectKeyboard(it.address) }
+        if (next == TypingDestination.ON_DEVICE) {
+            toast("Typing on this device")
+            return
+        }
+        if (_state.value.transmitStatus == SinkStatus.CONNECTED) {
+            toast("Typing to Bluetooth \u2014 ${_state.value.transmitHost ?: "the computer"}")
+        } else {
+            val host = keyboard.hosts().firstOrNull { it.isKnown && it.isBonded }
+            if (host != null) {
+                connectKeyboard(host.address)
+                toast("Typing to Bluetooth \u2014 connecting to ${host.name}\u2026")
+            } else {
+                toast("No paired computer to type to. Pair one from the keyboard menu.")
+            }
         }
     }
 
