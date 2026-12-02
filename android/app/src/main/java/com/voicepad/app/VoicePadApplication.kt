@@ -34,6 +34,7 @@ class VoicePadApplication : Application() {
         controller = RecordingController(this, NoteStore(filesDir))
         speech = SpeechOutput(this)
         glasses = GlassesController(this)
+        controller.glasses = glasses
         conversation = ConversationController(this, controller, speech, glasses)
         // Put the user's model folder in step: copy back what a reinstall lost
         // (ML Kit's translation packs included) and copy up anything installed

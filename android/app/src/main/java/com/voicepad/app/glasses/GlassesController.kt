@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -67,6 +68,35 @@ class GlassesController(private val context: Context) {
                         return@collect
                     }
                     if (page == null || page == sent) return@collect
+                    if (link.show(page)) sent = page
+                }
+        }
+    }
+
+    /** Shows the newest caption words on the glasses, connecting them if need be. */
+    fun followCaptions(live: Flow<String>) {
+        if (session?.isActive == true) {
+            // Already showing: still worth reconnecting (permission just granted, or asked to look again).
+            link.connect()
+            return
+        }
+        sent = null
+        val previousClose = closing
+        session = scope.launch {
+            previousClose?.join()
+            link.connect()
+            combine(
+                live.map { GlassesScreen.captions(it) }.distinctUntilChanged(),
+                link.status,
+            ) { page, status -> page to (status is GlassesStatus.Connected) }
+                .conflate()
+                .collect { (page, connected) ->
+                    if (!connected) {
+                        // Whatever was on the glasses is gone with the link.
+                        sent = null
+                        return@collect
+                    }
+                    if (page == sent) return@collect
                     if (link.show(page)) sent = page
                 }
         }

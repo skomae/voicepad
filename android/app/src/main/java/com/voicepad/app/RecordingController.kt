@@ -33,6 +33,7 @@ import com.voicepad.app.data.TranslationJoin
 import com.voicepad.app.data.TranslationStatus
 import com.voicepad.app.data.VocabularyCorrector
 import com.voicepad.app.data.withTranscription
+import com.voicepad.app.glasses.GlassesController
 import com.voicepad.app.llm.DeviceSpecs
 import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.llm.LlmAdvice
@@ -85,6 +86,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -675,9 +677,23 @@ class RecordingController(
         _state.update { it.copy(quickPreview = enabled) }
     }
 
+    /** The G1 glasses, wired after construction; caption mode mirrors the newest words onto them. */
+    var glasses: GlassesController? = null
+        set(value) {
+            field = value
+            applyCaptionGlasses()
+        }
+
+    /** Starts or stops the glasses' view of caption mode, following [UiState.captionView]. */
+    private fun applyCaptionGlasses() {
+        val g = glasses ?: return
+        if (_state.value.captionView) g.followCaptions(_state.map { it.liveText }) else g.stop()
+    }
+
     fun setCaptionView(enabled: Boolean) {
         prefs.edit { putBoolean("captionView", enabled) }
         _state.update { it.copy(captionView = enabled) }
+        applyCaptionGlasses()
     }
 
     fun setCaptionTextSize(size: Int) {

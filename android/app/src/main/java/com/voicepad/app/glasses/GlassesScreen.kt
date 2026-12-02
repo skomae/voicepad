@@ -109,6 +109,17 @@ object GlassesScreen {
         return List(LINES - page.size) { "" } + page
     }
 
+    /**
+     * The newest caption words as a page: the raw transcription wrapped to the
+     * display's columns, most recent lines at the bottom, empty rows padded on
+     * top. Only the tail matters, so the work stays bounded however long the
+     * recording runs.
+     */
+    fun captions(liveText: String): List<String> {
+        val page = wrap(liveText.takeLast(300)).takeLast(LINES)
+        return List(LINES - page.size) { "" } + page
+    }
+
     /** Nothing said yet: which two languages, and whether anyone is listening. */
     private fun idle(myLanguage: String, theirLanguage: String, listening: Boolean): List<String> {
         val pair = "${short(theirLanguage)} → ${short(myLanguage)}"
