@@ -272,6 +272,10 @@ class RecordingController(
          * silence leaves the note. Off, auto-send behaves as before.
          */
         val confirmSendsByVoice: Boolean = false,
+        /** The note waiting for a vocal hum, while the confirm gate is armed. */
+        val confirmingText: String? = null,
+        /** When the confirm gate's window ends (epoch ms); drives the yellow timeout bar. */
+        val confirmDeadline: Long? = null,
         /** User-written prompts, most recent first (presets aren't included). */
         val recentPrompts: List<String> = emptyList(),
         /** Name of the computer the keyboard is connected to. */
@@ -1311,6 +1315,7 @@ class RecordingController(
                     lastTransmit = _state.value.transmitStatus
                     bluetoothAvailable = bluetoothAvailableNow()
                 }
+                val deadline = _state.value.confirmDeadline
                 TypingBubble.update(
                     recording = _state.value.isRecording,
                     text = _state.value.liveText,
@@ -1319,6 +1324,8 @@ class RecordingController(
                     splitSeconds = _state.value.customSilenceSeconds ?: 3,
                     bluetoothAvailable = bluetoothAvailable,
                     bluetoothOn = _state.value.typingDestination == TypingDestination.BLUETOOTH,
+                    confirmingText = _state.value.confirmingText,
+                    confirmWait = deadline?.let { ((it - System.currentTimeMillis()) / CONFIRM_TIMEOUT_MS.toFloat()).coerceIn(0f, 1f) },
                 )
                 delay(100)
             }
@@ -2480,23 +2487,32 @@ class RecordingController(
         humDetector.reset()
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
+        _state.update {
+            it.copy(
+                confirmingText = store.note(noteId)?.currentText?.takeIf { t -> t.isNotBlank() },
+                confirmDeadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS,
+            )
+        }
         DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
         toast("Say \u201cmm hmm\u201d to send, or \u201cnope\u201d to edit")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
                 if (containsNegation(noteId)) {
+                    clearConfirmingState()
                     DebugLog.i(TAG, "vocalConfirm: \"nope\" heard -> open editor $noteId")
                     _state.update { it.copy(editRequest = noteId) }
                     return@launch
                 }
                 if (feedHumFromRecorder()) {
+                    clearConfirmingState()
                     DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
                     copyWhenDone(noteId)
                     return@launch
                 }
                 delay(CONFIRM_POLL_MS)
             }
+            clearConfirmingState()
             DebugLog.i(TAG, "vocalConfirm: timed out for $noteId (no hum)")
         }
     }
@@ -2505,6 +2521,12 @@ class RecordingController(
     private fun cancelConfirmation() {
         confirmJob?.cancel()
         confirmJob = null
+        clearConfirmingState()
+    }
+
+    /** Clears the "waiting for a hum" state the bubble shows. */
+    private fun clearConfirmingState() {
+        _state.update { it.copy(confirmingText = null, confirmDeadline = null) }
     }
 
     /** True when [noteId]'s transcript, or the live text, says "nope"/"nah". */

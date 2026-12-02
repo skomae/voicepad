@@ -93,6 +93,10 @@ object TypingBubble {
         val bluetoothAvailable: Boolean = false,
         /** Whether the current typing destination is Bluetooth (highlight) vs this device. */
         val bluetoothOn: Boolean = false,
+        /** The note waiting for a vocal hum, while the confirm gate is armed. */
+        val confirmingText: String? = null,
+        /** Remaining fraction of the confirm window (1 = just armed, 0 = due). */
+        val confirmWait: Float? = null,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -160,6 +164,8 @@ object TypingBubble {
         splitSeconds: Int,
         bluetoothAvailable: Boolean = false,
         bluetoothOn: Boolean = false,
+        confirmingText: String? = null,
+        confirmWait: Float? = null,
     ) {
         _ui.value = Ui(
             recording = recording,
@@ -169,6 +175,8 @@ object TypingBubble {
             splitSeconds = splitSeconds,
             bluetoothAvailable = bluetoothAvailable,
             bluetoothOn = bluetoothOn,
+            confirmingText = confirmingText,
+            confirmWait = confirmWait,
         )
     }
 
@@ -241,6 +249,7 @@ private fun Bubble(ui: TypingBubble.Ui) {
             .animateContentSize(animationSpec = tween(GROW_MS)),
     ) {
         when {
+            ui.confirmingText != null -> ConfirmingBubble(ui)
             !ui.recording -> StoppedBubble()
             !hasText -> CompactBubble(ui.level)
             else -> ExpandedBubble(displayText, ui)
@@ -290,6 +299,23 @@ private fun StoppedBubble() {
 }
 
 /** Recording with words: the full layout — text, timer, cut and stop. */
+/** A note is waiting for a vocal hum: its text and a yellow timeout bar. */
+@Composable
+private fun ConfirmingBubble(ui: TypingBubble.Ui) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        DragStrip(ui.level)
+        Text(
+            ui.confirmingText.orEmpty().takeLast(90),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        )
+        TimerBar(ui.confirmWait, Color(0xFFFFC107))
+    }
+}
+
 @Composable
 private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
     var selecting by remember { mutableStateOf(false) }
@@ -436,7 +462,7 @@ private fun DragStrip(level: Float) {
 
 /** Drains from full to empty as the next auto-split approaches; hidden when there's no timer. */
 @Composable
-private fun TimerBar(wait: Float?) {
+private fun TimerBar(wait: Float?, color: Color = Color(0xFFFF5A5A)) {
     if (wait == null) return
     val fraction = wait.coerceIn(0f, 1f)
     Box(
@@ -449,7 +475,7 @@ private fun TimerBar(wait: Float?) {
             Modifier
                 .fillMaxWidth(fraction)
                 .fillMaxHeight()
-                .background(Color(0xFFFF5A5A), RoundedCornerShape(2.dp)),
+                .background(color, RoundedCornerShape(2.dp)),
         )
     }
 }

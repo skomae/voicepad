@@ -159,6 +159,21 @@ fun KeyboardMenu(
                 Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
             }
 
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Confirm sends by voice")
+                    Text(
+                        "Hum to send, \u201cnope\u201d to edit",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.confirmSendsByVoice, onCheckedChange = controller::setConfirmSendsByVoice)
+            }
+
             Spacer(Modifier.height(16.dp))
             Text("Prompts", style = MaterialTheme.typography.titleSmall)
             PromptSlots(controller, state)
