@@ -1341,6 +1341,12 @@ class RecordingController(
         ShizukuInput.requestPermission()
     }
 
+    /** Sets the typing destination directly (the keyboard menu's "this device" vs a computer). */
+    fun setTypingDestination(dest: TypingDestination) {
+        prefs.edit { putString("typingDestination", dest.name) }
+        _state.update { it.copy(typingDestination = dest) }
+    }
+
     /** Flips where finished transcripts are typed; on Bluetooth, connects to the last known computer if none is connected. */
     fun toggleTypingDestination() {
         val next = if (_state.value.typingDestination == TypingDestination.ON_DEVICE) TypingDestination.BLUETOOTH else TypingDestination.ON_DEVICE

@@ -20,8 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.voicepad.app.RecordingController
+import com.voicepad.app.TypingDestination
 import com.voicepad.app.transmit.KeyboardHost
 import com.voicepad.app.transmit.SinkStatus
 
@@ -116,6 +119,7 @@ fun HostSheet(
     fun connect(host: KeyboardHost) {
         picked = host.name
         droppedSincePick = state.transmitStatus != SinkStatus.CONNECTED
+        controller.setTypingDestination(TypingDestination.BLUETOOTH)
         when {
             !host.isBonded -> if (controller.pairKeyboardHost(host.address)) {
                 toast("Pairing with ${host.name}: confirm the code on both devices.")
@@ -137,6 +141,19 @@ fun HostSheet(
         ) {
             Text("Type on which computer?", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
+
+            if (state.shizukuTyping) {
+                SectionLabel("This device")
+                ThisDeviceRow(
+                    selected = state.typingDestination == TypingDestination.ON_DEVICE,
+                    detail = state.shizukuStatus.description,
+                    onClick = {
+                        controller.setTypingDestination(TypingDestination.ON_DEVICE)
+                        toast("Typing on this device")
+                        onDismiss()
+                    },
+                )
+            }
 
             if (remembered.isNotEmpty()) {
                 SectionLabel("Your computers")
@@ -262,6 +279,33 @@ private fun HostRow(
             IconButton(onClick = onForget) {
                 Icon(Icons.Default.Close, contentDescription = "Forget ${host.name}")
             }
+        }
+    }
+}
+
+@Composable
+private fun ThisDeviceRow(selected: Boolean, detail: String, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+    ) {
+        Icon(Icons.Default.Phone, contentDescription = null)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("This device")
+            if (detail.isNotBlank()) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
