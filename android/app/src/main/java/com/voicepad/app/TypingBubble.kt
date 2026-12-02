@@ -169,64 +169,107 @@ private fun Bubble(ui: TypingBubble.Ui) {
         shadowElevation = 8.dp,
         modifier = Modifier.widthIn(max = 200.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            // The top strip is the drag handle: grip, mic and voice meter.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            TypingBubble.move(dragAmount.x, dragAmount.y)
-                        }
-                    },
-            ) {
-                Icon(
-                    Icons.Default.DragHandle,
-                    contentDescription = "Drag to move",
-                    tint = Color.White.copy(alpha = 0.45f),
-                    modifier = Modifier.size(20.dp),
+        if (ui.text.isBlank()) {
+            // Nothing said yet: just the recording indicator and the stop button.
+            CompactBubble(ui.level)
+        } else {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                DragStrip(ui.level)
+
+                // The live text; tapping it (not the grip or the buttons) opens the app.
+                Text(
+                    ui.text.takeLast(120),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { TypingBubble.openApp() }
+                        .padding(vertical = 4.dp),
                 )
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    Icons.Default.Mic,
-                    contentDescription = null,
-                    tint = Color(0xFFFF5A5A),
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Waveform(ui.level)
-            }
 
-            // The live text; tapping it (not the grip or the buttons) opens the app.
-            Text(
-                ui.text.ifBlank { "Listening…" }.takeLast(120),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { TypingBubble.openApp() }
-                    .padding(vertical = 4.dp),
-            )
+                TimerBar(ui.splitWait)
 
-            TimerBar(ui.splitWait)
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            ) {
-                IconButton(onClick = { TypingBubble.cut() }) {
-                    Icon(Icons.Default.ContentCut, contentDescription = "Cut now", tint = Color.White)
-                }
-                IconButton(onClick = { TypingBubble.stop() }) {
-                    Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                ) {
+                    IconButton(onClick = { TypingBubble.cut() }) {
+                        Icon(Icons.Default.ContentCut, contentDescription = "Cut now", tint = Color.White)
+                    }
+                    IconButton(onClick = { TypingBubble.stop() }) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
+                    }
                 }
             }
         }
+    }
+}
+
+/** No words yet: a compact pill with the recording indicator and the stop button. */
+@Composable
+private fun CompactBubble(level: Float) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        // The mic and voice meter double as the drag handle in this form.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    TypingBubble.move(dragAmount.x, dragAmount.y)
+                }
+            },
+        ) {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = null,
+                tint = Color(0xFFFF5A5A),
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Waveform(level)
+        }
+        Spacer(Modifier.width(10.dp))
+        IconButton(onClick = { TypingBubble.stop() }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Stop, contentDescription = "Stop recording", tint = Color(0xFFFF5A5A))
+        }
+    }
+}
+
+/** The drag handle strip: grip, mic and voice meter. */
+@Composable
+private fun DragStrip(level: Float) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    TypingBubble.move(dragAmount.x, dragAmount.y)
+                }
+            },
+    ) {
+        Icon(
+            Icons.Default.DragHandle,
+            contentDescription = "Drag to move",
+            tint = Color.White.copy(alpha = 0.45f),
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            Icons.Default.Mic,
+            contentDescription = null,
+            tint = Color(0xFFFF5A5A),
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Waveform(level)
     }
 }
 
