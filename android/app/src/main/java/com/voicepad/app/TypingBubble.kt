@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +65,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -206,19 +209,41 @@ object TypingBubble {
     }
 }
 
+/** How long the last text stays after the live text goes blank, before the bubble shrinks back to the pill. */
+private const val TEXT_LINGER_MS = 1200L
+
+/** Duration of the grow/shrink size animation, so the bubble doesn't jump between sizes. */
+private const val GROW_MS = 250
+
 @Composable
 private fun Bubble(ui: TypingBubble.Ui) {
+    // Debounce the shrink so a brief gap in the live text (a split, a pause)
+    // doesn't make the bubble flicker; the last text lingers, then it shrinks.
+    var hasText by remember { mutableStateOf(ui.text.isNotBlank()) }
+    var displayText by remember { mutableStateOf(ui.text) }
+    LaunchedEffect(ui.text) {
+        if (ui.text.isNotBlank()) {
+            displayText = ui.text
+            hasText = true
+        } else {
+            delay(TEXT_LINGER_MS)
+            hasText = false
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = Color(0xF0222228),
         contentColor = Color.White,
         shadowElevation = 8.dp,
-        modifier = Modifier.widthIn(max = 200.dp),
+        modifier = Modifier
+            .widthIn(max = 200.dp)
+            .animateContentSize(animationSpec = tween(GROW_MS)),
     ) {
         when {
             !ui.recording -> StoppedBubble()
-            ui.text.isBlank() -> CompactBubble(ui.level)
-            else -> ExpandedBubble(ui)
+            !hasText -> CompactBubble(ui.level)
+            else -> ExpandedBubble(displayText, ui)
         }
     }
 }
@@ -266,7 +291,7 @@ private fun StoppedBubble() {
 
 /** Recording with words: the full layout — text, timer, cut and stop. */
 @Composable
-private fun ExpandedBubble(ui: TypingBubble.Ui) {
+private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
     var selecting by remember { mutableStateOf(false) }
     var seconds by remember { mutableFloatStateOf(ui.splitSeconds.toFloat()) }
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -284,10 +309,10 @@ private fun ExpandedBubble(ui: TypingBubble.Ui) {
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
             Text(
-                ui.text.takeLast(60),
+                text.takeLast(90),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
