@@ -135,7 +135,9 @@ object TypingBubble {
         val m = manager ?: return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
         p.x += dx.toInt()
-        p.y += dy.toInt()
+        // Gravity.BOTTOM measures y from the bottom edge, so a downward drag
+        // (positive dy) must reduce y or the bubble moves the wrong way.
+        p.y -= dy.toInt()
         runCatching { m.updateViewLayout(v, p) }
     }
 
