@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,8 +59,12 @@ class VoicePadImeService : InputMethodService() {
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
                 VoicePadTheme(ThemeMode.DARK) {
-                    val notes by app.controller.store.notes.collectAsState()
-                    ImeRoot(notes)
+                    // Surface provides the light-on-dark content colour; without it
+                    // LocalContentColor stays black and every label is illegible.
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        val notes by app.controller.store.notes.collectAsState()
+                        ImeRoot(notes)
+                    }
                 }
             }
         }
