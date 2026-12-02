@@ -33,6 +33,12 @@ class AutoSplit:
 
 
 OFF = AutoSplit("OFF", "Off", None, None, None)
+#: Key the "any number of seconds" choice is stored under; the value lives in
+#: its own setting, so the rule survives a restart.
+CUSTOM = "SILENCE_CUSTOM"
+MAX_CUSTOM_SECONDS = 3600
+DEFAULT_CUSTOM_SECONDS = 5
+
 CHOICES = [
     OFF,
     AutoSplit("SILENCE_2S", "After 2 s of silence", "2s", 2, None),
@@ -45,5 +51,24 @@ CHOICES = [
     AutoSplit("EVERY_30_MIN", "Every 30 minutes", "30m", None, 30),
 ]
 BY_KEY = {c.key: c for c in CHOICES}
-# Until the user picks one: a new note after each 3-second pause, as on Android.
-DEFAULT = BY_KEY["SILENCE_3S"]
+
+
+def clamp_seconds(seconds: int | float) -> int:
+    return max(1, min(MAX_CUSTOM_SECONDS, int(round(seconds))))
+
+
+def custom(seconds: int | float = DEFAULT_CUSTOM_SECONDS) -> AutoSplit:
+    """A rule with any number of seconds, not just the presets."""
+    s = clamp_seconds(seconds)
+    return AutoSplit(CUSTOM, f"After {s} s of silence", f"{s}s", s, None)
+
+
+def from_key(key: str, seconds: int | float | None = None) -> AutoSplit:
+    """The rule a stored key names; the custom key needs its saved seconds."""
+    if key == CUSTOM:
+        return custom(DEFAULT_CUSTOM_SECONDS if seconds is None else seconds)
+    return BY_KEY.get(key, DEFAULT)
+
+
+# Until the user picks one: a new note after each 5-second pause.
+DEFAULT = BY_KEY["SILENCE_5S"]

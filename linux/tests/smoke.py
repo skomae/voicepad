@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, "/app/lib/voicepad")
 
-from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, paths  # noqa: E402
+from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, paths, speakers  # noqa: E402
 from voicepad.detector import SpeechDetector  # noqa: E402
 from voicepad.notes import DONE, WavWriter, new_note, read_wav  # noqa: E402
 from voicepad.session import join_text  # noqa: E402
@@ -50,7 +50,31 @@ rule = autosplit.BY_KEY["SILENCE_3S"]
 check("auto-split waits for speech", not rule.should_split(0, SAMPLE_RATE * 60, False, None, SAMPLE_RATE))
 check("auto-split after 3 s of silence", rule.should_split(0, SAMPLE_RATE * 10, False, SAMPLE_RATE * 6, SAMPLE_RATE))
 
+# The default is a 5-second pause, and any number of seconds can be picked.
+check("auto-split defaults to 5 s", autosplit.DEFAULT.silence_seconds == 5)
+check("a custom rule keeps its own seconds", autosplit.custom(7).badge == "7s")
+seven = autosplit.from_key(autosplit.CUSTOM, 7)
+check("a custom rule waits its own number of seconds",
+      not seven.should_split(0, SAMPLE_RATE * 20, False, SAMPLE_RATE * 14, SAMPLE_RATE)
+      and seven.should_split(0, SAMPLE_RATE * 20, False, SAMPLE_RATE * 12, SAMPLE_RATE))
+check("custom seconds are kept in range",
+      autosplit.custom(0).silence_seconds == 1 and autosplit.custom(99999).silence_seconds == 3600)
+
 check("Chinese joins without a space", join_text(["你好", "世界"]) == "你好世界")
+
+# Separate speakers: one voice reads as before, a second one starts labelled paragraphs.
+one, two = np.array([1, 0, 0], np.float32), np.array([0, 1, 0], np.float32)
+tr = speakers.SpeakerTranscript()
+check("one voice is not labelled", tr.add("hello there", one) == "hello there")
+check("a second voice gets labelled paragraphs",
+      tr.add("and hello to you", two) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you")
+check("a voice heard again starts its own paragraph",
+      tr.add("how are you", one) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you"
+                                    "\n\nSpeaker 1: how are you")
+check("a piece too short to fingerprint keeps the speaker before it",
+      tr.add("mm", None) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you\n\nSpeaker 1: how are you mm")
+import sherpa_onnx  # noqa: E402
+check("sherpa-onnx can fingerprint voices", hasattr(sherpa_onnx, "SpeakerEmbeddingExtractor"))
 
 # WAV write → Opus compress → decode, through GStreamer.
 with tempfile.TemporaryDirectory() as tmp:

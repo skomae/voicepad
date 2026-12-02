@@ -10,7 +10,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
 from gi.repository import Gst  # noqa: E402
 
-from . import SAMPLE_RATE  # noqa: E402
+from . import APP_NAME, SAMPLE_RATE  # noqa: E402
 
 Gst.init(None)
 
@@ -43,8 +43,8 @@ class Microphone:
         if source == "pulsesrc":
             src.set_property("buffer-time", 50_000)
             src.set_property("latency-time", 10_000)
-            # Shows up as "VoicePad" in the sound settings' recording list.
-            props = Gst.Structure.new_from_string("props,media.role=production,application.name=VoicePad")
+            # Shows up as the app's name in the sound settings' recording list.
+            props = Gst.Structure.new_from_string(f"props,media.role=production,application.name={APP_NAME}")
             src.set_property("stream-properties", props)
         sink = self._pipeline.get_by_name("sink")
         sink.connect("new-sample", self._sample)

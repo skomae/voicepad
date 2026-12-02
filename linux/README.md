@@ -33,11 +33,12 @@ Flathub automatically.
   and shown in italics, as the Android app does.
 - **Split** (scissors, or Ctrl+Enter) ends the current note at that moment and
   starts a new one without stopping the microphone.
-- **Auto-split** (the badge next to the scissors, e.g. `3s`): start a new
-  note after 2, 3 (default), 5, 10 or 30 s of silence, or every 5, 15 or 30
-  minutes. The timed rules split at the first pause after the interval, or a
-  minute later regardless. A note with nothing said in it is never split off.
-  These are the Android app's rules.
+- **Auto-split** (the badge next to the scissors, e.g. `5s`): start a new
+  note after 2, 3, 5 (default), 10 or 30 s of silence, every 5, 15 or 30
+  minutes, or **any number of seconds** you pick under *Any number of
+  seconds…* (1 to 3600). The timed rules split at the first pause after the
+  interval, or a minute later regardless. A note with nothing said in it is
+  never split off. These are the Android app's rules.
 - **Models** (the button at the top left): *Auto: Western* (Parakeet v3, the
   default), *Auto: Asian + English* (SenseVoice → Parakeet), Parakeet v2,
   SenseVoice, and Whisper tiny.en, base.en, small.en, small and large-v3
@@ -52,6 +53,15 @@ Flathub automatically.
   clipboard. GNOME asks once; the grant is remembered
   (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
   window, and notes you transcribe again aren't typed at all.
+- **Separate speakers** (menu → *Separate speakers*, off by default): tell
+  voices apart in new notes. Each utterance gets a voice fingerprint from
+  the same CAM++ model the Android app uses (28 MB, downloaded once), and a
+  note with a second voice in it is written as paragraphs labelled
+  "Speaker 1:", "Speaker 2:"… A note with one voice reads exactly as before.
+  The setting applies from the next note; turning it off releases the model.
+  In practice it tells two well-recorded voices apart (measured 0.14
+  similarity between different speakers, 0.92 within one); synthetic voices
+  and heavy background noise defeat it.
 - **Notes**: click a note to copy it. Each note has buttons to edit, pin
   (pinned notes stay at the top) and play. The ⋮ menu has *Transcribe again*
   with the current model, *Restore the transcribed text* after an edit, and
@@ -87,7 +97,7 @@ Everything is inside the Flatpak's own folder,
 | `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
 | `recordings/*.wav`, `*.opus` | 16 kHz mono audio, one file per note (`.opus` once compressed) |
 | `models/<archive>/` | downloaded speech models |
-| `settings.json` | model, auto-split, clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened* |
+| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers* |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
@@ -115,6 +125,8 @@ voicepad/
   chunks.py           ChunkPlanner.kt
   engine.py           SherpaEngine.kt + AutoEngine.kt
   models.py           EngineChoice.kt + ModelManager.kt
+  speakers.py         SpeakerEmbedder.kt + SpeakerClustering.kt + SpeakerTranscript.kt
+  text.py             joining utterance text (no space between Chinese/Japanese)
   notes.py            Note/NoteStore schema, WAV writing and repair
   audio.py            GStreamer microphone capture and playback
 ```
@@ -134,6 +146,9 @@ image, runs `tests/smoke.py` inside the installed build, and uploads
 ```bash
 flatpak run cc.x0t.VoicePad --feed ~/.var/app/cc.x0t.VoicePad/cache/speech.wav
 ```
+
+Add `--auto-split-seconds 7` for any pause length, or `--speakers` to tell
+voices apart.
 
 The file has to be somewhere the sandbox can read, such as the app's own
 cache folder.
@@ -155,10 +170,10 @@ flatpak run --command=python3 --own-name=cc.x0t.VoicePad --socket=wayland --sock
 
 ## Not in the Linux version yet
 
-Translation (ML Kit has no Linux equivalent), conversation mode, speaker
-separation, background-voices mode, revision history UI, archive, the G1
-glasses, keyboard mode and the on-device LLM. The note schema leaves room
-for all of them.
+Translation (ML Kit has no Linux equivalent), conversation mode,
+background-voices mode, revision history UI, archive, the G1 glasses,
+keyboard mode and the on-device LLM. The note schema leaves room for all of
+them.
 
 x86_64 only for now. aarch64 would need the matching wheels added to the
 manifest.

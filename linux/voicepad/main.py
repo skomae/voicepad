@@ -8,10 +8,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import SAMPLE_RATE, VERSION, autosplit, models
+from . import APP_NAME, SAMPLE_RATE, VERSION, autosplit, models
 
 
-def feed(path: str, model_key: str, split_at: list[float], auto_split: str) -> int:
+def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
+         separate: bool = False, auto_split_seconds: int | None = None) -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -30,14 +31,16 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str) -> i
         def on_preview(self, note_id, text):
             print(f"[live]  {text}", file=sys.stderr)
 
-        def on_segment(self, note_id, text):
+        def on_segment(self, note_id, text, full_text=None):
             print(f"[text]  {text}", file=sys.stderr)
 
     choice = models.BY_KEY[model_key]
     store = NoteStore()
     session = Session(store, choice, str(models.ensure_vad()), Printer())
-    session.wait_idle()  # model ready before the clock starts
-    session.auto_split = autosplit.BY_KEY[auto_split]
+    if separate:
+        session.set_separate_speakers(True)
+    session.wait_idle()  # models ready before the clock starts
+    session.auto_split = autosplit.from_key(auto_split, auto_split_seconds)
     started_ids: list[str] = []
     session.listener.on_note_started = started_ids.append
     samples = read_wav(Path(path))
@@ -72,13 +75,19 @@ def main(argv=None) -> int:
     parser.add_argument("--model", default=None, choices=list(models.BY_KEY), help="speech model for --feed")
     parser.add_argument("--split-at", type=float, action="append", default=[], metavar="SECONDS",
                         help="with --feed: press Split at this point in the file (repeatable)")
-    parser.add_argument("--auto-split", default="OFF", choices=list(autosplit.BY_KEY),
+    parser.add_argument("--auto-split", default="OFF", choices=list(autosplit.BY_KEY) + [autosplit.CUSTOM],
                         help="with --feed: auto-split rule (default OFF)")
-    parser.add_argument("--version", action="version", version=f"VoicePad {VERSION}")
+    parser.add_argument("--auto-split-seconds", type=int, metavar="N",
+                        help="with --feed: split after N s of silence (any number, e.g. 7)")
+    parser.add_argument("--speakers", action="store_true",
+                        help="with --feed: separate speakers (\"Speaker 1:\", \"Speaker 2:\"…)")
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
     args, rest = parser.parse_known_args(argv)
     if args.feed:
         from .settings import Settings
-        return feed(args.feed, args.model or Settings().engine.key, args.split_at, args.auto_split)
+        rule = autosplit.CUSTOM if args.auto_split_seconds is not None else args.auto_split
+        return feed(args.feed, args.model or Settings().engine.key, args.split_at, rule,
+                    args.speakers, args.auto_split_seconds)
     from .window import run
     return run([sys.argv[0], *rest])
 

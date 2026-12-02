@@ -11,11 +11,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import APP_ID, VERSION, autosplit, cleanup, models, paths  # noqa: E402
+from . import APP_ID, APP_NAME, VERSION, autosplit, cleanup, models, paths, speakers  # noqa: E402
 from .audio import Microphone, Player  # noqa: E402
 from .paste import Typist  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
-from .session import PREVIEW_SECONDS, Listener, Session, join_text  # noqa: E402
+from .session import PREVIEW_SECONDS, Listener, Session  # noqa: E402
 from .settings import Settings  # noqa: E402
 
 SILENT_INPUT = 3 * 16000  # samples of exact zeros before warning
@@ -123,8 +123,8 @@ class _UiListener(Listener):
     def on_note_started(self, note_id):
         GLib.idle_add(self.win.on_note_started, note_id)
 
-    def on_segment(self, note_id, text):
-        GLib.idle_add(self.win.on_segment, note_id, text)
+    def on_segment(self, note_id, text, full_text=None):
+        GLib.idle_add(self.win.on_segment, note_id, full_text or text)
 
     def on_preview(self, note_id, text):
         GLib.idle_add(self.win.on_preview, note_id, text)
@@ -141,11 +141,11 @@ class _UiListener(Listener):
 
 class VoicePadWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
-        super().__init__(application=app, title="VoicePad", default_width=520, default_height=760)
+        super().__init__(application=app, title=APP_NAME, default_width=520, default_height=760)
         self.settings = Settings()
         self.store = NoteStore()
         self.store.recover_after_restart()
-        self.live: dict[str, list[str]] = {}
+        self.live: dict[str, str] = {}
         self.preview: dict[str, str] = {}
         self.started_at: float | None = None
         self.part = 0
@@ -159,6 +159,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), _UiListener(self))
         self.session.auto_split = self.settings.auto_split
+        if self.settings.separate_speakers:
+            # Loads (and if needed downloads) the voice model straight away, so
+            # the first note already separates.
+            self.session.set_separate_speakers(True)
         self._update_auto_button()
         if self.settings.paste_when_done:
             self.typist.connect(self._paste_connected)
@@ -182,7 +186,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.set_content(self.toasts)
 
         header = Adw.HeaderBar()
-        self.title = Adw.WindowTitle(title="VoicePad", subtitle="Not recording")
+        self.title = Adw.WindowTitle(title=APP_NAME, subtitle="Not recording")
         header.set_title_widget(self.title)
 
         self.model_button = Gtk.MenuButton(label=self.settings.engine.short_name,
@@ -192,6 +196,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         menu.append("Copy when done", "win.copy-when-done")
+        menu.append("Separate speakers", "win.separate-speakers")
         menu.append("Record when opened", "win.record-on-open")
         section = Gio.Menu()
         section.append("Preferences", "win.preferences")
@@ -258,15 +263,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                        tooltip_text="Split: end this note and start the next (Ctrl+Enter)",
                                        valign=Gtk.Align.CENTER)
         self.split_button.connect("clicked", lambda *_: self.split())
-        # Next to the scissors: the auto-split rule, with its badge ("3s", "5m").
+        # Next to the scissors: the auto-split rule, with its badge ("5s", "5m").
         self.auto_button = Gtk.MenuButton(css_classes=["flat"], valign=Gtk.Align.CENTER,
                                           tooltip_text="Auto-split: start a new note by itself")
-        menu = Gio.Menu()
-        section = Gio.Menu()
-        for mode in autosplit.CHOICES:
-            section.append(mode.label, f"win.auto-split::{mode.key}")
-        menu.append_section("Auto-split", section)
-        self.auto_button.set_menu_model(menu)
+        self._rebuild_auto_menu()
         split_box = Gtk.Box(spacing=2)
         split_box.append(self.split_button)
         split_box.append(self.auto_button)
@@ -289,9 +289,16 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                              GLib.Variant.new_string(self.settings.auto_split.key))
         auto.connect("change-state", self._set_auto_split)
         self.add_action(auto)
+        custom_split = Gio.SimpleAction.new("auto-split-custom", None)
+        custom_split.connect("activate", self._ask_auto_split_seconds)
+        self.add_action(custom_split)
         rec = Gio.SimpleAction.new_stateful("record-on-open", None, GLib.Variant.new_boolean(self.settings.record_on_open))
         rec.connect("change-state", self._toggle_setting, "record_on_open")
         self.add_action(rec)
+        sep = Gio.SimpleAction.new_stateful("separate-speakers", None,
+                                           GLib.Variant.new_boolean(self.settings.separate_speakers))
+        sep.connect("change-state", self._toggle_separate_speakers)
+        self.add_action(sep)
         for name, fn in [("preferences", self._preferences), ("open-folder", self._open_folder), ("about", self._about), ("shortcuts", self._shortcuts),
                          ("record", lambda *_: self.toggle_recording()), ("split", lambda *_: self.split()),
                          ("search", lambda *_: self.search_button.set_active(not self.search_button.get_active()))]:
@@ -306,19 +313,94 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     def _set_auto_split(self, action, value):
         action.set_state(value)
-        mode = autosplit.BY_KEY[value.get_string()]
+        self._apply_auto_split(autosplit.from_key(value.get_string(), self.settings.custom_auto_split_seconds))
+
+    def _apply_auto_split(self, mode: autosplit.AutoSplit):
         self.settings.auto_split = mode
         self.session.auto_split = mode
         self._update_auto_button()
+        action = self.lookup_action("auto-split")
+        if action is not None and action.get_state().get_string() != mode.key:
+            action.set_state(GLib.Variant.new_string(mode.key))
+
+    def _rebuild_auto_menu(self):
+        """The presets as a radio group, and one item for any number of seconds."""
+        current = self.settings.auto_split
+        menu = Gio.Menu()
+        section = Gio.Menu()
+        for mode in autosplit.CHOICES:
+            section.append(mode.label, f"win.auto-split::{mode.key}")
+        menu.append_section("Auto-split", section)
+
+        custom = self.settings.custom_auto_split_seconds or autosplit.DEFAULT_CUSTOM_SECONDS
+        item = Gio.MenuItem.new(
+            f"After {custom} s of silence…" if current.key == autosplit.CUSTOM else "Any number of seconds…",
+            "win.auto-split-custom")
+        if current.key == autosplit.CUSTOM:
+            item.set_icon(Gio.ThemedIcon.new("object-select-symbolic"))
+        more = Gio.Menu()
+        more.append_item(item)
+        menu.append_section(None, more)
+        self.auto_button.set_menu_model(menu)
+
+    def _ask_auto_split_seconds(self, *_):
+        """Any number of seconds, not just the presets."""
+        current = self.settings.auto_split
+        start = current.silence_seconds if current.key == autosplit.CUSTOM else \
+            (self.settings.custom_auto_split_seconds or autosplit.DEFAULT_CUSTOM_SECONDS)
+        dialog = Adw.AlertDialog(heading="New note after a pause",
+                                 body="How many seconds of silence should end this note and start "
+                                      "the next one? A note with nothing said in it is never split off.")
+        spin = Gtk.SpinButton.new_with_range(1, autosplit.MAX_CUSTOM_SECONDS, 1)
+        spin.set_value(start)
+        spin.set_activates_default(True)
+        spin.set_halign(Gtk.Align.CENTER)
+        dialog.set_extra_child(spin)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("set", "Set")
+        dialog.set_response_appearance("set", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("set")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self._auto_split_seconds_chosen, spin)
+        dialog.present(self)
+
+    def _auto_split_seconds_chosen(self, _dialog, response, spin):
+        if response == "set":
+            self._apply_auto_split(autosplit.custom(spin.get_value()))
 
     def _update_auto_button(self):
         mode = self.settings.auto_split
         self.auto_button.set_label(mode.badge or "Auto")
         self.auto_button.set_tooltip_text(f"Auto-split: {mode.label.lower()}")
+        self._rebuild_auto_menu()
 
     def _toggle_setting(self, action, value, attr):
         action.set_state(value)
         setattr(self.settings, attr, value.get_boolean())
+
+    def _toggle_separate_speakers(self, action, value):
+        action.set_state(value)
+        self._apply_separate_speakers(value.get_boolean())
+
+    def _apply_separate_speakers(self, on: bool):
+        """Persists the setting and tells the session. Nothing is labelled in a
+        note already being recorded: the setting applies from the next one."""
+        if on == self.settings.separate_speakers:
+            return
+        self.settings.separate_speakers = on
+        self.session.set_separate_speakers(on)
+        self.toast("Separate speakers: on. Applies from the next note" if on
+                   else "Separate speakers: off")
+
+    def _speakers_switched(self, switch, _pspec):
+        """The Preferences switch: same setting as the menu's checkbox."""
+        on = switch.get_active()
+        if on == self.settings.separate_speakers:
+            return
+        self._apply_separate_speakers(on)
+        action = self.lookup_action("separate-speakers")
+        if action is not None and action.get_state().get_boolean() != on:
+            action.set_state(GLib.Variant.new_boolean(on))
 
     def _model_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -449,11 +531,11 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def on_note_started(self, note_id):
         # Counts parts of this recording, whether split by hand or by auto-split.
         self.part += 1
-        self.live[note_id] = []
+        self.live[note_id] = ""
         self.refresh()
 
     def on_segment(self, note_id, text):
-        self.live.setdefault(note_id, []).append(text)
+        self.live[note_id] = text
         self.preview.pop(note_id, None)
         self.refresh()
 
@@ -556,6 +638,18 @@ class VoicePadWindow(Adw.ApplicationWindow):
         paste.add(switch)
         page.add(paste)
 
+        speak = Adw.PreferencesGroup(
+            title="Speakers",
+            description=f"Telling voices apart uses a {speakers.SIZE_MB} MB voice model, downloaded "
+                        "once the first time this is switched on. Everything stays on this computer.")
+        sep = Adw.SwitchRow(title="Separate speakers",
+                            subtitle="Label each voice in a new note \u201cSpeaker 1:\u201d, \u201cSpeaker 2:\u201d… "
+                                     "A note with only one voice reads as before. Applies from the next note.")
+        sep.set_active(self.settings.separate_speakers)
+        sep.connect("notify::active", self._speakers_switched)
+        speak.add(sep)
+        page.add(speak)
+
         dialog.add(page)
         dialog.present(self)
 
@@ -566,14 +660,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
     # --- paste when done ----------------------------------------------------
 
     PASTE_EXPLAINER = (
-        "To paste a finished note into the app you're using, VoicePad has to type it there.\n\n"
-        "VoicePad is a Flatpak, sandboxed away from your other windows, and on Wayland no app can send "
+        f"To paste a finished note into the app you're using, {APP_NAME} has to type it there.\n\n"
+        f"{APP_NAME} is a Flatpak, sandboxed away from your other windows, and on Wayland no app can send "
         "keystrokes to another window, or put text on the clipboard while it's in the background. "
         "The one supported way through the sandbox is GNOME's Remote Desktop portal, so GNOME will "
-        "next ask whether VoicePad may control this computer remotely.\n\n"
-        "VoicePad asks for the keyboard only: no screen sharing and no mouse. It types each finished "
+        f"next ask whether {APP_NAME} may control this computer remotely.\n\n"
+        f"{APP_NAME} asks for the keyboard only: no screen sharing and no mouse. It types each finished "
         "note followed by a space, and nothing else. GNOME remembers your answer. Turn the button off "
-        "to stop; flatpak permission-reset cc.x0t.VoicePad revokes it."
+        f"to stop; flatpak permission-reset {APP_ID} revokes it."
     )
 
     def _toggle_paste(self, button):
@@ -629,7 +723,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _paste(self, text: str):
         if self.is_active():
             # Typing would land in VoicePad itself.
-            self.toast("Not pasted: VoicePad has the focus")
+            self.toast(f"Not pasted: {APP_NAME} has the focus")
             return
         if self.typist.connected:
             self.typist.type_text(text + " ")
@@ -673,7 +767,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         shown = 0
         for n in notes:
             live = n["id"] in self.live
-            text = join_text(self.live[n["id"]]) if live else (current_text(n) or n.get("partialText") or "")
+            text = self.live[n["id"]] if live else (current_text(n) or n.get("partialText") or "")
             if self.query and self.query not in text.lower() and self.query not in _fmt_date(n["createdAt"]).lower():
                 continue
             self.list_box.append(self._note_card(n, text, live))
@@ -860,7 +954,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     def _about(self, *_):
         Adw.AboutDialog(
-            application_name="VoicePad", application_icon=APP_ID, version=VERSION,
+            application_name=APP_NAME, application_icon=APP_ID, version=VERSION,
             developer_name="Stephen Komae", website="https://github.com/skomae/voicepad",
             comments="On-device voice notes. Speech is transcribed on this computer with sherpa-onnx "
                      "(Parakeet, SenseVoice, Whisper); audio and text never leave it.",
