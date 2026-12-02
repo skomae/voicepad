@@ -477,6 +477,10 @@ class RecordingController(
     private var humFeedUpTo = 0
     /** Recording position when the confirm gate armed; its audio is discarded on resolve. */
     private var confirmArmPos = 0
+    /** Hears a hum while recording, to snip the note early (see [maybeSnipOnHum]). */
+    private val liveHumDetector = HumDetector()
+    private var liveHumCarry = ShortArray(0)
+    private var liveHumFeedUpTo = 0
 
     /** One finished utterance (or chunk) of a live recording, with its translation. */
     private class LiveSegment(val text: String, val language: String?) {
@@ -958,6 +962,7 @@ class RecordingController(
                 val current = session ?: continue
                 if (engineReady) processLive(current) else feedDetector(current, recorder.sampleCount, final = false)
                 maybeAutoSplit(current)
+                maybeSnipOnHum()
             }
         }
     }
@@ -2550,6 +2555,52 @@ class RecordingController(
         s.lastVoiceAt = to
         s.tail = LiveSegment("", s.tail.language)
         _state.update { it.copy(liveText = s.committedText) }
+    }
+
+    /** Feeds the newest audio to the live hum detector; snips the note when a hum lands. */
+    private fun maybeSnipOnHum() {
+        // The confirm gate's hum (or "nope") is a confirmation, not a snip: skip it.
+        if (_state.value.confirmingText != null) {
+            liveHumFeedUpTo = recorder.sampleCount
+            liveHumCarry = ShortArray(0)
+            liveHumDetector.reset()
+            return
+        }
+        val now = recorder.sampleCount
+        if (now <= liveHumFeedUpTo) return
+        val samples = recorder.samples(liveHumFeedUpTo, now)
+        liveHumFeedUpTo = now
+        if (samples.isEmpty()) return
+        val shorts = ShortArray(samples.size) { i -> (samples[i].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort() }
+        val combined = if (liveHumCarry.isEmpty()) shorts else {
+            val out = ShortArray(liveHumCarry.size + shorts.size)
+            System.arraycopy(liveHumCarry, 0, out, 0, liveHumCarry.size)
+            System.arraycopy(shorts, 0, out, liveHumCarry.size, shorts.size)
+            out
+        }
+        val frame = liveHumDetector.frameSamples()
+        var index = 0
+        var fired = false
+        while (index + frame <= combined.size) {
+            if (liveHumDetector.feed(combined.copyOfRange(index, index + frame))) fired = true
+            index += frame
+        }
+        liveHumCarry = combined.copyOfRange(index, combined.size)
+        if (fired) {
+            liveHumDetector.reset()
+            liveHumCarry = ShortArray(0)
+            snipOnHum()
+        }
+    }
+
+    private fun snipOnHum() {
+        val s = session ?: return
+        if (!_state.value.isRecording) return
+        // The hum is the tail of the current note: drop it from the transcription,
+        // then cut the note here instead of waiting for the silence auto-split.
+        val humStart = maxOf(s.origin, recorder.sampleCount - AudioRecorder.SAMPLE_RATE * 3 / 2)
+        discardGateAudio(humStart)
+        split()
     }
 
     /** True when [noteId]'s transcript, or the live text, says "nope"/"nah". */
