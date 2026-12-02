@@ -2474,19 +2474,23 @@ class RecordingController(
         humDetector.reset()
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
+        DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
                 if (containsNegation(noteId)) {
+                    DebugLog.i(TAG, "vocalConfirm: \"nope\" heard -> open editor $noteId")
                     _state.update { it.copy(editRequest = noteId) }
                     return@launch
                 }
                 if (feedHumFromRecorder()) {
+                    DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
                     copyWhenDone(noteId)
                     return@launch
                 }
                 delay(CONFIRM_POLL_MS)
             }
+            DebugLog.i(TAG, "vocalConfirm: timed out for $noteId (no hum)")
         }
     }
 

@@ -30,6 +30,9 @@ object CrashLog {
                 val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
                 file(app).writeText(header() + "Thread: ${thread.name}\n\n$trace")
             }
+            // Also mirror the crash into the on-device debug log, so it is visible
+            // there too, not only in last-crash.txt and logcat.
+            DebugLog.e("Crash", "Uncaught exception on ${thread.name}", error)
             previous?.uncaughtException(thread, error)
         }
         recordSystemExit(app)

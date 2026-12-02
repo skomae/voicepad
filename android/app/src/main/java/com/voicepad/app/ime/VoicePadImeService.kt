@@ -46,6 +46,13 @@ class VoicePadImeService : InputMethodService() {
         val app = application as VoicePadApplication
         val lifecycleOwner = ImeLifecycleOwner().apply { start() }
         owner = lifecycleOwner
+        // Compose resolves the lifecycle owner from the IME window's decor view
+        // (getWindow() returns a Dialog, not a Window), not from the ComposeView —
+        // so set it on the decor view too.
+        window?.window?.decorView?.let { decor ->
+            decor.setViewTreeLifecycleOwner(lifecycleOwner)
+            decor.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+        }
         return ComposeView(this).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
