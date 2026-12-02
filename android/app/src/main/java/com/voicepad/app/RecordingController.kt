@@ -5,7 +5,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import com.voicepad.app.ui.Quiet
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.voicepad.app.audio.AudioArchive
@@ -677,6 +680,9 @@ class RecordingController(
         _state.update { it.copy(quickPreview = enabled) }
     }
 
+    /** Pushes the microphone level to the floating bubble while it is shown. */
+    private var bubbleLevelJob: Job? = null
+
     /** The G1 glasses, wired after construction; caption mode mirrors the newest words onto them. */
     var glasses: GlassesController? = null
         set(value) {
@@ -912,6 +918,7 @@ class RecordingController(
         if (s.separateSpeakers) ensureSpeakerModel()
         beginNote(fileName, origin = 0, part = 1)
         _state.update { it.copy(isRecording = true, errorMessage = null) }
+        showTypingBubble()
         DebugLog.i(TAG, "start: recording from ${s.selectedInputKey ?: "default input"}")
         liveJob = scope.launch {
             while (isActive) {
@@ -982,6 +989,7 @@ class RecordingController(
             it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null,
                 liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1)
         }
+        hideTypingBubble()
         recorder.writeError?.let { showError("Part of this recording couldn't be saved: $it") }
         // Taken now, so a quick restart's new live job isn't the one cancelled.
         val job = liveJob
@@ -1235,7 +1243,43 @@ class RecordingController(
     fun setShizukuTyping(enabled: Boolean) {
         prefs.edit { putBoolean("shizukuTyping", enabled) }
         _state.update { it.copy(shizukuTyping = enabled) }
-        if (enabled) refreshShizuku()
+        if (enabled) {
+            refreshShizuku()
+            // The bubble draws over other apps; ask for that the first time it's needed.
+            if (!Settings.canDrawOverlays(context)) requestOverlayPermission()
+        } else {
+            hideTypingBubble()
+        }
+    }
+
+    /** Opens the system screen for "Display over other apps", so the bubble can float. */
+    fun requestOverlayPermission() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    private fun showTypingBubble() {
+        if (!_state.value.shizukuTyping) return
+        if (!Settings.canDrawOverlays(context)) return
+        TypingBubble.show(context)
+        bubbleLevelJob?.cancel()
+        bubbleLevelJob = scope.launch {
+            while (isActive) {
+                TypingBubble.setLevel(level)
+                delay(60)
+            }
+        }
+    }
+
+    private fun hideTypingBubble() {
+        bubbleLevelJob?.cancel()
+        bubbleLevelJob = null
+        TypingBubble.hide()
     }
 
     /** Re-reads Shizuku's running/authorized state and updates the UI. */
