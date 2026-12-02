@@ -281,8 +281,10 @@ private fun ExpandedBubble(ui: TypingBubble.Ui) {
             )
         } else {
             // The live text; tapping it (not the grip or the buttons) opens the app.
+            // A short tail so the newest words stay visible: maxLines truncates from
+            // the end, so a longer window would show its older part instead.
             Text(
-                ui.text.takeLast(120),
+                ui.text.takeLast(60),
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color.White,
                 maxLines = 2,

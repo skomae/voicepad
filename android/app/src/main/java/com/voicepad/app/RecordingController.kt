@@ -2481,6 +2481,7 @@ class RecordingController(
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
         DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
+        toast("Say \u201cmm hmm\u201d to send, or \u201cnope\u201d to edit")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
