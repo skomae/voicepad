@@ -220,11 +220,11 @@ class AudioRecorder {
                 .setBufferSizeInBytes(max(minBuffer, SAMPLE_RATE * 4 * n / 5)) // ~200 ms of float samples
                 .build()
         } catch (e: UnsupportedOperationException) {
-            throw IllegalStateException(if (n > 1) "This microphone can't record $n channels." else "Microphone is unavailable.", e)
+            throw IllegalStateException(if (n > 1) "This microphone can't record $n channels." else "The microphone is unavailable — it may be in use by another app.", e)
         }
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
-            error(if (n > 1) "This microphone can't record $n channels." else "Microphone is unavailable.")
+            error(if (n > 1) "This microphone can't record $n channels." else "The microphone is unavailable — it may be in use by another app.")
         }
         recorder.setPreferredDevice(preferred)
         recorder.addOnRoutingChangedListener(
@@ -348,7 +348,7 @@ class AudioRecorder {
                 if (!isRunning || record !== recorder) break
                 // An error, not audio: don't spin at full speed, and give up after ~2 s.
                 if (++failures >= 200) {
-                    captureError = "The microphone stopped delivering audio (error $readValues)."
+                    captureError = "The microphone stopped delivering audio (error $readValues) — another app may have taken it."
                     break
                 }
                 Thread.sleep(10)

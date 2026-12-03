@@ -21,16 +21,21 @@ class AutoEngine(
 ) : SpeechEngine {
     override val grouping = ChunkPlanner.Grouping.UTTERANCES
 
+    /** Per-run tally of the languages actually chosen, to learn the speaker's language. */
+    private val languageCounts = mutableMapOf<String, Int>()
+
     override fun transcribe(samples: FloatArray, languageHint: String?, preview: Boolean): Transcript {
         // Pinned to a language: that model transcribes it, preview or not.
         forced.code?.let { code ->
-            return if (code in EAST_ASIAN) senseVoice.transcribe(samples)
+            val result = if (code in EAST_ASIAN) senseVoice.transcribe(samples)
             else parakeet.transcribe(samples).copy(language = code)
+            return record(result)
         }
 
         // The live preview only needs SenseVoice: it covers every language the
         // Auto engine understands, and the full routing below is applied once
-        // the utterance is committed.
+        // the utterance is committed. It isn't recorded — its raw tag may be a
+        // mislabel.
         if (preview) return senseVoice.transcribe(samples)
 
         val first = senseVoice.transcribe(samples)
@@ -41,23 +46,52 @@ class AutoEngine(
         // those languages: never send Han/kana/hangul to Parakeet, which has
         // no Asian languages at all.
         val asianScript = LanguageTags.isEastAsianScript(first.text)
+
+        // SenseVoice heard nothing usable (no letters or digits): a language it
+        // doesn't know. Ask Parakeet before anything else.
+        if (languageHint == null && first.text.none { it.isLetterOrDigit() }) {
+            val second = parakeet.transcribe(samples)
+            if (second.text.isNotBlank()) return record(second)
+        }
+
         if (language in EAST_ASIAN && (languageHint != null || asianScript)) {
-            // SenseVoice mishears some European languages as Japanese, writing
-            // them as a katakana string. Real Japanese always has hiragana, so
-            // a katakana-dominant answer is suspicious: ask Parakeet for a
-            // second opinion and trust it when it reads the audio as Latin.
-            if (languageHint == null && language == "ja" && LanguageTags.katakanaDominant(first.text)) {
+            if (languageHint == null && suspicious(language, first.text)) {
                 val second = parakeet.transcribe(samples)
-                if (second.text.isNotBlank() && !LanguageTags.isEastAsianScript(second.text)) return second
+                if (second.text.isNotBlank() && !LanguageTags.isEastAsianScript(second.text)) return record(second)
             }
-            return first
+            return record(first)
         }
         // Latin-only output is English or a European language. Parakeet v3
         // transcribes all of them, and SenseVoice mislabels European languages
         // (Spanish comes back "ja"), so its tag can't be trusted here — the
         // script decides instead.
-        if (!asianScript) return parakeet.transcribe(samples)
-        return first
+        if (!asianScript) return record(parakeet.transcribe(samples))
+        return record(first)
+    }
+
+    /** Whether SenseVoice's East-Asian answer deserves a Parakeet second opinion. */
+    private fun suspicious(language: String?, text: String): Boolean {
+        // Foreign audio misheard as Japanese comes back katakana-dominant.
+        if (language == "ja" && LanguageTags.katakanaDominant(text)) return true
+        // A run that has produced only European languages so far makes a
+        // Cantonese/Japanese/Korean claim doubtful. Mandarin ("zh") is left
+        // alone: SenseVoice detects it reliably and never mislabels European
+        // audio as Mandarin.
+        return language != "zh" && europeanOnlyPrior()
+    }
+
+    /** True when this run has produced European languages and no Asian one yet. */
+    private fun europeanOnlyPrior(): Boolean {
+        val european = languageCounts.entries
+            .filter { it.key in EngineChoice.PARAKEET_V3_LANGUAGES }.sumOf { it.value }
+        val asian = languageCounts.entries
+            .filter { it.key in EAST_ASIAN }.sumOf { it.value }
+        return asian == 0 && european >= 2
+    }
+
+    private fun record(result: Transcript): Transcript {
+        result.language?.let { languageCounts[it] = (languageCounts[it] ?: 0) + 1 }
+        return result
     }
 
     override fun release() {
