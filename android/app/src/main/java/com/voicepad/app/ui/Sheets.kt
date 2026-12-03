@@ -435,9 +435,10 @@ private fun AutoAgeRow(
 private enum class ModelFeature(val title: String, val modelLine: String, val engine: EngineChoice) {
     AUTO_WESTERN("Auto Western", "Parakeet v3 — English + 25 European languages", EngineChoice.PARAKEET_V3),
     AUTO_EN_ASIAN("Auto EN ↔ Asian", "SenseVoice + Parakeet — Mandarin, Cantonese, Japanese, Korean + English", EngineChoice.AUTO_ASIAN),
-    UNIVERSAL_50("Universal 50", "Whisper Small — ~100 languages, auto-detect", EngineChoice.WHISPER_SMALL),
-    LIGHTWEIGHT_ENGLISH("Lightweight English", "Whisper Tiny — English only, smallest and fastest", EngineChoice.WHISPER_TINY_EN),
-    BACKGROUND_AUDIO("Background audio", "Whisper Turbo — ~100 languages, best accuracy, for room sound", EngineChoice.WHISPER_TURBO),
+    UNIVERSAL_SMALL("Universal 50", "Whisper Small — ~100 languages, auto-detect", EngineChoice.WHISPER_SMALL),
+    UNIVERSAL_TURBO("Universal 50", "Whisper Turbo — ~100 languages, best accuracy", EngineChoice.WHISPER_TURBO),
+    LIGHTWEIGHT_PARAKEET("Lightweight English", "Parakeet v2 — English only", EngineChoice.PARAKEET_V2),
+    LIGHTWEIGHT_TINY("Lightweight English", "Whisper Tiny — English only, smallest", EngineChoice.WHISPER_TINY_EN),
 }
 
 private fun matches(query: String, vararg haystack: String): Boolean {
@@ -808,8 +809,8 @@ fun SettingsSheet(
                 Text(
                     "Auto Western covers English and European languages; Auto EN ↔ Asian covers " +
                         "Mandarin, Cantonese, Japanese, Korean and English. Both pick the model per " +
-                        "sentence. Universal 50 and Background audio are Whisper's two flavours, and " +
-                        "Lightweight English is the smallest and fastest. " +
+                        "sentence. Universal 50 is Whisper Small or Turbo, and Lightweight English is " +
+                        "Parakeet v2 or Whisper Tiny. " +
                         "Models run entirely on the device and are downloaded once on first use. " +
                         "Recording starts immediately; text catches up once the model is ready.",
                     style = MaterialTheme.typography.bodySmall,
