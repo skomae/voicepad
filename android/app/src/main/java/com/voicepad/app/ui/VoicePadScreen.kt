@@ -170,8 +170,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val listState = rememberLazyListState()
     val needingText = visibleNotes.count { it.needsTranscription }
     val itemCount = (if (needingText > 0) 1 else 0) +
-        (if (pinnedNotes.isNotEmpty()) 1 + pinnedNotes.size + (if (otherNotes.isNotEmpty() || showLive) 1 else 0) else 0) +
-        otherNotes.size + (if (showLive) 1 else 0)
+        visibleNotes.size + (if (showLive) 1 else 0)
 
     // Follow new notes and live text to the bottom, except while searching.
     LaunchedEffect(visibleNotes.size, showLive, state.liveText, searching) {
@@ -455,14 +454,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                         RetryBanner(needingText, state.engineStatus, onRetryAll = controller::retryAll)
                     }
                 }
-                if (pinnedNotes.isNotEmpty()) {
-                    item(key = "pinned-header") { SectionHeader("Pinned", Icons.Default.PushPin) }
-                    items(pinnedNotes, key = { it.id }) { Bubble(it) }
-                    if (otherNotes.isNotEmpty() || showLive) {
-                        item(key = "all-header") { SectionHeader("All notes") }
-                    }
-                }
-                items(otherNotes, key = { it.id }) { Bubble(it) }
+                items(visibleNotes, key = { it.id }) { Bubble(it) }
                 if (showLive) {
                     item(key = "live") { LiveBubble(state) }
                 }

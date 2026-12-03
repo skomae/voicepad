@@ -313,6 +313,12 @@ fun NoteBubble(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (note.pinned) {
+                Icon(Icons.Default.PushPin, contentDescription = "Pinned", modifier = Modifier.size(12.dp), tint = colors.primary)
+                Spacer(Modifier.width(3.dp))
+                Text("Pinned", style = MaterialTheme.typography.labelSmall, color = colors.primary, maxLines = 1)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
                 metadata(note),
                 style = MaterialTheme.typography.labelSmall,
