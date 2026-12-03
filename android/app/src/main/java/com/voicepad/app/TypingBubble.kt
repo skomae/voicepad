@@ -149,8 +149,11 @@ object TypingBubble {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (64 * app.resources.displayMetrics.density).toInt()
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            // Below the status bar (the top-bar items), clear of the edge.
+            val statusBarHeight = app.resources.getIdentifier("status_bar_height", "dimen", "android")
+                .let { if (it > 0) app.resources.getDimensionPixelSize(it) else 0 }
+            y = statusBarHeight + (12 * app.resources.displayMetrics.density).toInt()
         }
         val wm = app.getSystemService(WindowManager::class.java)
         wm.addView(compose, params)
