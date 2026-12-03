@@ -431,6 +431,15 @@ private fun AutoAgeRow(
 }
 
 /** True when [query] is blank (show everything) or any [haystack] contains it, case-insensitively. */
+/** The functionalities the transcription-model picker offers, each backed by a model. */
+private enum class ModelFeature(val title: String, val modelLine: String, val engine: EngineChoice) {
+    AUTO_WESTERN("Auto Western", "Parakeet v3 — English + 25 European languages", EngineChoice.PARAKEET_V3),
+    AUTO_EN_ASIAN("Auto EN ↔ Asian", "SenseVoice + Parakeet — Mandarin, Cantonese, Japanese, Korean + English", EngineChoice.AUTO_ASIAN),
+    UNIVERSAL_50("Universal 50", "Whisper Small — ~100 languages, auto-detect", EngineChoice.WHISPER_SMALL),
+    LIGHTWEIGHT_ENGLISH("Lightweight English", "Whisper Tiny — English only, smallest and fastest", EngineChoice.WHISPER_TINY_EN),
+    BACKGROUND_AUDIO("Background audio", "Whisper Turbo — ~100 languages, best accuracy, for room sound", EngineChoice.WHISPER_TURBO),
+}
+
 private fun matches(query: String, vararg haystack: String): Boolean {
     val q = query.trim()
     return q.isEmpty() || haystack.any { it.contains(q, ignoreCase = true) }
@@ -769,9 +778,10 @@ fun SettingsSheet(
             if (query.isBlank()) {
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
             }
-            if (matches(query, "Transcription model", "transcription model", "engine", "model", "auto western", "auto asian", "parakeet", "sensevoice", "whisper", "model folder", "download")) {
+            if (matches(query, "Transcription model", "transcription model", "engine", "model", "auto western", "auto asian", "universal", "lightweight", "background", "parakeet", "sensevoice", "whisper", "english", "model folder", "download")) {
                 Text("Transcription model", style = MaterialTheme.typography.titleSmall)
-                EngineChoice.entries.forEach { choice ->
+                ModelFeature.entries.forEach { feature ->
+                    val choice = feature.engine
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -786,9 +796,9 @@ fun SettingsSheet(
                         RadioButton(selected = choice == state.engineChoice, onClick = null)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(choice.displayName)
+                            Text(feature.title)
                             Text(
-                                "${choice.languages} · ${choice.approximateSize}",
+                                "${feature.modelLine} · ${choice.approximateSize}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -796,9 +806,10 @@ fun SettingsSheet(
                     }
                 }
                 Text(
-                    "Use Auto: Western for English and European languages, Auto: Asian + English when " +
-                        "you speak Mandarin, Cantonese, Japanese or Korean (and English). Both pick the " +
-                        "model per sentence. " +
+                    "Auto Western covers English and European languages; Auto EN ↔ Asian covers " +
+                        "Mandarin, Cantonese, Japanese, Korean and English. Both pick the model per " +
+                        "sentence. Universal 50 and Background audio are Whisper's two flavours, and " +
+                        "Lightweight English is the smallest and fastest. " +
                         "Models run entirely on the device and are downloaded once on first use. " +
                         "Recording starts immediately; text catches up once the model is ready.",
                     style = MaterialTheme.typography.bodySmall,
