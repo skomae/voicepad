@@ -23,8 +23,8 @@ enum class EngineChoice(
     AUTO_ASIAN(
         "",
         "Auto: Asian + English (SenseVoice + Parakeet)", "Auto Asian", 655, Kind.AUTO,
-        "Mandarin, Cantonese, Japanese, Korean via SenseVoice and English via Parakeet, picked per sentence",
-        "Mandarin, Cantonese, Japanese and Korean via SenseVoice, English via Parakeet — picked per sentence.",
+        "Mandarin, Cantonese, Japanese, Korean via SenseVoice; English, Spanish, French, German and more European languages via Parakeet — picked per sentence",
+        "Mandarin, Cantonese, Japanese and Korean via SenseVoice; English and European languages via Parakeet — picked per sentence.",
     ),
     PARAKEET_V2(
         "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
@@ -84,7 +84,8 @@ enum class EngineChoice(
     /** Whether this model understands speech in [language] (a code like "zh"). */
     fun understands(language: String): Boolean = when (this) {
         PARAKEET_V3 -> language in PARAKEET_V3_LANGUAGES
-        AUTO_ASIAN, SENSE_VOICE -> language in EAST_ASIAN_AND_ENGLISH
+        SENSE_VOICE -> language in EAST_ASIAN_AND_ENGLISH
+        AUTO_ASIAN -> language in EAST_ASIAN_AND_ENGLISH || language in PARAKEET_V3_LANGUAGES
         PARAKEET_V2, WHISPER_TINY_EN, WHISPER_BASE_EN, WHISPER_SMALL_EN -> language == "en"
         // Whisper's ~100 languages cover everything the translator offers well enough.
         WHISPER_SMALL, WHISPER_TURBO -> true

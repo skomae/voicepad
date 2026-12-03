@@ -37,15 +37,16 @@ class AutoEngine(
         // A language latched earlier in this utterance stops the decision from
         // flipping engines mid-sentence.
         val language = languageHint ?: first.language
-        if (language in EAST_ASIAN) return first
-
-        // Only trust Parakeet for explicitly-English, Latin-only text. Mandarin
-        // (and Japanese/Korean) with English loanwords can be tagged "en" by
-        // SenseVoice but transcribes to Han/kana — and Parakeet has no Chinese
-        // at all, so routing that to Parakeet is catastrophic.
-        if (language == "en" && !LanguageTags.containsHan(first.text) && !LanguageTags.containsKana(first.text)) {
-            return parakeet.transcribe(samples).copy(language = "en")
-        }
+        // East Asian script in the output means the utterance really is one of
+        // those languages: never send Han/kana/hangul to Parakeet, which has
+        // no Asian languages at all.
+        val asianScript = LanguageTags.isEastAsianScript(first.text)
+        if (language in EAST_ASIAN && (languageHint != null || asianScript)) return first
+        // Latin-only output is English or a European language. Parakeet v3
+        // transcribes all of them, and SenseVoice mislabels European languages
+        // (Spanish comes back "ja"), so its tag can't be trusted here — the
+        // script decides instead.
+        if (!asianScript) return parakeet.transcribe(samples)
         return first
     }
 
