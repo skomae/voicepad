@@ -278,8 +278,8 @@ class RecordingController(
         val autoSend: AutoSend = AutoSend.ON_COPY,
         /**
          * Wait for a hum to confirm each auto-send instead of sending as soon as
-         * a recording finishes: "uh huh" sends, "nope"/"no" opens the editor,
-         * silence leaves the note. Off, auto-send behaves as before.
+         * a recording finishes: "uh huh" sends, silence leaves the note. Off,
+         * auto-send behaves as before.
          */
         val confirmSendsByVoice: Boolean = false,
         /** While recording, a hum cuts the note and sends it at once (no confirm gate). */
@@ -304,8 +304,6 @@ class RecordingController(
         val pendingRewrite: String? = null,
         /** True when a rewrite was asked for and the model failed (or isn't loaded). */
         val pendingRewriteFailed: Boolean = false,
-        /** A note id to open in the editor (set by the vocal-confirm gate's "nope"); the UI clears it. */
-        val editRequest: String? = null,
     ) {
         /** The model actually in use: Whisper turbo while background voices is on. */
         val activeEngine: EngineChoice get() = if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
@@ -353,8 +351,6 @@ class RecordingController(
         private const val CONFIRM_TIMEOUT_MS = 5_000L
         /** How often the gate re-checks the mic and the transcript. */
         private const val CONFIRM_POLL_MS = 200L
-        /** Whole words that decline a send ("nope", "nah"), case-insensitive. */
-        private val NEGATION = Regex("\\b(?:nope|nah)\\b", RegexOption.IGNORE_CASE)
     }
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -483,7 +479,7 @@ class RecordingController(
     @Volatile private var commitSendTyping = false
     private val llmMutex = Mutex()
 
-    // Vocal confirmation gate (see armConfirmation): hum → send, "no" → edit, silence → nothing.
+    // Vocal confirmation gate (see armConfirmation): hum → send, silence → nothing.
     private var confirmJob: Job? = null
     private val humDetector = HumDetector()
     /** Tail of a 20 ms frame not yet a whole one, carried across reads. */
@@ -1331,7 +1327,7 @@ class RecordingController(
                     text = _state.value.liveText,
                     splitWait = autoSplitWait,
                     level = level,
-                    splitSeconds = _state.value.customSilenceSeconds ?: 3,
+                    splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,
                     bluetoothAvailable = bluetoothAvailable,
                     bluetoothOn = _state.value.typingDestination == TypingDestination.BLUETOOTH,
                     confirmingText = _state.value.confirmingText,
@@ -1445,10 +1441,10 @@ class RecordingController(
 
     /**
      * Sets a custom silence length (in seconds) and switches to [AutoSplit.CUSTOM].
-     * The value is clamped to a sane 1..3600 range before it is saved.
+     * The value is clamped to 1..30 seconds before it is saved.
      */
     fun setCustomSilence(seconds: Int) {
-        val clamped = seconds.coerceIn(1, 3600)
+        val clamped = seconds.coerceIn(1, 30)
         prefs.edit {
             putInt("customSilenceSeconds", clamped)
             putString("autoSplit", AutoSplit.CUSTOM.name)
@@ -2488,15 +2484,11 @@ class RecordingController(
         _state.update { it.copy(detectDuringSpeech = enabled) }
     }
 
-    /** The UI opened the editor for [UiState.editRequest]; clear the one-shot signal. */
-    fun clearEditRequest() = _state.update { it.copy(editRequest = null) }
-
-    // region Vocal confirmation gate
+                    // region Vocal confirmation gate
 
     /**
      * Arms the confirm gate for [noteId]: for up to [CONFIRM_TIMEOUT_MS], a hum
-     * sends the note (exactly what [copyWhenDone] would have), a "nope" in
-     * the note or the live transcript opens it in the editor, and silence leaves
+     * sends the note (exactly what [copyWhenDone] would have), and silence leaves
      * it alone. One gate at a time; arming a new one replaces the old.
      */
     private fun armConfirmation(noteId: String) {
@@ -2512,18 +2504,11 @@ class RecordingController(
             )
         }
         DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
-        toast("Say \u201cmm hmm\u201d to send, or \u201cnope\u201d to edit")
+        toast("Say \u201cmm hmm\u201d to send")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
-                if (containsNegation(noteId)) {
-                    clearConfirmingState()
-                    discardGateAudio(confirmArmPos)
-                    DebugLog.i(TAG, "vocalConfirm: \"nope\" heard -> open editor $noteId")
-                    _state.update { it.copy(editRequest = noteId) }
-                    return@launch
-                }
-                if (feedHumFromRecorder()) {
+                                if (feedHumFromRecorder()) {
                     clearConfirmingState()
                     discardGateAudio(confirmArmPos)
                     DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
@@ -2550,7 +2535,7 @@ class RecordingController(
         _state.update { it.copy(confirmingText = null, confirmDeadline = null) }
     }
 
-    /** Drops the confirm gate's audio (the hum or "nope") so it isn't transcribed into the next note. */
+    /** Drops the confirm gate's audio (the hum) so it isn't transcribed into the next note. */
     private fun discardGateAudio(from: Int) {
         val s = session ?: return
         val to = recorder.sampleCount
@@ -2576,7 +2561,7 @@ class RecordingController(
             liveHumDetector.reset()
             return
         }
-        // The confirm gate's hum (or "nope") is a confirmation, not a snip: skip it.
+        // The confirm gate's hum is a confirmation, not a snip: skip it.
         if (_state.value.confirmingText != null) {
             liveHumFeedUpTo = recorder.sampleCount
             liveHumCarry = ShortArray(0)
@@ -2623,14 +2608,7 @@ class RecordingController(
         split()
     }
 
-    /** True when [noteId]'s transcript, or the live text, says "nope"/"nah". */
-    private fun containsNegation(noteId: String): Boolean {
-        val noteText = store.note(noteId)?.currentText.orEmpty()
-        val live = _state.value.liveText
-        return NEGATION.containsMatchIn(noteText) || NEGATION.containsMatchIn(live)
-    }
-
-    /**
+                    /**
      * Reads the mic's newest 16 kHz mono samples, converts them to the short PCM
      * [HumDetector] expects, and feeds them in 20 ms frames. True when a hum has
      * just completed.

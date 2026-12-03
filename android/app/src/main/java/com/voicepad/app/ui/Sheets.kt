@@ -885,14 +885,13 @@ fun SettingsSheet(
             if (query.isBlank()) {
                 Spacer(Modifier.height(12.dp))
             }
-            if (matches(query, "Confirm sends by voice", "hum", "uh huh", "nope", "vocal", "confirm")) {
+            if (matches(query, "Confirm sends by voice", "hum", "uh huh", "vocal", "confirm")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Confirm sends by voice")
                         Text(
                             "After a recording finishes, wait a moment: say \u201cuh huh\u201d (a hum) to send it, " +
-                                "\u201cnope\u201d or \u201cno\u201d to open it for editing, or nothing to leave it. " +
-                                "Replaces auto-send while on.",
+                                "or nothing to leave it. Replaces auto-send while on.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

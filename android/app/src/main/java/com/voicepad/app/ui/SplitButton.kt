@@ -237,7 +237,7 @@ private fun AutoSplitMenu(
         title = "Auto-split",
         options = AutoSplit.entries,
         selected = state.autoSplit,
-        label = { if (it == AutoSplit.CUSTOM) currentLabel else it.label },
+        label = { if (it == AutoSplit.CUSTOM && state.autoSplit == AutoSplit.CUSTOM) currentLabel else it.label },
         onSelect = { mode ->
             if (mode == AutoSplit.CUSTOM) showCustomDialog = true else controller.setAutoSplit(mode)
         },
