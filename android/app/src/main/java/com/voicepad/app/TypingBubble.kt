@@ -194,15 +194,18 @@ object TypingBubble {
     fun setSeconds(seconds: Int) = onSetSeconds(seconds)
     fun toggleBluetooth() = onToggleBluetooth()
 
-    /** Drags the bubble by the given pixel delta. */
+    /** Drags the bubble by the given pixel delta, clamped to the screen. */
     fun move(dx: Float, dy: Float) {
         val v = view ?: return
         val m = manager ?: return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
-        p.x += dx.toInt()
-        // Gravity.BOTTOM measures y from the bottom edge, so a downward drag
-        // (positive dy) must reduce y or the bubble moves the wrong way.
-        p.y -= dy.toInt()
+        val metrics = v.context.resources.displayMetrics
+        val maxX = (metrics.widthPixels - v.width).coerceAtLeast(0)
+        val maxY = (metrics.heightPixels - v.height).coerceAtLeast(0)
+        p.x = (p.x + dx.toInt()).coerceIn(0, maxX)
+        // Gravity.TOP measures y from the top edge, so a downward drag
+        // (positive dy) increases y; clamping keeps it grabbable.
+        p.y = (p.y + dy.toInt()).coerceIn(0, maxY)
         runCatching { m.updateViewLayout(v, p) }
     }
 
