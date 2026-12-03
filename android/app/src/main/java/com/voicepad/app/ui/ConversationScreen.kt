@@ -944,7 +944,6 @@ private fun ConversationSettingsSheet(
                     GlassesStatus.NotFound -> "Not found: turn them on, and quit the Even Realities app (it holds the connection)."
                     GlassesStatus.Disconnected -> "The glasses disconnected. Turn them on again."
                     is GlassesStatus.Failed -> "Couldn't reach them: ${g.message}"
-                    GlassesStatus.NeedsPermission -> "Bluetooth permission is needed to find them."
                     else -> "Five lines of 40 characters: the newest words at the bottom, older ones scrolling off the top."
                 },
                 checked = settings.glasses,
