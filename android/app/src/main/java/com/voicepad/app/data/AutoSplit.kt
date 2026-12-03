@@ -59,7 +59,7 @@ enum class AutoSplit(val label: String, val badge: String?, val silenceSeconds: 
      * Null when this mode has no running timer, or when nothing has been said in
      * the note yet, because then no split can happen however long the silence.
      */
-    fun waitLeft(noteStart: Int, now: Int, lastVoiceAt: Int?, rate: Int): Float? {
+    fun waitLeft(noteStart: Int, now: Int, lastVoiceAt: Int?, rate: Int, customSeconds: Int? = null): Float? {
         if (lastVoiceAt == null) return null
         val total: Int
         val elapsed: Int
@@ -74,6 +74,10 @@ enum class AutoSplit(val label: String, val badge: String?, val silenceSeconds: 
                 // empty until the next pause (the split comes at the first pause).
                 total = everyMinutes * 60 * rate
                 elapsed = now - noteStart
+            }
+            this == CUSTOM && customSeconds != null && customSeconds > 0 -> {
+                total = customSeconds * rate
+                elapsed = now - lastVoiceAt
             }
             else -> return null
         }

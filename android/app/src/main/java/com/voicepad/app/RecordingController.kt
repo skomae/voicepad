@@ -453,7 +453,7 @@ class RecordingController(
             val current = session ?: return null
             if (!_state.value.isRecording) return null
             return _state.value.autoSplit
-                .waitLeft(current.origin, recorder.sampleCount, current.lastVoiceAt, AudioRecorder.SAMPLE_RATE)
+                .waitLeft(current.origin, recorder.sampleCount, current.lastVoiceAt, AudioRecorder.SAMPLE_RATE, _state.value.customSilenceSeconds)
         }
 
     private var engine: SpeechEngine? = null
