@@ -79,6 +79,47 @@ object NoteSearch {
         }
     }
 
+    /**
+     * Keyboard-friendly fuzzy search: each space-separated word of [query] must
+     * appear in the note's current text as a subsequence (letters in order,
+     * gaps allowed), ignoring case and accents. Returns notes paired with a
+     * match score, ordered by pinned, then how tight the match, then newest.
+     */
+    fun fuzzySearch(notes: List<Note>, query: String): List<Pair<Note, Int>> {
+        val words = fold(query).trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return emptyList()
+        return notes.mapNotNull { note ->
+            val text = fold(note.currentText)
+            var total = 0
+            for (word in words) {
+                val s = subsequenceScore(text, word) ?: return@mapNotNull null
+                total += s
+            }
+            note to total
+        }.sortedWith(
+            compareByDescending<Pair<Note, Int>> { it.first.pinned }
+                .thenByDescending { it.second }
+                .thenByDescending { it.first.createdAt },
+        )
+    }
+
+    /** Score for [query] as a subsequence of [text]; null when it isn't one. */
+    private fun subsequenceScore(text: String, query: String): Int? {
+        if (query.isEmpty()) return 0
+        var pos = 0
+        var score = 0
+        var last = -2
+        for (c in query) {
+            val i = text.indexOf(c, pos)
+            if (i < 0) return null
+            score += if (i == last + 1) 3 else 1
+            if (i == 0 || !text[i - 1].isLetterOrDigit()) score += 2
+            pos = i + 1
+            last = i
+        }
+        return score
+    }
+
     private fun score(haystack: String, terms: List<String>): Int =
         terms.sumOf { term -> Regex(Regex.escape(term)).findAll(haystack).count() * term.length }
 }

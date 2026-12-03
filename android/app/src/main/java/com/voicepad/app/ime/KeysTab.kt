@@ -113,7 +113,7 @@ fun KeysTab(onCommit: (String) -> Unit, onDelete: () -> Unit, onClose: () -> Uni
 }
 
 @Composable
-private fun Key(
+internal fun Key(
     label: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
