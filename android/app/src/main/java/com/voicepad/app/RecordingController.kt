@@ -1400,17 +1400,26 @@ class RecordingController(
         // Without the bubble, the keyboard auto-send still fires when connected.
         val shizukuActive = _state.value.shizukuTyping
         val destination = _state.value.typingDestination
-        val shizukuTyped = shizukuActive && destination == TypingDestination.ON_DEVICE && ShizukuInput.typeText(text)
+        val shizukuWanted = shizukuActive && destination == TypingDestination.ON_DEVICE
+        val shizukuTyped = shizukuWanted && ShizukuInput.typeText(text)
         val typing = if (shizukuActive) {
             destination == TypingDestination.BLUETOOTH && sendToKeyboardIfConnected(text, noteId)
         } else {
             sendToKeyboardIfConnected(text, noteId)
         }
-        if (copy || shizukuTyped || typing) {
+        if (copy || shizukuTyped || typing || shizukuWanted) {
             toast(
                 when {
                     shizukuTyped && typing -> "Typed into the field and the keyboard"
                     shizukuTyped -> "Typed into the focused field"
+                    shizukuWanted -> {
+                        val reason = when (_state.value.shizukuStatus) {
+                            ShizukuStatus.NOT_RUNNING -> "Shizuku isn't running"
+                            ShizukuStatus.NO_PERMISSION -> "Shizuku isn't authorized"
+                            else -> "Shizuku isn't ready"
+                        }
+                        "$reason — couldn't auto-type" + if (copy) "; copied to clipboard" else ""
+                    }
                     copy && typing -> "Transcript copied and typing on the keyboard"
                     typing -> "Typing the transcript on the keyboard"
                     else -> "Transcript copied to clipboard"

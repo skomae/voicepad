@@ -79,7 +79,12 @@ object ShizukuInput {
     /** Copies [text] to the clipboard and injects KEYCODE_PASTE into the focused field. */
     fun typeText(text: String): Boolean {
         val context = appContext ?: return false
-        if (text.isBlank() || status() != ShizukuStatus.READY) return false
+        if (text.isBlank()) return false
+        val ready = status()
+        if (ready != ShizukuStatus.READY) {
+            DebugLog.w(TAG, "typeText skipped: $ready")
+            return false
+        }
         context.getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(ClipData.newPlainText("VoicePad", text))
         val now = SystemClock.uptimeMillis()
@@ -114,6 +119,12 @@ object ShizukuInput {
 
     private val onBinderReceived = Shizuku.OnBinderReceivedListener {
         DebugLog.i(TAG, "binder received")
+        // A disruption can leave Shizuku running but unauthorized: re-ask so
+        // auto-paste recovers without a manual trip to the Shizuku app.
+        if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            runCatching { Shizuku.requestPermission(REQUEST_CODE) }
+                .onFailure { DebugLog.w(TAG, "re-request permission failed", it) }
+        }
         statusChanged?.invoke()
     }
 
