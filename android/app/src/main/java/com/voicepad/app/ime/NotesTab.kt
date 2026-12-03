@@ -1,14 +1,17 @@
 package com.voicepad.app.ime
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,7 +31,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit) {
+fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
 
     // No query: everything, newest first. With a query: fuzzy subsequence
@@ -50,13 +53,15 @@ fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit)
                 style = MaterialTheme.typography.bodySmall,
                 color = if (query.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = "\u2715",
-                modifier = Modifier
-                    .clickable { onClose() }
-                    .padding(start = 8.dp),
-                style = MaterialTheme.typography.bodyLarge,
-            )
+            if (query.isNotEmpty()) {
+                Text(
+                    text = "\u2715",
+                    modifier = Modifier
+                        .clickable { query = "" }
+                        .padding(start = 8.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
         }
 
         if (results.isEmpty()) {
@@ -77,19 +82,18 @@ fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit)
             }
         }
 
-        // Alphabet + space + delete: typing narrows the notes by fuzzy match.
-        Column {
-            listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").forEach { rowLetters ->
-                Row(Modifier.height(40.dp)) {
-                    rowLetters.forEach { c ->
-                        Key(label = c.toString(), modifier = Modifier.weight(1f), onClick = { query += c })
-                    }
-                }
+        // One scrollable row: a-z, 0-9, space, delete.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            ("abcdefghijklmnopqrstuvwxyz0123456789").forEach { c ->
+                Key(label = c.toString(), modifier = Modifier.width(30.dp), onClick = { query += c })
             }
-            Row(Modifier.height(40.dp)) {
-                Key(label = " ", modifier = Modifier.weight(4f), onClick = { query += " " })
-                Key(label = "\u232B", modifier = Modifier.weight(1f), onClick = { query = query.dropLast(1) })
-            }
+            Key(label = " ", modifier = Modifier.width(48.dp), onClick = { query += " " })
+            Key(label = "\u232B", modifier = Modifier.width(36.dp), onClick = { query = query.dropLast(1) })
         }
     }
 }

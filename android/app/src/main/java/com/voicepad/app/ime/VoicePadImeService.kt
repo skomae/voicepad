@@ -99,7 +99,7 @@ class VoicePadImeService : InputMethodService() {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when (tab) {
                     ImeTab.KEYS -> KeysTab(onCommit = ::commit, onDelete = ::delete, onClose = ::close)
-                    ImeTab.NOTES -> NotesTab(notes = notes, onCommit = ::commit, onClose = ::close)
+                    ImeTab.NOTES -> NotesTab(notes = notes, onCommit = ::commit)
                 }
             }
         }

@@ -128,6 +128,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     var showSettings by remember { mutableStateOf(false) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var showArchive by remember { mutableStateOf(false) }
+    var showPinned by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -359,6 +360,11 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     onClick = { controller.setSeparateSpeakers(!state.separateSpeakers) },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Pinned notes (${pinnedNotes.size})") },
+                                    leadingIcon = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                                    onClick = { overflowOpen = false; showPinned = true },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Archived notes (${archivedNotes.size})") },
                                     leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
                                     onClick = { overflowOpen = false; showArchive = true },
@@ -516,6 +522,35 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             state = state,
             onDismiss = { controller.dismissSetup() },
         )
+    }
+    if (showPinned) {
+        ModalBottomSheet(onDismissRequest = { showPinned = false }) {
+            Text(
+                "Pinned notes",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Text(
+                "Notes you pinned, most recently pinned first. Unpin one to drop it back into the list.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            if (pinnedNotes.isEmpty()) {
+                Text(
+                    "Nothing pinned yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(20.dp),
+                )
+            }
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                items(pinnedNotes, key = { "pinned-" + it.id }) { Bubble(it) }
+            }
+        }
     }
     if (showArchive) {
         ModalBottomSheet(onDismissRequest = { showArchive = false }) {
