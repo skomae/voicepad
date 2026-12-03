@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.voicepad.app.MainActivity
 import com.voicepad.app.R
+import com.voicepad.app.CaptureTuning
 import com.voicepad.app.RecordingController
 import com.voicepad.app.VoicePadApplication
 import kotlinx.coroutines.CoroutineScope
@@ -106,7 +107,7 @@ class RecordingService : Service() {
             fun from(s: RecordingController.UiState) = NotificationModel(
                 recording = s.isRecording,
                 startedAt = s.startedAt,
-                background = s.backgroundVoices,
+                background = s.captureTuning.roomCapture,
                 finishing = s.finishingCount,
                 latest = s.liveText.takeLast(300),
             )
@@ -129,7 +130,7 @@ class RecordingService : Service() {
         if (s.isRecording) {
             val title = buildString {
                 append("Recording")
-                if (s.backgroundVoices) append(" · background voices")
+                if (s.captureTuning.roomCapture) append(" · ${s.captureTuning.badge}")
             }
             val text = s.liveText.ifBlank { "Listening…" }
             builder

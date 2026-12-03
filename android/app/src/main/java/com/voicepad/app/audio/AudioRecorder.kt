@@ -9,6 +9,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
+import com.voicepad.app.CaptureTuning
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.math.log10
@@ -33,15 +34,20 @@ class AudioRecorder {
         const val MAX_CHANNELS = 8
 
         /**
-         * Microphone setting for close speech or for the whole room. For the
-         * room: raw, unprocessed audio where the phone offers it, otherwise
-         * the camcorder setting (tuned for distant sound).
+         * Microphone setting for the capture tuning: close speech uses the
+         * noise-suppressing voice-recognition source; background uses raw,
+         * unprocessed audio where the phone offers it (else camcorder);
+         * speaker announcements use the camcorder setting, tuned for a
+         * distant loudspeaker.
          */
-        fun sourceFor(context: android.content.Context, backgroundVoices: Boolean): Int {
-            if (!backgroundVoices) return MediaRecorder.AudioSource.VOICE_RECOGNITION
-            val audio = context.getSystemService(android.media.AudioManager::class.java)
-            val unprocessed = audio.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-            return if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.CAMCORDER
+        fun sourceFor(context: android.content.Context, tuning: CaptureTuning): Int = when (tuning) {
+            CaptureTuning.NEAR_FIELD -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+            CaptureTuning.BACKGROUND -> {
+                val audio = context.getSystemService(android.media.AudioManager::class.java)
+                val unprocessed = audio.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+                if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.CAMCORDER
+            }
+            CaptureTuning.SPEAKER_ANNOUNCEMENTS -> MediaRecorder.AudioSource.CAMCORDER
         }
     }
 

@@ -126,6 +126,16 @@ import org.json.JSONArray
  */
 enum class TypingDestination { ON_DEVICE, BLUETOOTH }
 
+/**
+ * How the microphone captures sound, from close speech to a distant loudspeaker.
+ * Room modes record the whole room, even out loudness, and use Whisper turbo.
+ */
+enum class CaptureTuning(val label: String, val badge: String, val roomCapture: Boolean) {
+    NEAR_FIELD("Near field", "", false),
+    BACKGROUND("Background", "background voices", true),
+    SPEAKER_ANNOUNCEMENTS("Speaker announcements", "announcements", true),
+}
+
 class RecordingController(
     private val context: Context,
     val store: NoteStore,
@@ -178,7 +188,7 @@ class RecordingController(
         val engineStatus: EngineStatus = EngineStatus.Idle,
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
-        val backgroundVoices: Boolean = false,
+        val captureTuning: CaptureTuning = CaptureTuning.NEAR_FIELD,
         /** Light, dark, pure black (OLED), or follow the phone. */
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         /** What a single tap on a note bubble does. */
@@ -298,7 +308,7 @@ class RecordingController(
         val editRequest: String? = null,
     ) {
         /** The model actually in use: Whisper turbo while background voices is on. */
-        val activeEngine: EngineChoice get() = if (backgroundVoices) BACKGROUND_ENGINE else engineChoice
+        val activeEngine: EngineChoice get() = if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
 
         /**
          * Keyboard mode: Bluetooth keyboard turned on (connected or on its way). Recording
@@ -381,7 +391,9 @@ class RecordingController(
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
-            backgroundVoices = prefs.getBoolean("backgroundVoices", false),
+            captureTuning = prefs.getString("captureTuning", null)
+                ?.let { runCatching { CaptureTuning.valueOf(it) }.getOrNull() }
+                ?: if (prefs.getBoolean("backgroundVoices", false)) CaptureTuning.BACKGROUND else CaptureTuning.NEAR_FIELD,
             copyWhenDone = prefs.getBoolean("copyWhenDone", true),
             themeMode = prefs.getString("theme", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
@@ -632,7 +644,7 @@ class RecordingController(
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         // While background voices is on, Whisper turbo stays in use.
-        if (!_state.value.backgroundVoices) loadEngine()
+        if (!_state.value.captureTuning.roomCapture) loadEngine()
     }
 
     fun setAutoRecord(enabled: Boolean) {
@@ -648,42 +660,28 @@ class RecordingController(
     }
 
     /**
-     * Background voices on: switches the microphone to room capture right
-     * away (even mid-recording), normalises loudness, and loads Whisper turbo.
+     * Sets how the microphone captures sound. Room modes switch the mic source
+     * right away (even mid-recording), normalise loudness, and use Whisper turbo.
      */
-    fun setBackgroundVoices(enabled: Boolean) {
-        if (enabled == _state.value.backgroundVoices) return
-        prefs.edit { putBoolean("backgroundVoices", enabled) }
-        _state.update { it.copy(backgroundVoices = enabled) }
+    fun setCaptureTuning(tuning: CaptureTuning) {
+        if (tuning == _state.value.captureTuning) return
+        prefs.edit { putString("captureTuning", tuning.name) }
+        _state.update { it.copy(captureTuning = tuning) }
         if (_state.value.isRecording) {
-            recorder.switchSource(AudioRecorder.sourceFor(context, enabled))
-            session?.let { s -> if (enabled) store.update(s.noteId) { it.copy(backgroundVoices = true) } }
+            recorder.switchSource(AudioRecorder.sourceFor(context, tuning))
+            session?.let { s -> if (tuning.roomCapture) store.update(s.noteId) { it.copy(backgroundVoices = true) } }
         }
         loadEngine()
     }
 
     /**
-     * "Switch to Whisper for background noise": room capture from now on. Whisper
-     * turbo is far slower than the quick models, so it is offered as one deliberate
-     * action here rather than a toggle in the top bar.
-     */
-    fun useWhisperForBackgroundNoise() {
-        setBackgroundVoices(true)
-        if (_state.value.engineChoice != BACKGROUND_ENGINE) setEngineChoice(BACKGROUND_ENGINE)
-    }
-
-    /**
-     * Quick switcher: use [choice] from now on. Picking a regular model turns
-     * background voices off; picking the background model turns it on.
+     * Quick switcher: use [choice] from now on. The engine applies in near-field
+     * tuning; room modes force Whisper turbo.
      */
     fun selectModel(choice: EngineChoice) {
-        if (choice == BACKGROUND_ENGINE) {
-            setBackgroundVoices(true)
-            return
-        }
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
-        if (_state.value.backgroundVoices) setBackgroundVoices(false) else loadEngine()
+        loadEngine()
     }
 
     private fun refreshInstalled() =
@@ -901,7 +899,7 @@ class RecordingController(
         samples: FloatArray,
         languageHint: String? = null,
         preview: Boolean = false,
-        normalize: Boolean = _state.value.backgroundVoices,
+        normalize: Boolean = _state.value.captureTuning.roomCapture,
     ): Transcript = engineMutex.withLock {
         val current = engine ?: throw IllegalStateException("The model isn't loaded.")
         withContext(Dispatchers.Default) {
@@ -949,7 +947,7 @@ class RecordingController(
         try {
             // A chosen mic that isn't connected falls back to the phone's default.
             val preferred = inputs.beginRecording(s.selectedInputKey)
-            recorder.start(File(store.recordingsDir, fileName), preferred, AudioRecorder.sourceFor(context, s.backgroundVoices))
+            recorder.start(File(store.recordingsDir, fileName), preferred, AudioRecorder.sourceFor(context, s.captureTuning))
         } catch (e: Throwable) {
             inputs.endRecording()
             showError(e.message ?: "Could not start recording.")
@@ -977,7 +975,7 @@ class RecordingController(
         val note = Note(
             audioFileName = fileName,
             status = TranscriptionStatus.RECORDING,
-            backgroundVoices = _state.value.backgroundVoices,
+            backgroundVoices = _state.value.captureTuning.roomCapture,
         )
         store.add(note)
         session = LiveSession(note.id, origin)
