@@ -29,6 +29,17 @@ object LanguageTags {
         s == Character.UnicodeScript.HIRAGANA || s == Character.UnicodeScript.KATAKANA
     }
 
+    /** True when the text is written in an East Asian script (Han, kana or hangul). */
+    fun isEastAsianScript(text: String) = text.any {
+        when (Character.UnicodeScript.of(it.code)) {
+            Character.UnicodeScript.HAN,
+            Character.UnicodeScript.HIRAGANA,
+            Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.HANGUL -> true
+            else -> false
+        }
+    }
+
     /** True when the text has letters outside the Latin alphabet (so romanisation helps). */
     fun hasNonLatinLetters(text: String) = text.any {
         it.isLetter() && Character.UnicodeScript.of(it.code) != Character.UnicodeScript.LATIN
