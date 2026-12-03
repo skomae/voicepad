@@ -89,12 +89,13 @@ private fun NoteRow(note: Note, onCommit: (String) -> Unit) {
             text = note.currentText.take(200),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
         )
         Text(
             text = (if (note.pinned) "\u2713 " else "") +
                 if (showAbsolute) DateFormat.getDateTimeInstance().format(Date(note.createdAt))
                 else relativeTime(note.createdAt, System.currentTimeMillis()),
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.clickable { showAbsolute = !showAbsolute },
         )
     }
