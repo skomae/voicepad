@@ -433,7 +433,7 @@ private fun AutoAgeRow(
 
 /** True when [query] is blank (show everything) or any [haystack] contains it, case-insensitively. */
 /** The functionalities the transcription-model picker offers, each backed by a model. */
-private enum class ModelFeature(val title: String, val modelLine: String, val engine: EngineChoice) {
+internal enum class ModelFeature(val title: String, val modelLine: String, val engine: EngineChoice) {
     AUTO_WESTERN("Auto Western", "Parakeet v3 — English + 25 European languages", EngineChoice.PARAKEET_V3),
     AUTO_EN_ASIAN("Auto EN ↔ Asian", "SenseVoice + Parakeet — Mandarin, Cantonese, Japanese, Korean + English", EngineChoice.AUTO_ASIAN),
     UNIVERSAL_SMALL("Universal 50", "Whisper Small — ~100 languages, auto-detect", EngineChoice.WHISPER_SMALL),

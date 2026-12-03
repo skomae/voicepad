@@ -692,7 +692,7 @@ private fun ModelSwitcher(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
-            val installed = EngineChoice.entries.filter { it in state.installedEngines }
+            val installed = ModelFeature.entries.filter { it.engine in state.installedEngines }
             if (installed.isEmpty()) {
                 Text(
                     "None yet — the first one is downloading.",
@@ -700,15 +700,14 @@ private fun ModelSwitcher(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
-            installed.forEach { choice ->
+            installed.forEach { feature ->
+                val choice = feature.engine
                 val active = choice == state.activeEngine
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(choice.displayName, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                            if (choice == RecordingController.BACKGROUND_ENGINE) {
-                                Text("Room & announcements", style = MaterialTheme.typography.labelSmall)
-                            }
+                            Text(feature.title, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(feature.modelLine, style = MaterialTheme.typography.labelSmall)
                         }
                     },
                     leadingIcon = {

@@ -5,12 +5,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,22 +31,24 @@ import java.util.Date
 fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
 
-    // Only notes with something to paste: an empty current text is not listable.
+    // No query: everything, newest first. With a query: fuzzy subsequence
+    // match, best (tightest) match first, newest among equals.
     val results: List<Note> = if (query.isBlank()) {
         notes.filter { !it.archived && it.currentText.isNotBlank() }
             .sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.createdAt })
     } else {
-        NoteSearch.search(notes.filter { !it.archived && it.currentText.isNotBlank() }, query).map { it.note }
+        NoteSearch.fuzzySearch(notes.filter { !it.archived && it.currentText.isNotBlank() }, query).map { it.first }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
+            Text(
+                text = query.ifBlank { "Type to find notes" },
                 modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Search notes") },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (query.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = "\u2715",
@@ -59,11 +61,12 @@ fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit)
 
         if (results.isEmpty()) {
             Text(
-                text = "No notes match",
+                text = if (query.isBlank()) "No notes yet" else "No notes match",
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(vertical = 24.dp),
                 textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall,
             )
         } else {
             LazyColumn(Modifier.weight(1f)) {
@@ -71,6 +74,21 @@ fun NotesTab(notes: List<Note>, onCommit: (String) -> Unit, onClose: () -> Unit)
                     NoteRow(note, onCommit)
                     HorizontalDivider()
                 }
+            }
+        }
+
+        // Alphabet + space + delete: typing narrows the notes by fuzzy match.
+        Column {
+            listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").forEach { rowLetters ->
+                Row(Modifier.height(40.dp)) {
+                    rowLetters.forEach { c ->
+                        Key(label = c.toString(), modifier = Modifier.weight(1f), onClick = { query += c })
+                    }
+                }
+            }
+            Row(Modifier.height(40.dp)) {
+                Key(label = " ", modifier = Modifier.weight(4f), onClick = { query += " " })
+                Key(label = "\u232B", modifier = Modifier.weight(1f), onClick = { query = query.dropLast(1) })
             }
         }
     }
