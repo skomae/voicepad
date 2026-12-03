@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.FilterChip
@@ -122,6 +123,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val context = LocalContext.current
 
     var editingId by remember { mutableStateOf<String?>(null) }
+    var writeNoteOpen by remember { mutableStateOf(false) }
     /** Words an edit just introduced, offered for a dictionary. */
     var newWords by remember { mutableStateOf<List<String>?>(null) }
     var historyId by remember { mutableStateOf<String?>(null) }
@@ -320,6 +322,12 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 Icon(Icons.Default.MoreVert, contentDescription = "More")
                             }
                             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("New note") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = { overflowOpen = false; writeNoteOpen = true },
+                                )
+                                HorizontalDivider()
                                 if (compact) {
                                     // In a small window this lives here instead of on the bar.
                                     DropdownMenuItem(
@@ -479,6 +487,18 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 },
             )
         }
+    }
+    if (writeNoteOpen) {
+        EditNoteDialog(
+            initialText = "",
+            transformedText = null,
+            onDismiss = { writeNoteOpen = false },
+            onSave = { text ->
+                controller.writeNote(text)
+                writeNoteOpen = false
+            },
+            title = "New note",
+        )
     }
     newWords?.let { words ->
         SaveWordsDialog(words, controller.dictionaries, onDismiss = { newWords = null })

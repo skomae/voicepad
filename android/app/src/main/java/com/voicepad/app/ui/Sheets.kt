@@ -110,6 +110,7 @@ fun EditNoteDialog(
     transformedText: String?,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    title: String = "Edit",
 ) {
     var value by remember { mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length))) }
     val focus = remember { FocusRequester() }
@@ -122,7 +123,7 @@ fun EditNoteDialog(
             Scaffold(
                 topBar = {
                     TopAppBar(
-                        title = { Text("Edit") },
+                        title = { Text(title) },
                         navigationIcon = { TextButton(onClick = onDismiss) { Text("Cancel") } },
                         actions = {
                             TextButton(

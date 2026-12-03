@@ -29,6 +29,7 @@ import com.voicepad.app.data.NoteRewrite
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoSpeechText
 import com.voicepad.app.data.NoteTranslation
+import com.voicepad.app.data.Revision
 import com.voicepad.app.data.RevisionSource
 import com.voicepad.app.data.TranscriptionStatus
 import com.voicepad.app.data.TextSimilarity
@@ -1263,6 +1264,19 @@ class RecordingController(
     fun setNoteTapAction(action: NoteTapAction) {
         prefs.edit { putString("noteTapAction", action.name) }
         _state.update { it.copy(noteTapAction = action) }
+    }
+
+    /** Creates a hand-written note (no audio) with [text] as its first revision. */
+    fun writeNote(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        store.add(
+            Note(
+                audioFileName = null,
+                status = TranscriptionStatus.DONE,
+                revisions = listOf(Revision(text = trimmed, source = RevisionSource.EDIT)),
+            ),
+        )
     }
 
     fun setThemeMode(mode: ThemeMode) {
