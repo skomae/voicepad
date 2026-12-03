@@ -41,7 +41,17 @@ class AutoEngine(
         // those languages: never send Han/kana/hangul to Parakeet, which has
         // no Asian languages at all.
         val asianScript = LanguageTags.isEastAsianScript(first.text)
-        if (language in EAST_ASIAN && (languageHint != null || asianScript)) return first
+        if (language in EAST_ASIAN && (languageHint != null || asianScript)) {
+            // SenseVoice mishears some European languages as Japanese, writing
+            // them as a katakana string. Real Japanese always has hiragana, so
+            // a katakana-dominant answer is suspicious: ask Parakeet for a
+            // second opinion and trust it when it reads the audio as Latin.
+            if (languageHint == null && language == "ja" && LanguageTags.katakanaDominant(first.text)) {
+                val second = parakeet.transcribe(samples)
+                if (second.text.isNotBlank() && !LanguageTags.isEastAsianScript(second.text)) return second
+            }
+            return first
+        }
         // Latin-only output is English or a European language. Parakeet v3
         // transcribes all of them, and SenseVoice mislabels European languages
         // (Spanish comes back "ja"), so its tag can't be trusted here — the

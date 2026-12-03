@@ -40,6 +40,26 @@ object LanguageTags {
         }
     }
 
+    /**
+     * True when katakana outnumbers hiragana and kanji combined. SenseVoice
+     * writes foreign audio it mishears as Japanese in katakana, while real
+     * Japanese always carries hiragana, so this flags the suspicious case.
+     */
+    fun katakanaDominant(text: String): Boolean {
+        var kata = 0
+        var hira = 0
+        var kanji = 0
+        for (c in text) {
+            when (Character.UnicodeScript.of(c.code)) {
+                Character.UnicodeScript.KATAKANA -> kata++
+                Character.UnicodeScript.HIRAGANA -> hira++
+                Character.UnicodeScript.HAN -> kanji++
+                else -> {}
+            }
+        }
+        return kata > 0 && kata > hira + kanji
+    }
+
     /** True when the text has letters outside the Latin alphabet (so romanisation helps). */
     fun hasNonLatinLetters(text: String) = text.any {
         it.isLetter() && Character.UnicodeScript.of(it.code) != Character.UnicodeScript.LATIN
