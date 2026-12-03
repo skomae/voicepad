@@ -93,11 +93,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -142,6 +144,11 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     var query by rememberSaveable { mutableStateOf("") }
     val searching = searchActive && query.isNotBlank()
     BackHandler(enabled = searchActive) { searchActive = false; query = "" }
+    // The search bar collapses on the first scroll down and returns on scroll
+    // up, taking the soft keyboard with it.
+    var searchBarVisible by rememberSaveable { mutableStateOf(true) }
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchActive) { if (searchActive) searchFocusRequester.requestFocus() }
 
     val visibleNotes = notes.filter { it.id != state.recordingNoteId && !it.archived }
     val archivedNotes = notes.filter { it.archived }.sortedByDescending { it.archivedAt ?: it.createdAt }
@@ -166,6 +173,30 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     // Follow new notes and live text to the bottom, except while searching.
     LaunchedEffect(visibleNotes.size, showLive, state.liveText, searching) {
         if (!searching && itemCount > 0) listState.animateScrollToItem(itemCount - 1)
+    }
+
+    // Hide the search bar on the first scroll down and bring it back on scroll up.
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(listState, searchActive) {
+        if (!searchActive) {
+            searchBarVisible = true
+            return@LaunchedEffect
+        }
+        var lastIndex = listState.firstVisibleItemIndex
+        var lastOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                val down = index > lastIndex || (index == lastIndex && offset > lastOffset)
+                val up = index < lastIndex || (index == lastIndex && offset < lastOffset)
+                if (down && searchBarVisible) {
+                    searchBarVisible = false
+                    focusManager.clearFocus()
+                } else if (up && !searchBarVisible) {
+                    searchBarVisible = true
+                }
+                lastIndex = index
+                lastOffset = offset
+            }
     }
 
     // Copying also types the text when a Bluetooth keyboard host is connected.
@@ -223,11 +254,12 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     Scaffold(
         topBar = {
           if (!immersiveCaptions) Column {
-            if (searchActive) {
+            if (searchActive && searchBarVisible) {
                 SearchBar(
                     query = query,
                     onQueryChange = { query = it },
                     onClose = { searchActive = false; query = "" },
+                    focusRequester = searchFocusRequester,
                 )
             } else {
                 val recording = state.isRecording
@@ -747,9 +779,7 @@ private fun IdleTitle(compact: Boolean) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit, focusRequester: FocusRequester) {
     TopAppBar(
         navigationIcon = {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search") }
@@ -767,7 +797,7 @@ private fun SearchBar(query: String, onQueryChange: (String) -> Unit, onClose: (
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         },
         actions = {
