@@ -146,6 +146,7 @@ fun NoteBubble(
     val failed = note.status == TranscriptionStatus.FAILED
     val working = note.status == TranscriptionStatus.IN_PROGRESS
     val hasText = note.currentText.isNotEmpty()
+    val hasAudio = note.audioFileName != null
     // Text in a failed or waiting note is only what was recovered so far.
     val bodyText = if (hasText) note.currentText else note.partialText.orEmpty()
     val solid = hasText || note.status == TranscriptionStatus.DONE
@@ -172,9 +173,9 @@ fun NoteBubble(
         NoteTapAction.WORD_BREAKDOWN -> openBreakdown
         NoteTapAction.PIN -> onTogglePin
         NoteTapAction.HISTORY -> onHistory
-        NoteTapAction.PLAY -> onPlay
-        NoteTapAction.SHARE -> onShare
-        NoteTapAction.RETRANSCRIBE -> onRetranscribe.takeIf { engineStatus == EngineStatus.Ready && !working }
+        NoteTapAction.PLAY -> onPlay.takeIf { hasAudio }
+        NoteTapAction.SHARE -> onShare.takeIf { hasAudio }
+        NoteTapAction.RETRANSCRIBE -> onRetranscribe.takeIf { hasAudio && engineStatus == EngineStatus.Ready && !working }
         NoteTapAction.ARCHIVE -> onArchive
         NoteTapAction.DELETE -> onDelete
         NoteTapAction.NOTHING -> null
@@ -294,15 +295,17 @@ fun NoteBubble(
                 MenuItem(if (note.pinned) "Unpin" else "Pin", Icons.Default.PushPin) { menuOpen = false; onTogglePin() }
                 MenuItem("Edit", Icons.Default.Edit) { menuOpen = false; onEdit() }
                 MenuItem("Revision history", Icons.Default.History) { menuOpen = false; onHistory() }
-                MenuItem(if (isPlaying) "Stop playback" else "Play recording", if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow) {
-                    menuOpen = false; onPlay()
+                if (hasAudio) {
+                    MenuItem(if (isPlaying) "Stop playback" else "Play recording", if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow) {
+                        menuOpen = false; onPlay()
+                    }
+                    MenuItem("Share recording", Icons.Default.Share) { menuOpen = false; onShare() }
+                    MenuItem(
+                        if (hasText) "Re-transcribe" else "Retry transcription",
+                        Icons.Default.Refresh,
+                        enabled = engineStatus == EngineStatus.Ready && !working,
+                    ) { menuOpen = false; onRetranscribe() }
                 }
-                MenuItem("Share recording", Icons.Default.Share) { menuOpen = false; onShare() }
-                MenuItem(
-                    if (hasText) "Re-transcribe" else "Retry transcription",
-                    Icons.Default.Refresh,
-                    enabled = engineStatus == EngineStatus.Ready && !working,
-                ) { menuOpen = false; onRetranscribe() }
                 MenuItem(if (note.archived) "Unarchive" else "Archive", if (note.archived) Icons.Default.Unarchive else Icons.Default.Archive) {
                     menuOpen = false; onArchive()
                 }
@@ -332,7 +335,9 @@ fun NoteBubble(
                     tint = if (note.pinned) colors.primary else colors.onSurfaceVariant,
                 )
             }
-            SmallAction(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, if (isPlaying) "Stop" else "Play", onPlay)
+            if (hasAudio) {
+                SmallAction(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, if (isPlaying) "Stop" else "Play", onPlay)
+            }
             SmallAction(Icons.Default.ContentCopy, "Copy", onCopy)
             SmallAction(Icons.Default.Edit, "Edit", onEdit)
             SmallAction(Icons.Default.History, "Revision history", onHistory)
