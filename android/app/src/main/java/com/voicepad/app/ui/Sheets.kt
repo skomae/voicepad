@@ -75,6 +75,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.voicepad.app.DebugLog
 import com.voicepad.app.shizuku.ShizukuStatus
+import com.voicepad.app.CaptureTuning
 import com.voicepad.app.RecordingController
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.RecordingController.LlmStatus
@@ -625,21 +626,34 @@ fun SettingsSheet(
             if (query.isBlank()) {
                 Spacer(Modifier.height(12.dp))
             }
-            if (matches(query, "Capture background voices", "tv", "announcements", "whisper turbo", "room")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Capture background voices")
-                        Text(
-                            "For announcements, a TV or someone across the room. Records the whole room instead of " +
-                                "just your voice, evens out the loudness, and uses Whisper turbo (~560 MB download, " +
-                                "slower), which in testing made a quarter of the errors on distant, noisy speech. " +
-                                "Also picks up nearby chatter, so leave it off for normal notes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            if (matches(query, "Microphone tuning", "tuning", "capture", "near field", "background voices", "announcements", "tv", "room", "whisper turbo")) {
+                Column {
+                    Text("Microphone tuning")
+                    Text(
+                        "Near field: close speech with the phone's noise-suppressing mic. " +
+                            "Background: the whole room, evened loudness, Whisper turbo. " +
+                            "Speaker announcements: a distant loudspeaker or PA, camcorder mic tuning, Whisper turbo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CaptureTuning.entries.forEach { tuning ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = state.captureTuning == tuning,
+                                    role = Role.RadioButton,
+                                    onClick = { controller.setCaptureTuning(tuning) },
+                                )
+                                .padding(vertical = 6.dp),
+                        ) {
+                            RadioButton(selected = state.captureTuning == tuning, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(tuning.label)
+                        }
                     }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = state.backgroundVoices, onCheckedChange = controller::setBackgroundVoices)
                 }
             }
             if (query.isBlank()) {

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.voicepad.app.CaptureTuning
 import com.voicepad.app.RecordingController
 import com.voicepad.app.transmit.KeyboardSend
 import com.voicepad.app.transmit.SinkStatus
@@ -176,9 +177,9 @@ private fun statusText(state: RecordingController.UiState, terse: Boolean): Stri
     return when {
         state.isRecording && terse ->
             recording + (if (auto != null) " · $auto auto" else "") +
-                (if (state.backgroundVoices) " · bg voices" else "")
+                (if (state.captureTuning.roomCapture) " · ${state.captureTuning.badge}" else "")
         state.isRecording ->
-            recording + (if (state.backgroundVoices) " · background voices" else "") +
+            recording + (if (state.captureTuning.roomCapture) " · ${state.captureTuning.badge}" else "") +
                 (if (auto != null) " · auto-split $auto" else "") + " — tap ■ to stop"
         terse -> "Not recording"
         else -> "Not recording — tap ● to start"

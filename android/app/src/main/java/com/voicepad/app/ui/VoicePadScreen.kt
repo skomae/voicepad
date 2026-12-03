@@ -102,6 +102,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.voicepad.app.CaptureTuning
 import com.voicepad.app.RecordingController
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.RecordingController.EngineStatus
@@ -302,16 +303,15 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     )
                                     HorizontalDivider()
                                 }
-                                if (state.activeEngine == RecordingController.BACKGROUND_ENGINE) {
-                                    // Room capture is Whisper turbo's job, so this toggle only
-                                    // exists while Whisper is the model in use.
-                                    DropdownMenuItem(
-                                        text = { Text("Background voices") },
-                                        leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
-                                        trailingIcon = { Switch(checked = state.backgroundVoices, onCheckedChange = null) },
-                                        onClick = { controller.setBackgroundVoices(!state.backgroundVoices) },
-                                    )
-                                }
+                                DropdownMenuItem(
+                                    text = { Text("Microphone tuning") },
+                                    leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
+                                    trailingIcon = { Text(state.captureTuning.label, style = MaterialTheme.typography.labelSmall) },
+                                    onClick = {
+                                        val next = CaptureTuning.entries[(state.captureTuning.ordinal + 1) % CaptureTuning.entries.size]
+                                        controller.setCaptureTuning(next)
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Caption view") },
                                     leadingIcon = { Icon(Icons.Default.ClosedCaption, contentDescription = null) },
@@ -348,16 +348,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null) },
                                     onClick = { overflowOpen = false; showExport = true },
                                 )
-                                if (state.activeEngine != RecordingController.BACKGROUND_ENGINE) {
-                                    // Room capture runs on Whisper turbo, which is slow: switching
-                                    // to it is one deliberate action, not a toggle on the bar.
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("Switch to Whisper for background noise") },
-                                        leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
-                                        onClick = { overflowOpen = false; controller.useWhisperForBackgroundNoise() },
-                                    )
-                                }
+
                             }
                         }
                     },
@@ -691,7 +682,7 @@ private fun ModelSwitcher(
                         Column {
                             Text(choice.displayName, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
                             if (choice == RecordingController.BACKGROUND_ENGINE) {
-                                Text("Background voices", style = MaterialTheme.typography.labelSmall)
+                                Text("Room & announcements", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     },
@@ -706,23 +697,7 @@ private fun ModelSwitcher(
                 )
             }
             HorizontalDivider()
-            DropdownMenuItem(
-                text = {
-                    Column {
-                        Text("Background voices")
-                        Text(
-                            "Announcements, TV across the room" +
-                                if (RecordingController.BACKGROUND_ENGINE !in state.installedEngines) " · ~560 MB download" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                },
-                leadingIcon = { Icon(Icons.Default.Hearing, contentDescription = null) },
-                trailingIcon = {
-                    Switch(checked = state.backgroundVoices, onCheckedChange = null)
-                },
-                onClick = { controller.setBackgroundVoices(!state.backgroundVoices) },
-            )
+
             DropdownMenuItem(
                 text = { Text("More models…") },
                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
