@@ -76,7 +76,7 @@ object ShizukuInput {
         }
     }
 
-    /** Copies [text] to the clipboard and injects KEYCODE_PASTE into the focused field. */
+    /** Copies [text] to the clipboard and injects Ctrl+V into the focused field. */
     fun typeText(text: String): Boolean {
         val context = appContext ?: return false
         if (text.isBlank()) return false
@@ -88,8 +88,10 @@ object ShizukuInput {
         context.getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(ClipData.newPlainText("VoicePad", text))
         val now = SystemClock.uptimeMillis()
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PASTE, 0)
-        val up = KeyEvent(now, now + 30, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_PASTE, 0)
+        // Ctrl+V, not KEYCODE_PASTE: WebView and custom inputs (most messengers)
+        // handle the shortcut but ignore the dedicated paste key.
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, KeyEvent.META_CTRL_ON)
+        val up = KeyEvent(now, now + 30, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V, 0, KeyEvent.META_CTRL_ON)
         return inject(down) && inject(up)
     }
 
