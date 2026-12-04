@@ -14,12 +14,13 @@ import traceback
 
 import numpy as np
 
-from . import SAMPLE_RATE, autosplit, models
+from . import SAMPLE_RATE, autosplit, models, speakers
 from . import engine as engines
-from .chunks import LONGEST_PAUSES, plan
+from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
 from .detector import SpeechDetector
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note
+from .text import join_text  # noqa: F401 — re-exported for the window and the tests
 
 PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
 PREVIEW_SECONDS = 1.2                # live preview tick
@@ -31,28 +32,11 @@ KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 class Listener:
     def on_level(self, level: float, speech: bool): ...
     def on_note_started(self, note_id: str): ...
-    def on_segment(self, note_id: str, text: str): ...
+    def on_segment(self, note_id: str, text: str, full_text: str | None = None): ...
     def on_preview(self, note_id: str, text: str): ...
     def on_note_finished(self, note_id: str, text: str): ...
     def on_note_changed(self, note_id: str): ...
     def on_engine_state(self, state: str, progress: float, message: str): ...
-
-
-def join_text(parts: list[str]) -> str:
-    """Joins utterances: no space between two pieces of Chinese/Japanese, one otherwise."""
-    out = ""
-    for p in parts:
-        p = p.strip()
-        if not p:
-            continue
-        if out and not (_cjk(out[-1]) and _cjk(p[0])):
-            out += " "
-        out += p
-    return out
-
-
-def _cjk(ch: str) -> bool:
-    return "　" <= ch <= "鿿" or "豈" <= ch <= "￯"
 
 
 class _Buffer:
@@ -104,6 +88,9 @@ class Session:
         self.listener = listener or Listener()
         self.choice = choice
         self.auto_split = autosplit.OFF
+        # Separate speakers, off by default. The setting applies from the next
+        # note: a note being recorded keeps how it started.
+        self.separate_speakers = False
         self._vad_path = vad_path
         self._detector = SpeechDetector(vad_path)
         self._lock = threading.Lock()
@@ -111,6 +98,8 @@ class Session:
         self._jobs: queue.Queue = queue.Queue()
         self._preview: tuple[str, np.ndarray] | None = None
         self._segments: dict[str, list[str]] = {}
+        self._transcripts: dict[str, speakers.SpeakerTranscript] = {}
+        self._embedder = None
         self._failed: set[str] = set()
         self._engine = None
         self._engine_choice: models.EngineChoice | None = None
@@ -140,6 +129,10 @@ class Session:
         note = new_note()
         self.store.add(note)
         self._segments[note["id"]] = []
+        # The setting applies from this note's start; a note already running
+        # keeps how it started.
+        if self.separate_speakers:
+            self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._current = _Recording(note["id"], WavWriter(self.store.audio_path(note)))
         self.listener.on_note_started(note["id"])
@@ -232,6 +225,12 @@ class Session:
         self.choice = choice
         self._jobs.put(("engine", choice))
 
+    def set_separate_speakers(self, on: bool):
+        """Turns voice separation on or off; a model load or release happens on
+        the worker thread, so the window never waits for a download."""
+        self.separate_speakers = on
+        self._jobs.put(("speakers", on))
+
     def retranscribe(self, note_id: str, source: str = "RETRANSCRIPTION"):
         """Transcribes a saved note again from its WAV (recovery, or on request)."""
         self._jobs.put(("file", note_id, source))
@@ -265,6 +264,11 @@ class Session:
         kind = job[0]
         if kind == "engine":
             self._load_engine(job[1])
+        elif kind == "speakers":
+            if job[1]:
+                self._ensure_embedder()
+            else:
+                self._release_embedder()
         elif kind == "commit":
             _, note_id, audio = job
             if not self._ensure_engine():
@@ -272,19 +276,25 @@ class Session:
                 return
             t = self._engine.transcribe(audio)
             if t.text:
-                parts = self._segments.setdefault(note_id, [])
-                parts.append(t.text)
+                transcript = self._transcripts.get(note_id)
+                if transcript is not None:
+                    text = transcript.add(t.text, self._embedding(audio), t.language)
+                else:
+                    parts = self._segments.setdefault(note_id, [])
+                    parts.append(t.text)
+                    text = join_text(parts)
                 self._last_language = t.language
-                self.store.update(note_id, partialText=join_text(parts))
-                self.listener.on_segment(note_id, t.text)
+                self.store.update(note_id, partialText=text)
+                self.listener.on_segment(note_id, t.text, text)
         elif kind == "finish":
             self._finish_note(job[1])
         elif kind == "file":
             self._transcribe_file(job[1], job[2])
 
     def _finish_note(self, note_id: str):
+        transcript = self._transcripts.pop(note_id, None)
         parts = self._segments.pop(note_id, [])
-        text = join_text(parts)
+        text = transcript.text if transcript is not None else join_text(parts)
         if note_id in self._failed or self._engine is None:
             self._failed.discard(note_id)
             # Audio is on disk: transcribe the whole file once a model is ready.
@@ -322,19 +332,39 @@ class Session:
         for at in range(0, samples.size, SAMPLE_RATE):
             spans += det.feed(samples[at : at + SAMPLE_RATE])
         spans += det.flush()
-        grouping = self._engine.grouping
+        # Told apart by voice, every chunk has to be one utterance, even for a
+        # model that would otherwise pack several into one call.
+        transcript = None
+        if self.separate_speakers and self._ensure_embedder():
+            transcript = speakers.SpeakerTranscript()
+            grouping = UTTERANCES
+        else:
+            grouping = self._engine.grouping
         chunks = plan(spans, samples.size, MAX_CHUNK.get(grouping, 20 * SAMPLE_RATE), PAD, grouping)
         texts, language = [], None
         for chunk in chunks:
-            t = self._engine.transcribe(np.concatenate([samples[s.start : s.end] for s in chunk]))
+            audio = np.concatenate([samples[s.start : s.end] for s in chunk])
+            t = self._engine.transcribe(audio)
             if t.text:
                 texts.append(t.text)
                 language = language or t.language
-        text = join_text(texts)
+                if transcript is not None:
+                    transcript.add(t.text, self._embedding(audio), t.language)
+        text = transcript.text if transcript is not None else join_text(texts)
         if text:
             self.store.add_revision(note_id, text, source, self._engine_choice.short_name, language)
         self.store.update(note_id, status=DONE, partialText=None, lastError=None)
         self.listener.on_note_finished(note_id, text)
+
+    def _embedding(self, audio: np.ndarray):
+        """The voice fingerprint of one utterance, or None if that isn't possible."""
+        if not self._ensure_embedder():
+            return None
+        try:
+            return self._embedder.embed(audio)
+        except Exception:  # noqa: BLE001 — a failed fingerprint must not lose the text
+            traceback.print_exc()
+            return None
 
     def _run_preview(self):
         p, self._preview = self._preview, None
@@ -354,6 +384,34 @@ class Session:
         if self._engine is None and self._engine_choice is None:
             self._load_engine(self.choice)
         return self._engine is not None
+
+    def _ensure_embedder(self) -> bool:
+        """Loads the voice model, downloading it once (28 MB) if needed."""
+        if self._embedder is not None:
+            return True
+        say = self.listener.on_engine_state
+        try:
+            if not speakers.is_installed():
+                say("downloading", 0.0, f"Downloading the voice model (~{speakers.SIZE_MB} MB)…")
+                speakers.install(lambda p: say("downloading", p,
+                                               f"Downloading the voice model… {int(p * 100)}%"))
+            say("loading", 1.0, "Loading the voice model…")
+            self._embedder = speakers.Embedder()
+            say("ready", 1.0, "")
+        except Exception as e:  # noqa: BLE001 — notes still transcribe, just unlabelled
+            traceback.print_exc()
+            self._embedder = None
+            say("error", 0.0, f"Speaker separation isn't available: {e}")
+            return False
+        return True
+
+    def _release_embedder(self):
+        if self._embedder is not None:
+            try:
+                self._embedder.close()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            self._embedder = None
 
     def _load_engine(self, choice: models.EngineChoice):
         if self._engine is not None and self._engine_choice == choice:

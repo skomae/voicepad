@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, "/app/lib/voicepad")
 
-from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, paths  # noqa: E402
+from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, dates, paths, speakers  # noqa: E402
 from voicepad.detector import SpeechDetector  # noqa: E402
 from voicepad.notes import DONE, WavWriter, new_note, read_wav  # noqa: E402
 from voicepad.session import join_text  # noqa: E402
@@ -50,7 +50,50 @@ rule = autosplit.BY_KEY["SILENCE_3S"]
 check("auto-split waits for speech", not rule.should_split(0, SAMPLE_RATE * 60, False, None, SAMPLE_RATE))
 check("auto-split after 3 s of silence", rule.should_split(0, SAMPLE_RATE * 10, False, SAMPLE_RATE * 6, SAMPLE_RATE))
 
+# The default is a 5-second pause, and any number of seconds can be picked.
+check("auto-split defaults to 5 s", autosplit.DEFAULT.silence_seconds == 5)
+check("a custom rule keeps its own seconds", autosplit.custom(7).badge == "7s")
+seven = autosplit.from_key(autosplit.CUSTOM, 7)
+check("a custom rule waits its own number of seconds",
+      not seven.should_split(0, SAMPLE_RATE * 20, False, SAMPLE_RATE * 14, SAMPLE_RATE)
+      and seven.should_split(0, SAMPLE_RATE * 20, False, SAMPLE_RATE * 12, SAMPLE_RATE))
+check("custom seconds are kept in range",
+      autosplit.custom(0).silence_seconds == 1 and autosplit.custom(99999).silence_seconds == 3600)
+
+# Notes read relative, and the list is divided into days with absolute labels.
+NOW = int(time.time() * 1000)
+check("a note just made reads 'Just now'", dates.relative(NOW - 5_000) == "Just now")
+check("minutes ago", dates.relative(NOW - 5 * 60_000) == "5 min ago")
+check("hours ago", dates.relative(NOW - 3 * 3_600_000) == "3 h ago")
+check("days ago", dates.relative(NOW - 2 * 86_400_000) == "2 d ago")
+check("a month-old note shows its date", dates.relative(NOW - 45 * 86_400_000)[-4:].isdigit())
+check("today's divider", dates.day_label(NOW) == "Today")
+check("today's exact time stays absolute", dates.absolute(NOW).startswith("Today "))
+_now = time.localtime()
+_midnight = time.mktime((_now.tm_year, _now.tm_mon, _now.tm_mday, 0, 0, 0, 0, 0, -1))
+check("yesterday's divider", dates.day_label(int((_midnight - 12 * 3600) * 1000)) == "Yesterday")
+_old = NOW - 400 * 86_400_000
+check("an older divider names the day and its year",
+      dates.day_label(_old) not in ("Today", "Yesterday")
+      and str(time.localtime(_old / 1000).tm_year) in dates.day_label(_old))
+check("an older note's absolute time carries the year",
+      str(time.localtime(_old / 1000).tm_year) in dates.absolute(_old))
+
 check("Chinese joins without a space", join_text(["你好", "世界"]) == "你好世界")
+
+# Separate speakers: one voice reads as before, a second one starts labelled paragraphs.
+one, two = np.array([1, 0, 0], np.float32), np.array([0, 1, 0], np.float32)
+tr = speakers.SpeakerTranscript()
+check("one voice is not labelled", tr.add("hello there", one) == "hello there")
+check("a second voice gets labelled paragraphs",
+      tr.add("and hello to you", two) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you")
+check("a voice heard again starts its own paragraph",
+      tr.add("how are you", one) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you"
+                                    "\n\nSpeaker 1: how are you")
+check("a piece too short to fingerprint keeps the speaker before it",
+      tr.add("mm", None) == "Speaker 1: hello there\n\nSpeaker 2: and hello to you\n\nSpeaker 1: how are you mm")
+import sherpa_onnx  # noqa: E402
+check("sherpa-onnx can fingerprint voices", hasattr(sherpa_onnx, "SpeakerEmbeddingExtractor"))
 
 # WAV write → Opus compress → decode, through GStreamer.
 with tempfile.TemporaryDirectory() as tmp:
@@ -68,5 +111,25 @@ old = int(time.time() * 1000) - 2 * cleanup.DAY_MS
 empty = [dict(new_note(), status=DONE, createdAt=old, pinned=p) for p in (False, True)]
 picked = cleanup.select(empty, cleanup.DELETE_EMPTY, cleanup.AGE_BY_KEY["NOW"], old + cleanup.DAY_MS * 3, set())
 check("clean-up keeps pinned notes", len(picked) == 1 and not picked[0]["pinned"])
+
+# The minute-scale ages: 5 minutes old is old enough for a 3-minute rule, not
+# for a 15-minute one, and a 1-minute-old note waits either way.
+now = int(time.time() * 1000)
+note_5m = dict(new_note(), status=DONE, createdAt=now - 5 * 60_000,
+               revisions=[{"id": "r", "text": "hello", "timestamp": now, "source": "TRANSCRIPTION"}])
+note_1m = dict(note_5m, id="young", createdAt=now - 60_000)
+three = cleanup.AGE_BY_KEY["MINUTES_3"]
+fifteen = cleanup.AGE_BY_KEY["MINUTES_15"]
+check("3 minutes is an age", three.age_ms == 3 * 60_000)
+check("a 5-minute-old note is cleaned after 3 minutes",
+      [n["id"] for n in cleanup.select([note_5m], cleanup.DELETE_AUDIO, three, now, set())] == [note_5m["id"]])
+check("a 5-minute-old note survives a 15-minute rule",
+      cleanup.select([note_5m], cleanup.DELETE_AUDIO, fifteen, now, set()) == [])
+check("a 1-minute-old note survives a 3-minute rule",
+      cleanup.select([note_1m], cleanup.DELETE_AUDIO, three, now, set()) == [])
+check("a note still transcribing is never cleaned",
+      cleanup.select([dict(note_5m, status="IN_PROGRESS")], cleanup.DELETE_EMPTY, three, now, set()) == [])
+check("the age list reads in order",
+      [a.label for a in cleanup.AGES][:6] == ["Off", "Immediately", "3 minutes", "15 minutes", "30 minutes", "1 hour"])
 
 print("smoke test passed")

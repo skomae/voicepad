@@ -6,8 +6,8 @@ from . import autosplit, cleanup, models, paths
 
 
 class Settings:
-    def __init__(self):
-        self._file = paths.data_dir() / "settings.json"
+    def __init__(self, base=None):
+        self._file = (base or paths.data_dir()) / "settings.json"
         try:
             self._data = json.loads(self._file.read_text())
         except (OSError, ValueError):
@@ -44,12 +44,29 @@ class Settings:
         self._set("recordOnOpen", value)
 
     @property
+    def separate_speakers(self) -> bool:
+        """Tell voices apart in new notes ("Speaker 1:", "Speaker 2:"…). Off by default."""
+        return self._data.get("separateSpeakers", False)
+
+    @separate_speakers.setter
+    def separate_speakers(self, value: bool):
+        self._set("separateSpeakers", value)
+
+    @property
     def auto_split(self) -> autosplit.AutoSplit:
-        return autosplit.BY_KEY.get(self._data.get("autoSplit", ""), autosplit.DEFAULT)
+        return autosplit.from_key(self._data.get("autoSplit", ""), self._data.get("autoSplitSeconds"))
 
     @auto_split.setter
     def auto_split(self, mode: autosplit.AutoSplit):
         self._set("autoSplit", mode.key)
+        if mode.key == autosplit.CUSTOM and mode.silence_seconds is not None:
+            self._set("autoSplitSeconds", mode.silence_seconds)
+
+    @property
+    def custom_auto_split_seconds(self) -> int | None:
+        """The last number of seconds picked for the custom auto-split rule."""
+        value = self._data.get("autoSplitSeconds")
+        return autosplit.clamp_seconds(value) if isinstance(value, (int, float)) else None
 
     @property
     def paste_when_done(self) -> bool:

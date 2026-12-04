@@ -2,16 +2,27 @@
 
 Inside the Flatpak, XDG_DATA_HOME is ~/.var/app/cc.x0t.VoicePad/data, so
 everything stays in the app's own folder and goes away with
-`flatpak uninstall --delete-data`.
+`flatpak uninstall --delete-data`. The headless CLI on macOS has no XDG
+directory, so it uses ~/Library/Application Support/voicepad. XDG_DATA_HOME
+always wins where it is set (the tests rely on it).
 """
 
 import os
+import sys
 from pathlib import Path
 
 
+def _base() -> str:
+    base = os.environ.get("XDG_DATA_HOME")
+    if base:
+        return base
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support")
+    return os.path.expanduser("~/.local/share")
+
+
 def data_dir() -> Path:
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    path = Path(base) / "voicepad"
+    path = Path(_base()) / "voicepad"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

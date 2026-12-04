@@ -33,11 +33,12 @@ Flathub automatically.
   and shown in italics, as the Android app does.
 - **Split** (scissors, or Ctrl+Enter) ends the current note at that moment and
   starts a new one without stopping the microphone.
-- **Auto-split** (the badge next to the scissors, e.g. `3s`): start a new
-  note after 2, 3 (default), 5, 10 or 30 s of silence, or every 5, 15 or 30
-  minutes. The timed rules split at the first pause after the interval, or a
-  minute later regardless. A note with nothing said in it is never split off.
-  These are the Android app's rules.
+- **Auto-split** (the badge next to the scissors, e.g. `5s`): start a new
+  note after 2, 3, 5 (default), 10 or 30 s of silence, every 5, 15 or 30
+  minutes, or **any number of seconds** you pick under *Any number of
+  seconds…* (1 to 3600). The timed rules split at the first pause after the
+  interval, or a minute later regardless. A note with nothing said in it is
+  never split off. These are the Android app's rules.
 - **Models** (the button at the top left): *Auto: Western* (Parakeet v3, the
   default), *Auto: Asian + English* (SenseVoice → Parakeet), Parakeet v2,
   SenseVoice, and Whisper tiny.en, base.en, small.en, small and large-v3
@@ -52,7 +53,21 @@ Flathub automatically.
   clipboard. GNOME asks once; the grant is remembered
   (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
   window, and notes you transcribe again aren't typed at all.
-- **Notes**: click a note to copy it. Each note has buttons to edit, pin
+- **Separate speakers** (the two-people button in the toolbar, also in the
+  menu; off by default): tell voices apart in new notes. Each utterance gets
+  a voice fingerprint from the same CAM++ model the Android app uses (28 MB,
+  downloaded once), and a note with a second voice in it is written as
+  paragraphs labelled "Speaker 1:", "Speaker 2:"… A note with one voice reads
+  exactly as before. The button is accent-coloured while it's on. The setting
+  applies from the next note; turning it off releases the model. In practice
+  it tells two well-recorded voices apart (measured 0.14 similarity between
+  different speakers, 0.92 within one); synthetic voices and heavy background
+  noise defeat it.
+- **Notes**: click a note to copy it. Each note shows how long ago it was
+  recorded ("2 min ago", "3 h ago"), with the exact time in its tooltip, and
+  the list is divided by day — *Today*, *Yesterday*, then e.g. *Wednesday 26
+  November* — with pinned notes under *Pinned* at the top. Each note has
+  buttons to edit, pin
   (pinned notes stay at the top) and play. The ⋮ menu has *Transcribe again*
   with the current model, *Restore the transcribed text* after an edit, and
   delete. Search with Ctrl+F. An edit is saved as a new revision, so the
@@ -61,9 +76,10 @@ Flathub automatically.
 - **Automatic clean-up** (menu → Preferences), from the Android app: delete
   "No speech detected" notes, delete audio while keeping the text, or
   compress audio to Opus (~a tenth of the size; it still plays and
-  transcribes). Each one acts after a delay you choose: Off, immediately, 1 h,
-  3 h, 24 h, 7 or 30 days. By default empty notes are deleted immediately,
-  audio after 1 hour, and nothing is compressed. It runs at launch and every 15 minutes. Notes
+  transcribes). Each one acts after a delay you choose: Off, immediately,
+  3, 15 or 30 minutes, 1 h, 3 h, 24 h, 7 or 30 days. By default empty notes
+  are deleted immediately, audio after 1 hour, and nothing is compressed. It
+  runs at launch and every minute while the app is open. Notes
   that are recording or transcribing are never touched, pinned notes keep
   their audio, and compression waits while you record.
 - **Crash-safe**: the WAV header is rewritten every 5 s, and every change
@@ -87,7 +103,7 @@ Everything is inside the Flatpak's own folder,
 | `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
 | `recordings/*.wav`, `*.opus` | 16 kHz mono audio, one file per note (`.opus` once compressed) |
 | `models/<archive>/` | downloaded speech models |
-| `settings.json` | model, auto-split, clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened* |
+| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers* |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
@@ -105,6 +121,7 @@ The app has no access to your files outside its own folder.
 
 ```
 cc.x0t.VoicePad.yml   Flatpak manifest (GNOME 51 runtime, Python 3.14 wheels pinned by sha256)
+pyproject.toml        the headless CLI as an installable package (voicepad-cli; macOS, any distro)
 build.sh              build + install + bundle
 data/                 .desktop, AppStream metainfo, icon
 voicepad/
@@ -115,6 +132,9 @@ voicepad/
   chunks.py           ChunkPlanner.kt
   engine.py           SherpaEngine.kt + AutoEngine.kt
   models.py           EngineChoice.kt + ModelManager.kt
+  speakers.py         SpeakerEmbedder.kt + SpeakerClustering.kt + SpeakerTranscript.kt
+  text.py             joining utterance text (no space between Chinese/Japanese)
+  dates.py            relative times on notes, absolute day dividers
   notes.py            Note/NoteStore schema, WAV writing and repair
   audio.py            GStreamer microphone capture and playback
 ```
@@ -135,8 +155,49 @@ image, runs `tests/smoke.py` inside the installed build, and uploads
 flatpak run cc.x0t.VoicePad --feed ~/.var/app/cc.x0t.VoicePad/cache/speech.wav
 ```
 
+Add `--auto-split-seconds 7` for any pause length, or `--speakers` to tell
+voices apart.
+
 The file has to be somewhere the sandbox can read, such as the app's own
 cache folder.
+
+## The terminal app
+
+`voicepad --tui` (or `flatpak run cc.x0t.VoicePad --tui`) is the same pipeline
+in a TTY: the notes list with day dividers, the live preview, split, pin,
+search and the speaker toggle. The Flatpak ships it, so nothing extra to
+install; outside the Flatpak use `uv tool install './linux[tui]'`.
+
+| key | |
+|---|---|
+| `space` | listen / stop |
+| `n` | split into the next note |
+| `c` `p` | copy / pin the selected note |
+| `s` | separate speakers from the next note |
+| `r` | transcribe again |
+| `/` | search (`escape` closes it) |
+| `↑` `↓` | browse notes; the live note stops following |
+| `q` | quit |
+
+Microphone: GStreamer in the Flatpak, `parec` on a plain Linux install,
+`sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. The
+text is kept, the audio is deleted once it has been transcribed. See
+[`../docs/tui.md`](../docs/tui.md).
+
+## The command line on macOS
+
+The same `--feed` path installs from this folder on a Homebrew Python — no
+Flatpak, GTK or GStreamer needed for WAVs, only `numpy` and `sherpa-onnx`
+(Apple Silicon and Intel wheels exist for Python 3.10–3.14):
+
+```bash
+brew install uv
+uv tool install ./linux            # provides `voicepad`
+voicepad --feed memo.wav --speakers
+```
+
+See [`../docs/macos-cli.md`](../docs/macos-cli.md) for the details, including
+`afconvert` and where macOS keeps the notes and models.
 
 Two environment variables help with development:
 
@@ -155,10 +216,10 @@ flatpak run --command=python3 --own-name=cc.x0t.VoicePad --socket=wayland --sock
 
 ## Not in the Linux version yet
 
-Translation (ML Kit has no Linux equivalent), conversation mode, speaker
-separation, background-voices mode, revision history UI, archive, the G1
-glasses, keyboard mode and the on-device LLM. The note schema leaves room
-for all of them.
+Translation (ML Kit has no Linux equivalent), conversation mode,
+background-voices mode, revision history UI, archive, the G1 glasses,
+keyboard mode and the on-device LLM. The note schema leaves room for all of
+them.
 
 x86_64 only for now. aarch64 would need the matching wheels added to the
 manifest.
