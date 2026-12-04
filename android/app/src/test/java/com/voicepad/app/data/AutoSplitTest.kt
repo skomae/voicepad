@@ -26,31 +26,6 @@ class AutoSplitTest {
     @Test
     fun `nothing said yet means no split, so silence alone never creates empty notes`() {
         assertFalse(AutoSplit.SILENCE_10S.shouldSplit(0, s(300.0), false, null, r))
-        assertFalse(AutoSplit.EVERY_5_MIN.shouldSplit(0, s(400.0), false, null, r))
-    }
-
-    @Test
-    fun `interval mode waits for a pause after the interval`() {
-        val m = AutoSplit.EVERY_5_MIN
-        assertFalse(m.shouldSplit(0, s(299.0), false, s(290.0), r))  // before 5 min
-        assertFalse(m.shouldSplit(0, s(301.0), true, s(301.0), r))   // still talking
-        assertFalse(m.shouldSplit(0, s(301.0), false, s(300.5), r))  // pause too short
-        assertTrue(m.shouldSplit(0, s(301.0), false, s(300.0), r))   // 1 s pause
-    }
-
-    @Test
-    fun `interval mode splits anyway a minute past the interval`() {
-        val m = AutoSplit.EVERY_5_MIN
-        assertFalse(m.shouldSplit(0, s(359.0), true, s(359.0), r))
-        assertTrue(m.shouldSplit(0, s(360.0), true, s(360.0), r))
-    }
-
-    @Test
-    fun `interval counts from the start of the current note`() {
-        val m = AutoSplit.EVERY_15_MIN
-        val noteStart = s(1000.0)
-        assertFalse(m.shouldSplit(noteStart, s(1000.0 + 899), false, s(1000.0 + 890), r))
-        assertTrue(m.shouldSplit(noteStart, s(1000.0 + 901), false, s(1000.0 + 900), r))
     }
 
     @Test
@@ -84,21 +59,10 @@ class AutoSplitTest {
     }
 
     @Test
-    fun `wait left runs on the note's age for interval modes`() {
-        val m = AutoSplit.EVERY_5_MIN
-        // The interval counts from the note's start, so time already spent shows at once.
-        assertTrue(m.waitLeft(0, s(1.0), s(1.0), r)!! > 0.99f)
-        assertEquals(0.5f, m.waitLeft(0, s(150.0), s(1.0), r)!!, 0.001f) // half of 5 min
-        // Past the interval the split waits for a pause, so the bar sits empty.
-        assertEquals(0f, m.waitLeft(0, s(320.0), s(300.0), r)!!, 0.001f)
-    }
-
-    @Test
     fun `no wait to show when there is no timer`() {
         assertNull(AutoSplit.OFF.waitLeft(0, s(60.0), s(1.0), r))
         // Nothing said yet: no split can happen, so no clock to show.
         assertNull(AutoSplit.SILENCE_3S.waitLeft(0, s(60.0), null, r))
-        assertNull(AutoSplit.EVERY_5_MIN.waitLeft(0, s(60.0), null, r))
     }
 
     @Test
