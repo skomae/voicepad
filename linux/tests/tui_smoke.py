@@ -1,0 +1,194 @@
+"""Headless checks for the terminal app (`voicepad --tui`).
+
+Textual drives itself in-process: keys are pressed, the WAV source replaces the
+microphone, and the notes on disk are the assertion. No terminal, no mic.
+
+    XDG_DATA_HOME=<fixture with voicepad/models> \
+      python linux/tests/tui_smoke.py
+
+Needs textual, numpy and sherpa-onnx (the venv from `uv pip install -e linux[tui]`).
+"""
+
+import asyncio
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "linux"))
+
+from voicepad.notes import NoteStore, current_text  # noqa: E402
+from voicepad.tui import VoicepadApp  # noqa: E402
+
+FIXTURES = REPO / "web" / "dev-fixtures"
+EXPECTED = "After early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels."
+
+
+def check(name: str, ok: bool, detail: str = ""):
+    print(("ok   " if ok else "FAIL ") + name + (f"  — {detail}" if detail and not ok else ""))
+    if not ok:
+        sys.exit(1)
+
+
+def notes_of(data: Path) -> list[dict]:
+    return NoteStore(base=data).all()
+
+
+async def wait_for(pilot, predicate, timeout: float = 90.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        await pilot.pause(0.1)
+    return False
+
+
+def done_notes(data: Path) -> list[dict]:
+    return [n for n in notes_of(data) if n.get("status") == "DONE"]
+
+
+def fake_clipboard():
+    """Put a fake `wl-copy` first on PATH; it writes what it receives to a file."""
+    work = Path(tempfile.mkdtemp(prefix="vp-clip-"))
+    tool = work / "wl-copy"
+    tool.write_text('#!/bin/sh\ncat > "$VP_CLIP_OUT"\n')
+    tool.chmod(tool.stat().st_mode | 0o100)
+    out = work / "copied.txt"
+    old = {"PATH": os.environ.get("PATH", ""), "out": os.environ.get("VP_CLIP_OUT"),
+           "force": os.environ.get("VOICEPAD_CLIPBOARD")}
+    os.environ["PATH"] = f"{work}:{old['PATH']}"
+    os.environ["VP_CLIP_OUT"] = str(out)
+    os.environ["VOICEPAD_CLIPBOARD"] = "wl-copy"
+
+    def restore():
+        os.environ["PATH"] = old["PATH"]
+        for key, value in (("VP_CLIP_OUT", old["out"]), ("VOICEPAD_CLIPBOARD", old["force"])):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    return out, restore
+
+
+async def scenario_basic() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-basic-"))
+    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("space")
+        ok = await wait_for(pilot, lambda: any(EXPECTED.split(",")[0] in current_text(n) for n in done_notes(data)))
+        await pilot.pause(0.6)  # the list repaints on its 0.3 s tick
+        notes = done_notes(data)
+        check("the terminal app transcribes a fed WAV", ok and len(notes) == 1,
+              f"{len(notes)} notes")
+        check("the transcript is the expected sentence", EXPECTED in current_text(notes[0]),
+              current_text(notes[0])[:80])
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("the notes list shows a Today divider", any("Today" in l for l in labels), str(labels[:6]))
+        check("the notes list shows the note", any("After early nightfall" in l for l in labels), str(labels[:6]))
+        out, restore = fake_clipboard()
+        await pilot.press("c")
+        await pilot.pause(0.3)
+        check("c copies the note through the platform tool",
+              out.exists() and EXPECTED in out.read_text(), out.read_text()[:60] if out.exists() else "(no file)")
+        os.environ["VOICEPAD_CLIPBOARD"] = "none"
+        await pilot.press("c")
+        await pilot.pause(0.2)
+        check("a clipboard that cannot work does not crash the app", app.is_running)
+        restore()
+        await pilot.press("p")
+        await pilot.pause(0.5)
+        pinned = NoteStore(base=data).get(notes[0]["id"])["pinned"]
+        check("p pins the selected note", pinned)
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("the list gains a Pinned divider", any("Pinned" in l for l in labels), str(labels[:6]))
+
+
+async def scenario_split() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-split-"))
+    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=True, record=False, data_dir=data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("space")
+        # Split only once the note has words: an empty note is dropped by design,
+        # so splitting too early starts over without leaving two notes. During a
+        # recording the words live in partialText, not in revisions yet.
+        spoke = await wait_for(
+            pilot,
+            lambda: any((n.get("partialText") or current_text(n)) for n in notes_of(data)),
+            timeout=30,
+        )
+        before = len(notes_of(data))
+        out, restore = fake_clipboard()
+        await pilot.press("c")
+        await pilot.pause(0.3)
+        check("c copies a note while it is still recording",
+              out.exists() and bool(out.read_text().strip()), out.read_text()[:40] if out.exists() else "(no file)")
+        restore()
+        await pilot.press("n")
+        split = spoke and await wait_for(pilot, lambda: len(notes_of(data)) > before, timeout=15)
+        await wait_for(pilot, lambda: len(done_notes(data)) >= 2, timeout=60)
+        notes = done_notes(data)
+        check("n splits the recording into a second note", split and len(notes) >= 2, f"{len(notes)} done")
+        check("both halves carry text", all(current_text(n) for n in notes),
+              str([current_text(n)[:30] for n in notes]))
+
+
+async def scenario_speakers() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers-"))
+    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=False, record=False, data_dir=data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("space")
+        await wait_for(pilot, lambda: done_notes(data), timeout=90)
+        text = current_text(done_notes(data)[0]) if done_notes(data) else ""
+        check("one voice reads unlabelled", text and "Speaker" not in text, text[:80])
+        await pilot.press("q")
+    # Two speakers, separation switched on before recording.
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers2-"))
+    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("s")
+        await pilot.press("space")
+        await wait_for(pilot, lambda: done_notes(data), timeout=90)
+        check("s switches speaker separation on", app.session.separate_speakers)
+
+
+async def scenario_search_and_help() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-ui-"))
+    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("space")
+        await wait_for(pilot, lambda: done_notes(data), timeout=90)
+        await pilot.press("slash")
+        await pilot.pause(0.1)
+        check("the search box opens", app.query_one("#search").styles.display != "none")
+        await pilot.press("z", "z", "z")
+        await pilot.pause(0.3)
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("a search with no match empties the list", not any("After early nightfall" in l for l in labels))
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("escape restores the list", any("After early nightfall" in l for l in labels))
+        screenshot = app.export_screenshot(title="VoicePad TUI")
+        shot = Path(tempfile.mkdtemp(prefix="vp-tui-shot-")) / "voicepad-tui.svg"
+        shot.write_text(screenshot)
+        print(f"screenshot: {shot}")
+
+
+async def main():
+    await scenario_basic()
+    await scenario_split()
+    await scenario_speakers()
+    await scenario_search_and_help()
+    print("tui smoke test passed")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

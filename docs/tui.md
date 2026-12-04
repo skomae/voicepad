@@ -1,0 +1,92 @@
+# VoicePad's terminal app
+
+`voicepad --tui` is the desktop app's flow in a TTY — record, live preview,
+split, notes — over the same pipeline as Android and the GTK window:
+
+    voicepad --tui
+
+    ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
+    │ Today                                    │  ● REC 0:06          │
+    │ ●   Just now  God, as a direct conseque… │  ▮▮▮▯▯▯▯▯▯▯▯▯        │
+    │  2 min ago  God, as a direct conseque…   │  Parakeet v3         │
+    │ 48 min ago  Speaker 1: After early nig…  │  Today 12:57 · 0:06  │
+    │                                          │  God, as a direct…   │
+    │                                          │  had given her a…    │
+    └ space Record n Split c Copy p Pin … ─────────────────────────────┘
+
+## Install
+
+Linux, without the Flatpak (the Flatpak ships it as `flatpak run cc.x0t.VoicePad --tui`):
+
+```bash
+uv tool install './linux[tui]'     # or: pipx install './linux[tui]'
+```
+
+macOS with Homebrew Python:
+
+```bash
+brew install uv
+uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the wheel)
+```
+
+## Keys
+
+| key | |
+|---|---|
+| `space` | start / stop recording |
+| `n` | split: end this note, start the next without stopping |
+| `c` | copy the selected note (OSC 52) |
+| `p` | pin / unpin the selected note |
+| `s` | separate speakers from the next note |
+| `r` | transcribe the selected note again with the current model |
+| `/` | search notes; `escape` closes the search |
+| `↑` `↓` | browse notes (the live note stops following until you start another) |
+| `q` | quit (a note still transcribing stays on disk and finishes next launch) |
+
+Enter on a note copies it, like clicking a note in the GTK app.
+
+Copying goes through the system clipboard, not just a terminal escape: `pbcopy`
+on macOS, `wl-copy` / `xclip` / `xsel` on Linux, GDK inside the Flatpak (host
+tools are invisible from the sandbox), and OSC 52 only as the last resort. A
+note that is still recording copies its partial text. If none of them work you
+get a warning and the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend
+(`pbcopy`, `wl-copy`, `xclip`, `xsel`, `gdk`, `osc52`, `none`).
+
+## Microphone
+
+Chosen at startup, first that works:
+
+1. **GStreamer** (`gi`) — the Flatpak, or Linux with PyGObject;
+2. **`parec`** — any Linux desktop with PipeWire/PulseAudio, no packages needed;
+3. **`sounddevice`** — macOS (CoreAudio via PortAudio, resampled to 16 kHz here).
+
+`--feed FILE.wav` plays a 16 kHz WAV into the app instead of the microphone (the
+same dev aid as the desktop app), and is what the headless tests use.
+
+## Same data
+
+`notes.json`, `recordings/`, `settings.json` and the models are the ones the
+desktop app uses (`~/.var/app/cc.x0t.VoicePad/data/voicepad` in the Flatpak,
+`~/Library/Application Support/voicepad` on macOS, `~/.local/share/voicepad`
+elsewhere unless `XDG_DATA_HOME` says otherwise). A note recorded in the TUI
+opens in the window and vice versa; speaker labels, revisions and pinning are
+the same fields.
+
+## Tests
+
+```bash
+# in a venv with the tui extra, against a data dir that has models/ (see below)
+XDG_DATA_HOME=<fixture> python linux/tests/tui_smoke.py
+```
+
+Textual drives itself: keys are pressed, a WAV replaces the microphone, and the
+assertions read `notes.json` and the widget tree — no terminal or person needed.
+It covers a fed WAV, the notes list and day dividers, pinning, splitting into
+two notes, pin/search UI, and that one voice stays unlabelled.
+
+The fixture needs `voicepad/models` — symlink the models you already have:
+
+```bash
+mkdir -p "$FIX/voicepad" && ln -s ~/.var/app/cc.x0t.VoicePad/data/voicepad/models "$FIX/voicepad/models"
+XDG_DATA_HOME="$FIX" python linux/tests/tui_smoke.py
+```

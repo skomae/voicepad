@@ -6,8 +6,8 @@ from . import autosplit, cleanup, models, paths
 
 
 class Settings:
-    def __init__(self):
-        self._file = paths.data_dir() / "settings.json"
+    def __init__(self, base=None):
+        self._file = (base or paths.data_dir()) / "settings.json"
         try:
             self._data = json.loads(self._file.read_text())
         except (OSError, ValueError):

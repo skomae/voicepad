@@ -20,5 +20,13 @@ dependencies = [
 [project.scripts]
 voicepad = "voicepad.main:main"
 
+[project.optional-dependencies]
+# The terminal app. sounddevice brings PortAudio inside its own wheel on macOS;
+# Linux uses GStreamer (Flatpak) or parec, so it is not needed there.
+tui = [
+    "textual>=8.0",
+    "sounddevice>=0.4.6; sys_platform == 'darwin'",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["voicepad"]

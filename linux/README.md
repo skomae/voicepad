@@ -161,6 +161,28 @@ voices apart.
 The file has to be somewhere the sandbox can read, such as the app's own
 cache folder.
 
+## The terminal app
+
+`voicepad --tui` (or `flatpak run cc.x0t.VoicePad --tui`) is the same pipeline
+in a TTY: the notes list with day dividers, the live preview, split, pin,
+search and the speaker toggle. The Flatpak ships it, so nothing extra to
+install; outside the Flatpak use `uv tool install './linux[tui]'`.
+
+| key | |
+|---|---|
+| `space` | record / stop |
+| `n` | split into the next note |
+| `c` `p` | copy / pin the selected note |
+| `s` | separate speakers from the next note |
+| `r` | transcribe again |
+| `/` | search (`escape` closes it) |
+| `↑` `↓` | browse notes; the live note stops following |
+| `q` | quit |
+
+Microphone: GStreamer in the Flatpak, `parec` on a plain Linux install,
+`sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. See
+[`../docs/tui.md`](../docs/tui.md).
+
 ## The command line on macOS
 
 The same `--feed` path installs from this folder on a Homebrew Python — no

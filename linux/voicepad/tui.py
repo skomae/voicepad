@@ -1,0 +1,502 @@
+"""The terminal app (Textual): the GTK window's flow, in a TTY.
+
+It is a view over the same `session.Session` the desktop app uses — same VAD,
+same auto-split rules, same live preview, same notes file — so a fix in the
+pipeline lands here too. Only the UI and the microphone source are different:
+
+    voicepad --tui                 # record from the microphone
+    voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
+
+Keys: space record/stop, n split, c copy, p pin, s speakers, r transcribe again,
+/ search, q quit. Callbacks arrive on the ASR and microphone threads, so they
+only write to `_State`; a timer paints it on the UI thread.
+"""
+
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+from rich.markup import escape
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
+
+from . import SAMPLE_RATE, clipboard, dates, models, paths
+from .mic import open_source
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text, now_ms
+from .session import PREVIEW_SECONDS, Listener, Session
+from .settings import Settings
+
+LEVEL_CELLS = 12
+
+
+class _State:
+    """What the callbacks know; read by the UI timer, written by worker threads."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.level = 0.0
+        self.speaking = False
+        self.preview = ""
+        self.preview_note: str | None = None
+        self.engine_message = ""
+        self.engine_ready = False
+        self.error = ""
+        self.changed = False
+        self.dirty = True
+
+    def update(self, **fields):
+        with self._lock:
+            for key, value in fields.items():
+                setattr(self, key, value)
+            self.changed = True
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            data = {k: getattr(self, k) for k in
+                    ("level", "speaking", "preview", "preview_note", "engine_message",
+                     "engine_ready", "error")}
+            self.changed = False
+            return data
+
+    def take_dirty(self) -> bool:
+        with self._lock:
+            dirty, self.dirty = self.dirty, False
+            return dirty
+
+    def mark_dirty(self):
+        with self._lock:
+            self.dirty = True
+
+
+class NotesList(ListView):
+    """The notes pane. Arrow keys mean the user is browsing (stop following the
+    recording); programmatic rebuilds do not."""
+
+    def on_key(self, event):
+        if event.key in ("up", "down", "home", "end", "pageup", "pagedown", "j", "k"):
+            app = self.app
+            if isinstance(app, VoicepadApp):
+                app.following = False
+
+
+class TuiListener(Listener):
+    def __init__(self, state: _State):
+        self.state = state
+
+    def on_level(self, level, speech):
+        self.state.update(level=level, speaking=speech)
+
+    def on_preview(self, note_id, text):
+        self.state.update(preview=text, preview_note=note_id)
+
+    def on_segment(self, note_id, text, full_text=None):
+        self.state.update(preview="", preview_note=None)
+        self.state.mark_dirty()
+
+    def on_note_finished(self, note_id, text):
+        self.state.update(preview="", preview_note=None)
+        self.state.mark_dirty()
+
+    def on_note_changed(self, note_id):
+        self.state.mark_dirty()
+
+    def on_note_started(self, note_id):
+        self.state.mark_dirty()
+
+    def on_engine_state(self, state, progress, message):
+        if state == "ready":
+            self.state.update(engine_message="", engine_ready=True)
+        elif state == "error":
+            self.state.update(engine_message=message, error=message, engine_ready=False)
+        else:
+            self.state.update(engine_message=message, engine_ready=False)
+        self.state.mark_dirty()
+
+
+class VoicepadApp(App):
+    TITLE = "VoicePad"
+    SUB_TITLE = "on-device voice notes"
+    CSS = """
+    Screen { background: $surface; }
+    #body { height: 1fr; }
+    #sidebar { width: 42%; border-right: solid $primary-darken-2; }
+    #search { display: none; margin: 0; }
+    #notes { height: 1fr; background: $surface; }
+    #notes ListItem Label { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
+    #main { width: 1fr; padding: 1 2; }
+    #status { height: 1; color: $text-muted; }
+    #title { height: auto; text-style: bold; padding-top: 1; }
+    #note { height: 1fr; overflow-y: auto; }
+    #preview { height: auto; text-style: italic; color: $text-muted; }
+    .divider { color: $text-muted; text-style: bold; background: $surface; }
+    .empty { color: $text-muted; }
+    """
+    BINDINGS = [
+        Binding("space", "toggle_record", "Record"),
+        Binding("n", "split", "Split"),
+        Binding("c", "copy_note", "Copy"),
+        Binding("p", "pin_note", "Pin"),
+        Binding("s", "toggle_speakers", "Speakers"),
+        Binding("r", "retranscribe", "Again"),
+        Binding("slash", "search", "Search"),
+        Binding("escape", "close_search", show=False),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    def __init__(self, feed: str | None = None, realtime: bool = True,
+                 record: bool = True, data_dir: Path | None = None):
+        super().__init__()
+        self.feed = feed
+        self.realtime = realtime
+        self.record_on_mount = record
+        self.data_root = data_dir
+        self.state = _State()
+        self.listener = TuiListener(self.state)
+        self.store: NoteStore | None = None
+        self.settings = Settings(base=self.data_root)
+        self.session: Session | None = None
+        self.source = None
+        self._selected: str | None = None
+        self._rows: list[str | None] = []
+        self._filter = ""
+        self._rec_started: float | None = None
+        self._last_list = 0.0
+        self._last_status = ""
+        self._last_note_paint = 0.0
+        self._last_note_id: str | None = None
+        self.following = True   # the live note owns the selection until you browse
+
+    # --- lifecycle ---------------------------------------------------------
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal(id="body"):
+            with Vertical(id="sidebar"):
+                yield Input(placeholder="Search notes…", id="search")
+                yield NotesList(id="notes")
+            with Vertical(id="main"):
+                yield Static(id="status")
+                yield Static(id="title")
+                yield Static(id="note")
+                yield Static(id="preview")
+        yield Footer()
+
+    def on_mount(self):
+        self.store = NoteStore(base=self.data_root)
+        self.settings = Settings(base=self.data_root)
+        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), self.listener)
+        self.session.auto_split = self.settings.auto_split
+        if self.settings.separate_speakers:
+            self.session.set_separate_speakers(True)
+        for note_id in self.store.recover_after_restart():
+            self.session.retranscribe(note_id)
+        try:
+            self.source = open_source(self._on_frames, self._on_mic_error,
+                                      file=self.feed, realtime=self.realtime,
+                                      on_done=self._on_feed_done)
+        except RuntimeError as e:
+            self.state.update(error=str(e))
+        self.set_interval(0.05, self._tick)
+        self.set_interval(PREVIEW_SECONDS, self._preview_tick)
+        self.query_one("#notes", ListView).focus()  # not the hidden search box
+        self._refresh_list()
+        self._refresh_note()
+        self._refresh_status()
+        if self.record_on_mount and self.settings.record_on_open:
+            self.call_after_refresh(self._start_recording)
+
+    def on_unmount(self):
+        if self.source is not None:
+            self.source.stop()
+        if self.session is not None:
+            self.session.stop()
+            self.session.wait_idle()  # last note's text is already queued; keep it
+
+    # --- audio -------------------------------------------------------------
+
+    def _on_frames(self, samples: np.ndarray):
+        if self.session is not None:
+            self.session.feed(samples)
+
+    def _on_mic_error(self, message: str):
+        self.state.update(error=message, engine_message=message)
+
+    def _on_feed_done(self):
+        # FileSource thread: hop to the UI thread to end the note cleanly.
+        self.call_from_thread(self._stop_recording)
+
+    def _start_recording(self):
+        if self.session is None or self.session.recording or self.source is None:
+            return
+        self.following = True
+        self._selected = self.session.start()
+        self.source.start()
+        self._rec_started = time.monotonic()
+        self.state.mark_dirty()
+
+    def _stop_recording(self):
+        if self.session is not None and self.session.recording:
+            self.session.stop()
+        if self.source is not None:
+            self.source.stop()
+        self._rec_started = None
+        self.state.mark_dirty()
+
+    def _preview_tick(self):
+        if self.session is not None and self.session.recording:
+            self.session.preview_tick()
+
+    # --- painting ----------------------------------------------------------
+
+    def _tick(self):
+        current = self._current_id()
+        if current and (self.following or current != self._last_note_id):
+            self._selected = current  # the live note (or a new one) takes the selection
+        self._last_note_id = current
+        snapshot = self.state.snapshot()
+        if snapshot or self._rec_started is not None:
+            self._refresh_status(snapshot)
+        if self.session is not None and self.session.recording and time.monotonic() - self._last_note_paint > 0.2:
+            # The live preview changes without touching the notes file.
+            self._last_note_paint = time.monotonic()
+            self._refresh_note(snapshot)
+        if time.monotonic() - self._last_list > 0.3 and self.state.take_dirty():
+            self._last_list = time.monotonic()
+            self._refresh_list()
+            self._refresh_note(snapshot)
+
+    def _refresh_status(self, snapshot: dict | None = None):
+        assert self.session is not None
+        if snapshot is None:
+            snapshot = self.state.snapshot()
+        if self.session.recording:
+            seconds = int(time.monotonic() - self._rec_started) if self._rec_started else 0
+            marker = "[red]● REC[/] %d:%02d" % (seconds // 60, seconds % 60)
+        else:
+            marker = "[dim]○ idle[/]"
+        filled = int(round(snapshot["level"] * LEVEL_CELLS))
+        bar = ("[red]" if snapshot["speaking"] else "[dim]") + "▮" * filled + "▯" * (LEVEL_CELLS - filled) + "[/]"
+        model = self.session.choice.short_name
+        extra = snapshot["engine_message"] or snapshot["error"]
+        text = f"{marker}  {bar}  [dim]{escape(model)}[/]"
+        if extra:
+            text += f"  [yellow]{escape(extra)}[/]"
+        if text != self._last_status:
+            self._last_status = text
+            self.query_one("#status", Static).update(text)
+
+    def _notes_for_list(self) -> list[dict]:
+        assert self.store is not None
+        notes = [n for n in self.store.all() if n.get("status") != RECORDING or n["id"] == self._current_id()]
+        if self._filter:
+            notes = [n for n in notes if self._filter in current_text(n).lower()]
+        pinned = sorted((n for n in notes if n.get("pinned")), key=lambda n: n.get("pinnedAt") or 0, reverse=True)
+        rest = sorted((n for n in notes if not n.get("pinned")), key=lambda n: n["createdAt"], reverse=True)
+        return pinned + rest
+
+    def _refresh_list(self):
+        assert self.store is not None
+        notes = self._notes_for_list()
+        ids = [n["id"] for n in notes]
+        if self._selected not in ids:
+            self._selected = ids[0] if ids else None
+        view = self.query_one("#notes", ListView)
+        view.clear()
+        self._rows = []
+        if not notes:
+            item = ListItem(Label("[dim]No notes yet — press space to record[/]", markup=True), disabled=True)
+            view.append(item)
+            self._rows.append(None)
+            return
+        pinned = [n for n in notes if n.get("pinned")]
+        rest = [n for n in notes if not n.get("pinned")]
+        wanted_index = 0
+        for group, label in ((pinned, "Pinned"), (rest, None)):
+            last_day = None
+            for note in group:
+                if label == "Pinned" and note is group[0]:
+                    view.append(ListItem(Label("[b]Pinned[/]", markup=True), disabled=True))
+                    self._rows.append(None)
+                if label is None:
+                    day = dates.day_label(note["createdAt"])
+                    if day != last_day:
+                        last_day = day
+                        view.append(ListItem(Label(f"[b]{escape(day)}[/]", markup=True), disabled=True))
+                        self._rows.append(None)
+                row = self._note_row(note)
+                if note["id"] == self._selected or (self._selected is None and note["id"] == self._current_id()):
+                    wanted_index = len(self._rows)
+                view.append(ListItem(Label(row, markup=True)))
+                self._rows.append(note["id"])
+        if not any(self._rows):
+            return
+        try:
+            view.index = wanted_index
+        except Exception:  # noqa: BLE001 — an empty view has no index to set
+            pass
+
+    def _note_row(self, note: dict) -> str:
+        status = note.get("status")
+        if status == RECORDING:
+            icon = "[red]●[/] "
+        elif status in (PENDING, IN_PROGRESS):
+            icon = "[yellow]…[/] "
+        elif status == FAILED:
+            icon = "[red]![/] "
+        else:
+            icon = ""
+        star = "★ " if note.get("pinned") else ""
+        text = (current_text(note) or note.get("partialText") or "").replace("\n", " ")
+        if not text:
+            text = "(recording…)" if status == RECORDING else "(no speech)"
+        text = text if len(text) <= 64 else text[:63] + "…"
+        when = dates.relative(note["createdAt"])
+        return f"{icon}[dim]{when:>10}[/]  {star}{escape(text)}"
+
+    def _current_id(self) -> str | None:
+        return self.session.current_note if self.session is not None else None
+
+    def _refresh_note(self, snapshot: dict | None = None):
+        assert self.store is not None
+        if snapshot is None:
+            snapshot = self.state.snapshot()
+        note_id = self._selected or self._current_id()
+        title = self.query_one("#title", Static)
+        body = self.query_one("#note", Static)
+        preview = self.query_one("#preview", Static)
+        note = self.store.get(note_id) if note_id else None
+        if note is None:
+            title.update("[b]No note selected[/]")
+            body.update("[dim]Press space to record; notes appear on the left.[/]")
+            preview.update("")
+            return
+        when = dates.absolute(note["createdAt"])
+        duration = note.get("durationSeconds") or 0
+        status = note.get("status") or ""
+        state = {"RECORDING": "recording", "PENDING": "waiting for the model",
+                 "IN_PROGRESS": "transcribing again", "DONE": "done", "FAILED": "failed"}.get(status, status)
+        revision = (note.get("revisions") or [{}])[-1]
+        engine = revision.get("engine")
+        meta = f"{when} · {int(duration // 60)}:{int(duration % 60):02d} · {state}"
+        if engine:
+            meta += f" · {engine}"
+        if note.get("pinned"):
+            meta += " · pinned"
+        title.update(f"[b]{escape(meta)}[/]")
+        text = current_text(note) or note.get("partialText") or ""
+        if note.get("lastError"):
+            text += f"\n\n[red]{escape(str(note['lastError']))}[/]"
+        body.update(escape(text) if text else "[dim](nothing said yet)[/]")
+        if snapshot["preview"] and snapshot["preview_note"] in (note_id, self._current_id()):
+            preview.update(f"[i]{escape(snapshot['preview'])}[/]")
+        else:
+            preview.update("")
+
+    # --- keys --------------------------------------------------------------
+
+    def action_toggle_record(self):
+        if self.session is not None and self.session.recording:
+            self._stop_recording()
+        else:
+            self._start_recording()
+
+    def action_split(self):
+        if self.session is None or not self.session.recording:
+            self.notify("Nothing is recording", severity="warning")
+            return
+        new_id = self.session.split()
+        if new_id:
+            self._selected = new_id
+        self.state.mark_dirty()
+
+    def _shown_note(self) -> dict | None:
+        note_id = self._selected
+        if note_id is None and self.query_one("#notes", ListView).index is not None:
+            index = self.query_one("#notes", ListView).index or 0
+            if 0 <= index < len(self._rows):
+                note_id = self._rows[index]
+        if note_id is None:
+            note_id = self._current_id()
+        return self.store.get(note_id) if note_id and self.store else None
+
+    def action_copy_note(self):
+        note = self._shown_note()
+        text = ""
+        if note:
+            # A note still recording has no revision yet; its words are partial.
+            text = current_text(note) or note.get("partialText") or ""
+        if not text:
+            self.notify("That note has no text yet", severity="warning")
+            return
+        ok, how = clipboard.copy(text)
+        if ok:
+            self.notify(f"Copied to the clipboard ({how})")
+        else:
+            # A missing clipboard tool must never take the app down.
+            self.notify(f"Couldn't copy: {how}", severity="warning")
+
+    def action_pin_note(self):
+        note = self._shown_note()
+        if not note or self.store is None:
+            return
+        pinned = not note.get("pinned")
+        self.store.update(note["id"], pinned=pinned, pinnedAt=now_ms() if pinned else None)
+        self.state.mark_dirty()
+        self.notify("Pinned" if pinned else "Unpinned")
+
+    def action_toggle_speakers(self):
+        if self.session is None:
+            return
+        on = not self.session.separate_speakers
+        self.settings.separate_speakers = on
+        self.session.set_separate_speakers(on)
+        self.notify("Separating speakers from the next note" if on else "Speaker separation off")
+
+    def action_retranscribe(self):
+        note = self._shown_note()
+        if not note or self.session is None:
+            return
+        self.session.retranscribe(note["id"])
+        self.notify(f"Transcribing again with {self.session.choice.short_name}")
+        self.state.mark_dirty()
+
+    def action_search(self):
+        search = self.query_one("#search", Input)
+        search.styles.display = "block"
+        search.focus()
+
+    def action_close_search(self):
+        search = self.query_one("#search", Input)
+        if search.styles.display != "none":
+            search.value = ""
+            self._filter = ""
+            search.styles.display = "none"
+            self.query_one("#notes", ListView).focus()
+            self.state.mark_dirty()
+        else:
+            self.query_one("#notes", ListView).focus()
+
+    # --- list events -------------------------------------------------------
+
+    def on_input_changed(self, event: Input.Changed):
+        self._filter = event.value.strip().lower()
+        self.state.mark_dirty()
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted):
+        if self.following and self.session is not None and self.session.recording:
+            return  # a rebuilt list must not drag the pane off the live note
+        index = event.list_view.index
+        if index is not None and 0 <= index < len(self._rows) and self._rows[index]:
+            self._selected = self._rows[index]
+            self._refresh_note()
+
+    def on_list_view_selected(self, event: ListView.Selected):
+        self.action_copy_note()
+
+
+def run_tui(feed: str | None = None, realtime: bool = True) -> int:
+    VoicepadApp(feed=feed, realtime=realtime).run()
+    return 0

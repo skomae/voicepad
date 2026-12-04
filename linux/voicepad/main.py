@@ -72,6 +72,7 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="voicepad", description="On-device voice notes.")
     parser.add_argument("--feed", metavar="WAV", help="transcribe a 16 kHz WAV through the live pipeline, no UI")
+    parser.add_argument("--tui", action="store_true", help="the terminal app (record, live preview, notes)")
     parser.add_argument("--model", default=None, choices=list(models.BY_KEY), help="speech model for --feed")
     parser.add_argument("--split-at", type=float, action="append", default=[], metavar="SECONDS",
                         help="with --feed: press Split at this point in the file (repeatable)")
@@ -83,6 +84,13 @@ def main(argv=None) -> int:
                         help="with --feed: separate speakers (\"Speaker 1:\", \"Speaker 2:\"…)")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
     args, rest = parser.parse_known_args(argv)
+    if args.tui:
+        try:
+            from .tui import run_tui
+        except ImportError:
+            print("The terminal app needs Textual: pip install 'voicepad-cli[tui]'", file=sys.stderr)
+            return 2
+        return run_tui(feed=args.feed)
     if args.feed:
         from .settings import Settings
         rule = autosplit.CUSTOM if args.auto_split_seconds is not None else args.auto_split
