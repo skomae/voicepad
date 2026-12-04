@@ -575,7 +575,7 @@ class VoicepadApp(App):
             return
         ok, how = clipboard.copy(text)
         if ok:
-            self.say(f"Copied · {how}")
+            self.say(f"Copied · {how}" if how != "osc52" else "Sent to the terminal · OSC 52")
         else:
             # A missing clipboard tool must never take the app down.
             self.say(f"Couldn't copy: {how}")

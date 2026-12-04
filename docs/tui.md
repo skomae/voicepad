@@ -54,12 +54,15 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 
 Enter on a note copies it, like clicking a note in the GTK app.
 
-Copying goes through the system clipboard, not just a terminal escape: `pbcopy`
-on macOS, `wl-copy` / `xclip` / `xsel` on Linux, GDK inside the Flatpak (host
-tools are invisible from the sandbox), and OSC 52 only as the last resort. A
-note that is still recording copies its partial text. If none of them work you
-get a warning and the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend
-(`pbcopy`, `wl-copy`, `xclip`, `xsel`, `gdk`, `osc52`, `none`).
+Copying goes through the real clipboard, not a terminal escape: `pbcopy` on
+macOS; `wl-copy` on Wayland (bundled in the Flatpak, so the sandbox talks to
+the compositor directly); `xclip` / `xsel` on X11. OSC 52 is only the last
+resort, and it is the terminal's call: kitty allows writes unless
+`clipboard_control` says otherwise, and inside tmux it needs `allow-passthrough
+on` (or the multiplexer's own `set-clipboard on`). A note that is still
+recording copies its partial text. If none of them work you get a warning and
+the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend (`pbcopy`,
+`wl-copy`, `xclip`, `xsel`, `osc52`, `none`).
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.
