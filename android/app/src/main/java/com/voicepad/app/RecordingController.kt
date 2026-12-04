@@ -1326,14 +1326,14 @@ class RecordingController(
         )
         if (bubbleLevelJob?.isActive == true) return
         var lastTransmit = _state.value.transmitStatus
-        var bluetoothAvailable = bluetoothAvailableNow()
+        var bluetoothConnected = bluetoothConnectedNow()
         bubbleLevelJob = scope.launch {
             while (isActive) {
-                // Enumerating bonded devices is a binder call; only refresh the
-                // Bluetooth icon when the sink actually changes, not every tick.
+                // The Bluetooth sink state changes rarely; refresh the flag
+                // only then, not every tick.
                 if (_state.value.transmitStatus != lastTransmit) {
                     lastTransmit = _state.value.transmitStatus
-                    bluetoothAvailable = bluetoothAvailableNow()
+                    bluetoothConnected = bluetoothConnectedNow()
                 }
                 val deadline = _state.value.confirmDeadline
                 TypingBubble.update(
@@ -1342,8 +1342,8 @@ class RecordingController(
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,
-                    bluetoothAvailable = bluetoothAvailable,
-                    bluetoothOn = _state.value.typingDestination == TypingDestination.BLUETOOTH,
+                    bluetoothConnected = bluetoothConnected,
+                    shizukuReady = _state.value.shizukuStatus == ShizukuStatus.READY,
                     confirmingText = _state.value.confirmingText,
                     confirmWait = deadline?.let { ((it - System.currentTimeMillis()) / CONFIRM_TIMEOUT_MS.toFloat()).coerceIn(0f, 1f) },
                     noAudio = recorder.captureError != null,
@@ -1398,8 +1398,8 @@ class RecordingController(
     }
 
     /** Whether the bubble should offer Bluetooth: a remembered still-paired computer, or one already connected. */
-    private fun bluetoothAvailableNow(): Boolean =
-        _state.value.transmitStatus == SinkStatus.CONNECTED || keyboard.hosts().any { it.isKnown && it.isBonded }
+    private fun bluetoothConnectedNow(): Boolean =
+        _state.value.transmitStatus == SinkStatus.CONNECTED
 
     /** Puts a just-finished recording's transcript on the clipboard and says so with a toast. */
     private fun copyWhenDone(noteId: String) {

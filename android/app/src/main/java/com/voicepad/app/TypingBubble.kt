@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
@@ -90,10 +91,10 @@ object TypingBubble {
         val level: Float = 0f,
         /** Current custom silence seconds — the starting point for the drag-to-set. */
         val splitSeconds: Int = 3,
-        /** Whether a known, still-paired Bluetooth keyboard host exists (shows the icon). */
-        val bluetoothAvailable: Boolean = false,
-        /** Whether the current typing destination is Bluetooth (highlight) vs this device. */
-        val bluetoothOn: Boolean = false,
+        /** A Bluetooth keyboard is connected and receiving the typing. */
+        val bluetoothConnected: Boolean = false,
+        /** Shizuku is ready, so text types into this device's focused field. */
+        val shizukuReady: Boolean = false,
         /** The note waiting for a vocal hum, while the confirm gate is armed. */
         val confirmingText: String? = null,
         /** Remaining fraction of the confirm window (1 = just armed, 0 = due). */
@@ -168,8 +169,8 @@ object TypingBubble {
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
-        bluetoothAvailable: Boolean = false,
-        bluetoothOn: Boolean = false,
+        bluetoothConnected: Boolean = false,
+        shizukuReady: Boolean = false,
         confirmingText: String? = null,
         confirmWait: Float? = null,
         noAudio: Boolean = false,
@@ -180,8 +181,8 @@ object TypingBubble {
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
-            bluetoothAvailable = bluetoothAvailable,
-            bluetoothOn = bluetoothOn,
+            bluetoothConnected = bluetoothConnected,
+            shizukuReady = shizukuReady,
             confirmingText = confirmingText,
             confirmWait = confirmWait,
             noAudio = noAudio,
@@ -200,9 +201,11 @@ object TypingBubble {
         val m = manager ?: return
         val p = v.layoutParams as? WindowManager.LayoutParams ?: return
         val metrics = v.context.resources.displayMetrics
-        val maxX = (metrics.widthPixels - v.width).coerceAtLeast(0)
+        // CENTER_HORIZONTAL gravity: x is measured from the screen centre, so
+        // the free range is ±half the remaining width (negative = left of centre).
+        val halfX = (metrics.widthPixels - v.width) / 2
         val maxY = (metrics.heightPixels - v.height).coerceAtLeast(0)
-        p.x = (p.x + dx.toInt()).coerceIn(0, maxX)
+        p.x = (p.x + dx.toInt()).coerceIn(-halfX, halfX)
         // Gravity.TOP measures y from the top edge, so a downward drag
         // (positive dy) increases y; clamping keeps it grabbable.
         p.y = (p.y + dy.toInt()).coerceIn(0, maxY)
@@ -390,12 +393,19 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                     tint = if (selecting) Color(0xFFFF5A5A) else Color.White,
                 )
             }
-            if (ui.bluetoothAvailable) {
-                IconButton(onClick = { TypingBubble.toggleBluetooth() }) {
+            when {
+                ui.bluetoothConnected -> IconButton(onClick = { TypingBubble.toggleBluetooth() }) {
                     Icon(
                         Icons.Default.Bluetooth,
-                        contentDescription = if (ui.bluetoothOn) "Typing to Bluetooth — tap for this device" else "Tap to type to Bluetooth",
-                        tint = if (ui.bluetoothOn) Color(0xFF4FC3F7) else Color.White.copy(alpha = 0.6f),
+                        contentDescription = "Typing to Bluetooth — tap for this device",
+                        tint = Color(0xFF4FC3F7),
+                    )
+                }
+                ui.shizukuReady -> IconButton(onClick = { TypingBubble.toggleBluetooth() }) {
+                    Icon(
+                        Icons.Default.Smartphone,
+                        contentDescription = "Typing to this phone — tap to type to Bluetooth",
+                        tint = Color.White.copy(alpha = 0.85f),
                     )
                 }
             }
