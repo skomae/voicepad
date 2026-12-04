@@ -174,12 +174,15 @@ fun RecordBar(controller: RecordingController, state: RecordingController.UiStat
 private fun statusText(state: RecordingController.UiState, terse: Boolean): String {
     val auto = state.autoSplit.badgeFor(state.customSilenceSeconds)
     val recording = if (state.keyboardMode) "Recording \u2192 keyboard" else "Recording"
+    // First after the state word, because the bar is one ellipsised line and this is
+    // the one thing a stalled model must not lose to truncation.
+    val behind = if (state.behindSeconds > 0) " · ${state.behindSeconds}s behind" else ""
     return when {
         state.isRecording && terse ->
-            recording + (if (auto != null) " · $auto auto" else "") +
+            recording + behind + (if (auto != null) " · $auto auto" else "") +
                 (if (state.captureTuning.roomCapture) " · ${state.captureTuning.badge}" else "")
         state.isRecording ->
-            recording + (if (state.captureTuning.roomCapture) " · ${state.captureTuning.badge}" else "") +
+            recording + behind + (if (state.captureTuning.roomCapture) " · ${state.captureTuning.badge}" else "") +
                 (if (auto != null) " · auto-split $auto" else "") + " — tap ■ to stop"
         terse -> "Not recording"
         else -> "Not recording — tap ● to start"
