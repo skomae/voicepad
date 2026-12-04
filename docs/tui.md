@@ -6,10 +6,11 @@ split, notes — over the same pipeline as Android and the GTK window:
     voicepad --tui
 
     ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
-    │ Today                         │  ● Listening 0:06               │
-    │ ●   Just now  God, as a di…   │  ── Today ────────────────      │
-    │  2 min ago  After early ni…   │  09:12  After early nightfall…  │
-    │ 48 min ago  Speaker 1: Aft…   │  12:57  Speaker 1: After early… │
+    │ Today                         │  ● Listening 0:06  ⣀⣤⣠⣤⣶…      │
+    │ ●   Just now  God, as a di…   │  split in 3s  Parakeet v3       │
+    │  2 min ago  After early ni…   │  ── Today ────────────────      │
+    │ 48 min ago  Speaker 1: Aft…   │  09:12  After early nightfall…  │
+    │                               │  12:57  Speaker 1: After early… │
     │                               │  ▸ 12:58  God, as a direct      │
     │                               │           consequence of the…   │
     │                               │           had given her a…      │
@@ -20,6 +21,11 @@ pinned notes first, then every note with its clock, oldest at the top and the
 live one streaming in place at the bottom. It stays at the bottom like a chat;
 scroll up to read back and it stops following. `enter` opens the highlighted
 note on its own; `escape` goes back to the feed.
+
+The meter is a rolling braille trace of the last second and a half, so the line
+moves with the voice. When an auto-split rule is armed, `split in 3s` counts
+down beside it: the remaining pause for a silence rule, the remaining interval
+for an every-N-minutes rule.
 
 ## Install
 
@@ -63,6 +69,10 @@ on` (or the multiplexer's own `set-clipboard on`). A note that is still
 recording copies its partial text. If none of them work you get a warning and
 the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend (`pbcopy`,
 `wl-copy`, `xclip`, `xsel`, `osc52`, `none`).
+
+Copying also shows a small toast with the beginning of the text, so there is no
+doubt which note went to the clipboard. It is the one toast the terminal app
+uses; everything else goes to the status strip.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.

@@ -31,7 +31,37 @@ from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, cur
 from .session import PREVIEW_SECONDS, Listener, Session
 from .settings import Settings
 
+from collections import deque
+
 LEVEL_CELLS = 12
+WAVE_CELLS = 12
+WAVE_SAMPLES = WAVE_CELLS * 2
+
+# A braille cell is two columns of four dots: a level becomes a column height,
+# two consecutive levels share a cell, and the result scrolls like a trace.
+_BRAILLE_LEFT = (0x00, 0x40, 0x44, 0x46, 0x47)   # dots 7, 3, 2, 1 (bottom up)
+_BRAILLE_RIGHT = (0x00, 0x80, 0xA0, 0xB0, 0xB8)  # dots 8, 6, 5, 4 (bottom up)
+
+
+def _height(level: float) -> int:
+    return max(0, min(4, int(round(level * 4))))
+
+
+def braille_wave(levels) -> str:
+    """A rolling trace of recent levels, two per cell, four dots tall."""
+    samples = list(levels)[-WAVE_SAMPLES:]
+    samples = [0.0] * (WAVE_SAMPLES - len(samples)) + samples
+    out = []
+    for cell in range(WAVE_CELLS):
+        mask = _BRAILLE_LEFT[_height(samples[cell * 2])] | _BRAILLE_RIGHT[_height(samples[cell * 2 + 1])]
+        out.append(chr(0x2800 + mask) if mask else " ")
+    return "".join(out)
+
+
+def copy_preview(text: str, limit: int = 140) -> str:
+    """One line of the copied text, short enough for a toast."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
 class _State:
@@ -177,6 +207,7 @@ class VoicepadApp(App):
         self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
         self._last_live: bool | None = None   # the screen border: black idle, red listening
         self.picked: str | None = None        # a note opened from the list (detail view)
+        self._wave = deque([0.0] * WAVE_SAMPLES, maxlen=WAVE_SAMPLES)  # the listening trace
         self.following = True   # the live note owns the selection until you browse
 
     # --- lifecycle ---------------------------------------------------------
@@ -301,6 +332,8 @@ class VoicepadApp(App):
             self._selected = current  # the live note (or a new one) takes the selection
         self._last_note_id = current
         snapshot = self.state.snapshot()
+        live = self.session is not None and self.session.recording
+        self._wave.append(snapshot["level"] if live else 0.0)
         if snapshot or self._rec_started is not None:
             self._refresh_status(snapshot)
         if self.session is not None and self.session.recording and time.monotonic() - self._last_note_paint > 0.2:
@@ -347,11 +380,16 @@ class VoicepadApp(App):
                 marker += f"  [yellow]{behind}s behind[/]"
         else:
             marker = "[dim]○ ready[/]"
-        filled = int(round(snapshot["level"] * LEVEL_CELLS))
-        bar = ("[bold]" if snapshot["speaking"] else "[dim]") + "▮" * filled + "▯" * (LEVEL_CELLS - filled) + "[/]"
+        bar = ("[bold]" if snapshot["speaking"] else "[dim]") + braille_wave(self._wave) + "[/]"
         model = self.session.choice.short_name
         extra = snapshot["engine_message"] or snapshot["error"]
-        text = f"{marker}  {bar}  [dim]{escape(model)}[/]"
+        text = f"{marker}  {bar}"
+        remaining = self.session.seconds_to_split()
+        if remaining is not None:
+            secs = max(0, int(remaining + 0.5))
+            when = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
+            text += f"  [dim]split in {when}[/]"
+        text += f"  [dim]{escape(model)}[/]"
         if extra:
             text += f"  [yellow]{escape(extra)}[/]"
         if text != self._last_status:
@@ -576,6 +614,8 @@ class VoicepadApp(App):
         ok, how = clipboard.copy(text)
         if ok:
             self.say(f"Copied · {how}" if how != "osc52" else "Sent to the terminal · OSC 52")
+            # One toast, only for this: show what actually went to the clipboard.
+            self.notify(copy_preview(text), title=f"Copied · {how}", timeout=3)
         else:
             # A missing clipboard tool must never take the app down.
             self.say(f"Couldn't copy: {how}")

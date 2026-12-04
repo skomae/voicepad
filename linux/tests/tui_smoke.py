@@ -20,7 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp  # noqa: E402
+from voicepad.tui import VoicepadApp, braille_wave, copy_preview  # noqa: E402
+from voicepad import autosplit  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
@@ -126,6 +127,10 @@ async def scenario_basic() -> None:
         strip = str(app.query_one("#log", Static).content)
         check("the copy streams into the status strip",
               "Copied" in strip and app.query_one("#log", Static).styles.display != "none", strip)
+        toasts = list(app._notifications._notifications.values())
+        check("the copy shows a toast with the copied text",
+              any("After early nightfall" in str(getattr(t, "message", "")) for t in toasts),
+              str([(getattr(t, "title", ""), getattr(t, "message", "")) for t in toasts])[:140])
         os.environ["VOICEPAD_CLIPBOARD"] = "none"
         await pilot.press("c")
         await pilot.pause(0.2)
@@ -151,6 +156,7 @@ async def scenario_split() -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
+        app.session.auto_split = autosplit.BY_KEY["EVERY_5_MIN"]  # type: ignore[union-attr]  # a countdown that does not fire here
         await pilot.pause(0.3)
         status = str(app.query_one("#status", Static).content)
         check("the status line says Listening, never REC", "Listening" in status and "REC" not in status, status)
@@ -165,6 +171,10 @@ async def scenario_split() -> None:
             timeout=30,
         )
         before = len(notes_of(data))
+        status = str(app.query_one("#status", Static).content)
+        check("the meter is a braille waveform",
+              any(0x2800 <= ord(c) <= 0x28FF for c in status), status)
+        check("a countdown to the auto-split is on screen", "split in" in status, status)
         out, restore = fake_clipboard()
         await pilot.press("c")
         await pilot.pause(0.3)
@@ -178,7 +188,8 @@ async def scenario_split() -> None:
         check("n splits the recording into a second note", split and len(notes) >= 2, f"{len(notes)} done")
         check("both halves carry text", all(current_text(n) for n in notes),
               str([current_text(n)[:30] for n in notes]))
-        check("split notes discard their audio too", all(not n.get("audioFileName") for n in notes),
+        gone = await wait_for(pilot, lambda: all(not n.get("audioFileName") for n in done_notes(data)), timeout=10)
+        check("split notes discard their audio too", gone,
               str([n.get("audioFileName") for n in notes]))
 
 
@@ -228,6 +239,21 @@ async def scenario_search_and_help() -> None:
 
 
 async def main():
+    check("a level becomes a braille column", braille_wave([1.0] * 24) == "⣿" * 12,
+          braille_wave([1.0] * 24))
+    check("silence leaves the trace blank", braille_wave([0.0] * 24).strip() == "",
+          repr(braille_wave([0.0] * 24)))
+    check("the copy preview is one short line",
+          copy_preview("a\nb  c") == "a b c" and len(copy_preview("x" * 400)) == 140,
+          copy_preview("a\nb  c"))
+    rule = autosplit.BY_KEY["SILENCE_3S"]
+    rate = 16000
+    remaining = rule.seconds_until_split(0, 3 * rate, False, rate, rate) or 0.0
+    check("a silence rule counts down the pause", abs(remaining - 1.0) < 0.01, str(remaining))
+    check("the countdown stops while a voice is heard",
+          rule.seconds_until_split(0, 3 * rate, True, rate, rate) is None)
+    check("nothing said yet, no countdown",
+          rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
     await scenario_basic()
     await scenario_split()
     await scenario_speakers()

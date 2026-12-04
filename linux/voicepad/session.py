@@ -167,6 +167,15 @@ class Session:
             if rec:
                 self._finish(rec)
 
+    def seconds_to_split(self) -> float | None:
+        """How long until the auto-split fires, for the status line."""
+        with self._lock:
+            rec = self._current
+            if rec is None:
+                return None
+            return self.auto_split.seconds_until_split(
+                0, rec.wav.samples, self._detector.in_speech, rec.last_voice_at, SAMPLE_RATE)
+
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
         level = 0.0
