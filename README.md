@@ -14,5 +14,7 @@ utterances.
   <https://voicepad.fr1.x0t.cc>.
 - [`docs/wasm-plan.md`](docs/wasm-plan.md) — how the web version maps onto the
   Android architecture, and what is still open.
+- [`docs/macos-cli.md`](docs/macos-cli.md) — the headless command line on a
+  Homebrew Python (file in, text out; no window or microphone on macOS).
 - [`MANIFESTO.md`](MANIFESTO.md) — what VoicePad is for, the ten commitments it
   is held to, and the current priorities.

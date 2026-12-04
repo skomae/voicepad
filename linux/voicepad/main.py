@@ -88,7 +88,12 @@ def main(argv=None) -> int:
         rule = autosplit.CUSTOM if args.auto_split_seconds is not None else args.auto_split
         return feed(args.feed, args.model or Settings().engine.key, args.split_at, rule,
                     args.speakers, args.auto_split_seconds)
-    from .window import run
+    try:
+        from .window import run
+    except (ImportError, ValueError):
+        print("VoicePad's window needs Linux (GTK 4 / libadwaita, the Flatpak).\n"
+              "Without a window, transcribe a file: voicepad --feed FILE.wav", file=sys.stderr)
+        return 2
     return run([sys.argv[0], *rest])
 
 

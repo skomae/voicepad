@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# The headless command line, installable on any Python 3.10+ (macOS with
+# Homebrew's python or uv, Linux without the Flatpak). The GTK window is not
+# part of this distribution's promise: `voicepad --feed` never imports gi.
+[project]
+name = "voicepad-cli"
+version = "0.1.0"
+description = "VoicePad's on-device voice-note command line (sherpa-onnx, no window)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "LicenseRef-Proprietary"
+dependencies = [
+    "numpy>=2.0",
+    "sherpa-onnx>=2.0.3,<2.1",
+]
+
+[project.scripts]
+voicepad = "voicepad.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["voicepad"]

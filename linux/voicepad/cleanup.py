@@ -7,16 +7,23 @@ keep their audio and are never deleted (compression keeps them, smaller).
 from dataclasses import dataclass
 from pathlib import Path
 
-import gi
 import numpy as np
 
-gi.require_version("Gst", "1.0")
-from gi.repository import Gst  # noqa: E402
+# GStreamer is only needed to compress or decode Opus audio. The headless CLI
+# (macOS, or a Linux box without the GI stack) transcribes WAVs without it.
+try:
+    import gi
 
-Gst.init(None)
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst  # noqa: E402
 
-from . import SAMPLE_RATE  # noqa: E402
-from .notes import DONE, IN_PROGRESS, RECORDING, current_text, read_wav  # noqa: E402
+    Gst.init(None)
+except (ImportError, ValueError):  # no GStreamer: WAV only
+    gi = None
+    Gst = None
+
+from . import SAMPLE_RATE
+from .notes import DONE, IN_PROGRESS, RECORDING, current_text, read_wav
 
 HOUR_MS = 60 * 60 * 1000
 DAY_MS = 24 * HOUR_MS
@@ -79,9 +86,21 @@ def select(notes: list[dict], action: str, age: AutoAge, now_ms: int, busy: set[
 
 # --- audio -------------------------------------------------------------------
 
+def _require_gst():
+    """The Gst module, or a sentence a person on macOS can act on."""
+    if Gst is None:
+        raise RuntimeError(
+            "Opus audio needs GStreamer (PyGObject), which this Python does not have. "
+            "WAV notes work without it; on macOS `brew install gstreamer pygobject3`, "
+            "or leave automatic compression off."
+        )
+    return Gst
+
+
 def compress(wav: Path) -> Path:
     """Encodes `wav` to Opus next to it and checks it decodes to the same length.
     Raises (leaving the WAV alone) if anything is off; the caller deletes the WAV."""
+    Gst = _require_gst()
     out = wav.with_suffix(".opus")
     tmp = out.with_name(out.name + ".part")
     tmp.unlink(missing_ok=True)
@@ -103,6 +122,7 @@ def compress(wav: Path) -> Path:
 
 def decode(path: Path) -> np.ndarray:
     """Any audio file GStreamer reads, as 16 kHz mono float samples."""
+    Gst = _require_gst()
     pipeline = Gst.parse_launch(
         "filesrc name=src ! decodebin ! audioconvert ! audioresample ! "
         f"audio/x-raw,format=F32LE,rate={SAMPLE_RATE},channels=1,layout=interleaved ! "
@@ -135,6 +155,7 @@ def load_audio(path: Path) -> np.ndarray:
 
 
 def _run(pipeline):
+    Gst = _require_gst()
     pipeline.set_state(Gst.State.PLAYING)
     try:
         msg = pipeline.get_bus().timed_pop_filtered(Gst.CLOCK_TIME_NONE, Gst.MessageType.EOS | Gst.MessageType.ERROR)

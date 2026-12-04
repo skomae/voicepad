@@ -121,6 +121,7 @@ The app has no access to your files outside its own folder.
 
 ```
 cc.x0t.VoicePad.yml   Flatpak manifest (GNOME 51 runtime, Python 3.14 wheels pinned by sha256)
+pyproject.toml        the headless CLI as an installable package (voicepad-cli; macOS, any distro)
 build.sh              build + install + bundle
 data/                 .desktop, AppStream metainfo, icon
 voicepad/
@@ -159,6 +160,21 @@ voices apart.
 
 The file has to be somewhere the sandbox can read, such as the app's own
 cache folder.
+
+## The command line on macOS
+
+The same `--feed` path installs from this folder on a Homebrew Python — no
+Flatpak, GTK or GStreamer needed for WAVs, only `numpy` and `sherpa-onnx`
+(Apple Silicon and Intel wheels exist for Python 3.10–3.14):
+
+```bash
+brew install uv
+uv tool install ./linux            # provides `voicepad`
+voicepad --feed memo.wav --speakers
+```
+
+See [`../docs/macos-cli.md`](../docs/macos-cli.md) for the details, including
+`afconvert` and where macOS keeps the notes and models.
 
 Two environment variables help with development:
 
