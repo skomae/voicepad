@@ -6,13 +6,20 @@ split, notes — over the same pipeline as Android and the GTK window:
     voicepad --tui
 
     ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
-    │ Today                                    │  ● Listening 0:06    │
-    │ ●   Just now  God, as a direct conseque… │  ▮▮▮▯▯▯▯▯▯▯▯▯        │
-    │  2 min ago  God, as a direct conseque…   │  Parakeet v3         │
-    │ 48 min ago  Speaker 1: After early nig…  │  Today 12:57 · 0:06  │
-    │                                          │  God, as a direct…   │
-    │                                          │  had given her a…    │
+    │ Today                         │  ● Listening 0:06               │
+    │ ●   Just now  God, as a di…   │  ── Today ────────────────      │
+    │  2 min ago  After early ni…   │  09:12  After early nightfall…  │
+    │ 48 min ago  Speaker 1: Aft…   │  12:57  Speaker 1: After early… │
+    │                               │  ▸ 12:58  God, as a direct      │
+    │                               │           consequence of the…   │
+    │                               │           had given her a…      │
     └ space Listen n Split c Copy p Pin … ─────────────────────────────┘
+
+The main pane is the same feed as the GNOME window, not a form: day dividers,
+pinned notes first, then every note with its clock, oldest at the top and the
+live one streaming in place at the bottom. It stays at the bottom like a chat;
+scroll up to read back and it stops following. `enter` opens the highlighted
+note on its own; `escape` goes back to the feed.
 
 ## Install
 
@@ -39,6 +46,8 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
+| `enter` | open the highlighted note (detail view) |
+| `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
 | `↑` `↓` | browse notes (the live note stops following until you start another) |
 | `q` | quit (a note still transcribing stays on disk and finishes next launch) |

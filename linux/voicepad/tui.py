@@ -12,6 +12,7 @@ Keys: space listen/stop, n split, c copy, p pin, s speakers, r transcribe again,
 only write to `_State`; a timer paints it on the UI thread.
 """
 
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ from rich.markup import escape
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
 from . import SAMPLE_RATE, clipboard, dates, models, paths
@@ -128,6 +129,9 @@ class VoicepadApp(App):
     #notes { height: 1fr; background: $surface; }
     #notes ListItem Label { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
     #main { width: 1fr; padding: 1 2; }
+    #chat { height: 1fr; }
+    #chat-body { width: 1fr; }
+    #detail { height: 1fr; display: none; }
     #status { height: 1; color: $text-muted; }
     #log { height: auto; max-height: 3; padding: 0 2; display: none; color: $text-muted; }
     #title { height: auto; text-style: bold; padding-top: 1; }
@@ -172,6 +176,7 @@ class VoicepadApp(App):
         self._log: list[tuple[float, str]] = []
         self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
         self._last_live: bool | None = None   # the screen border: black idle, red listening
+        self.picked: str | None = None        # a note opened from the list (detail view)
         self.following = True   # the live note owns the selection until you browse
 
     # --- lifecycle ---------------------------------------------------------
@@ -184,9 +189,12 @@ class VoicepadApp(App):
                 yield NotesList(id="notes")
             with Vertical(id="main"):
                 yield Static(id="status")
-                yield Static(id="title")
-                yield Static(id="note")
-                yield Static(id="preview")
+                with VerticalScroll(id="chat"):
+                    yield Static(id="chat-body")
+                with Vertical(id="detail"):
+                    yield Static(id="title")
+                    yield Static(id="note")
+                    yield Static(id="preview")
         yield Static(id="log")
         yield Footer()
 
@@ -425,7 +433,16 @@ class VoicepadApp(App):
         assert self.store is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
-        note_id = self._selected or self._current_id()
+        if self.picked:
+            self._refresh_detail(snapshot)
+        else:
+            self._refresh_chat(snapshot)
+
+    def _refresh_detail(self, snapshot: dict | None = None):
+        assert self.store is not None
+        if snapshot is None:
+            snapshot = self.state.snapshot()
+        note_id = self.picked
         title = self.query_one("#title", Static)
         body = self.query_one("#note", Static)
         preview = self.query_one("#preview", Static)
@@ -457,6 +474,67 @@ class VoicepadApp(App):
         else:
             preview.update("")
 
+    @staticmethod
+    def _clock(ms: int) -> str:
+        return time.strftime("%H:%M", time.localtime(ms / 1000))
+
+    def _refresh_chat(self, snapshot: dict | None = None):
+        """The same feed as the GNOME window: notes in one column, oldest first,
+        the live one streaming in place at the bottom."""
+        assert self.store is not None
+        if snapshot is None:
+            snapshot = self.state.snapshot()
+        notes = self._notes_for_list()
+        pinned = [n for n in notes if n.get("pinned")]
+        rest = [n for n in notes if not n.get("pinned")]
+        rest.reverse()  # oldest first: a conversation reads downwards
+        ordered = (pinned + rest)[-40:]
+        text = Text()
+        group = None
+        viewport = self.query_one("#chat").size.width
+        if viewport <= 4:
+            return  # not laid out yet; the next tick will paint it
+        width = viewport - 2
+        for note in ordered:
+            label = "Pinned" if note.get("pinned") else dates.day_label(note["createdAt"])
+            if label != group:
+                if text.plain:
+                    text.append("\n")
+                text.append(f"── {label} ", style="dim")
+                text.append("─" * 12, style="dim")
+                text.append("\n")
+                group = label
+            live = note["id"] == self._current_id() and self.session is not None and self.session.recording
+            said = (current_text(note) or note.get("partialText") or "").replace("\n", " ")
+            pad = 11 if note.get("pinned") else 9
+            text.append("▸ " if note["id"] == self._selected else "  ", style="dim")
+            text.append(self._clock(note["createdAt"]), style="dim")
+            text.append("  ")
+            if note.get("pinned"):
+                text.append("★ ", style="yellow")
+            lines = textwrap.wrap(said, max(20, width - pad)) if said else []
+            if lines:
+                text.append(lines[0])
+                for line in lines[1:]:
+                    text.append("\n" + " " * pad + line)
+            elif live:
+                text.append("Listening…", style="italic")
+            else:
+                text.append("(no speech)", style="dim")
+            preview = snapshot["preview"] if live and snapshot["preview_note"] in (note["id"], self._current_id()) else ""
+            if preview:
+                for line in textwrap.wrap(preview, max(20, width - 9)):
+                    text.append("\n" + " " * 9 + line, style="italic dim")
+            text.append("\n\n")
+        if not ordered:
+            text.append("No notes yet — press space to listen.", style="dim")
+        scroller = self.query_one("#chat", VerticalScroll)
+        at_bottom = scroller.scroll_offset.y >= scroller.max_scroll_y - 2
+        self.query_one("#chat-body", Static).update(text)
+        if at_bottom or self.following:
+            scroller.scroll_end(animate=False)
+            self.call_after_refresh(scroller.scroll_end, animate=False)
+
     # --- keys --------------------------------------------------------------
 
     def action_toggle_record(self):
@@ -477,7 +555,7 @@ class VoicepadApp(App):
         self.state.mark_dirty()
 
     def _shown_note(self) -> dict | None:
-        note_id = self._selected
+        note_id = self.picked or self._selected
         if note_id is None and self.query_one("#notes", ListView).index is not None:
             index = self.query_one("#notes", ListView).index or 0
             if 0 <= index < len(self._rows):
@@ -544,8 +622,31 @@ class VoicepadApp(App):
             search.styles.display = "none"
             self.query_one("#notes", ListView).focus()
             self.state.mark_dirty()
+        elif self._close_detail():
+            self.query_one("#notes", ListView).focus()
         else:
             self.query_one("#notes", ListView).focus()
+
+    def _open_note(self, note_id: str | None):
+        """Show one note instead of the feed, until escape."""
+        if not note_id:
+            return
+        self.picked = note_id
+        self._selected = note_id
+        self.following = False
+        self.query_one("#chat").styles.display = "none"
+        self.query_one("#detail").styles.display = "block"
+        self._refresh_note()
+
+    def _close_detail(self) -> bool:
+        if self.picked is None:
+            return False
+        self.picked = None
+        self.following = True
+        self.query_one("#detail").styles.display = "none"
+        self.query_one("#chat").styles.display = "block"
+        self._refresh_chat()
+        return True
 
     # --- list events -------------------------------------------------------
 
@@ -564,7 +665,9 @@ class VoicepadApp(App):
             self._refresh_note()
 
     def on_list_view_selected(self, event: ListView.Selected):
-        self.action_copy_note()
+        index = event.list_view.index
+        if index is not None and 0 <= index < len(self._rows):
+            self._open_note(self._rows[index])
 
 
 def run_tui(feed: str | None = None, realtime: bool = True) -> int:

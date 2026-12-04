@@ -175,6 +175,8 @@ install; outside the Flatpak use `uv tool install './linux[tui]'`.
 | `c` `p` | copy / pin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe again |
+| `enter` | open the highlighted note |
+| `escape` | close the search / back to the feed |
 | `/` | search (`escape` closes it) |
 | `↑` `↓` | browse notes; the live note stops following |
 | `q` | quit |

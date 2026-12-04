@@ -90,6 +90,23 @@ async def scenario_basic() -> None:
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the notes list shows a Today divider", any("Today" in l for l in labels), str(labels[:6]))
         check("the notes list shows the note", any("After early nightfall" in l for l in labels), str(labels[:6]))
+        chat = app.query_one("#chat-body", Static)
+        check("the main pane is the chat, not a detail view",
+              app.query_one("#chat").styles.display != "none"
+              and app.query_one("#detail").styles.display == "none")
+        chat_text = str(chat.content)
+        check("the chat shows the note under its day",
+              "Today" in chat_text and "After early nightfall" in chat_text, chat_text[:140])
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("enter opens the selected note",
+              app.query_one("#detail").styles.display != "none"
+              and "Today" in str(app.query_one("#title", Static).content))
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        check("escape returns to the chat",
+              app.query_one("#chat").styles.display != "none"
+              and app.query_one("#detail").styles.display == "none")
         gone = await wait_for(
             pilot,
             lambda: not (NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName"),
