@@ -34,26 +34,21 @@ from .settings import Settings
 from collections import deque
 
 LEVEL_CELLS = 12
-WAVE_CELLS = 12
-WAVE_SAMPLES = WAVE_CELLS * 2
+METER_CELLS = 12
 
-# A braille cell is two columns of four dots: a level becomes a column height,
-# two consecutive levels share a cell, and the result scrolls like a trace.
+# A braille cell is two columns of four dots; the level right now becomes a bar
+# of full cells with a partial one at the edge (⣿, ⣇, ⣄, ⣀).
 _BRAILLE_LEFT = (0x00, 0x40, 0x44, 0x46, 0x47)   # dots 7, 3, 2, 1 (bottom up)
 _BRAILLE_RIGHT = (0x00, 0x80, 0xA0, 0xB0, 0xB8)  # dots 8, 6, 5, 4 (bottom up)
 
 
-def _height(level: float) -> int:
-    return max(0, min(4, int(round(level * 4))))
-
-
-def braille_wave(levels) -> str:
-    """A rolling trace of recent levels, two per cell, four dots tall."""
-    samples = list(levels)[-WAVE_SAMPLES:]
-    samples = [0.0] * (WAVE_SAMPLES - len(samples)) + samples
+def braille_meter(level: float, cells: int = METER_CELLS) -> str:
+    """The instantaneous level: a bar of braille cells, the last one partial."""
+    dots = max(0.0, min(1.0, level)) * cells * 4
     out = []
-    for cell in range(WAVE_CELLS):
-        mask = _BRAILLE_LEFT[_height(samples[cell * 2])] | _BRAILLE_RIGHT[_height(samples[cell * 2 + 1])]
+    for cell in range(cells):
+        height = max(0, min(4, int(round(dots - cell * 4))))
+        mask = _BRAILLE_LEFT[height] | _BRAILLE_RIGHT[height]
         out.append(chr(0x2800 + mask) if mask else " ")
     return "".join(out)
 
@@ -78,6 +73,7 @@ class _State:
         self.error = ""
         self.changed = False
         self.dirty = True
+        self._finished: deque[tuple[str, str]] = deque()  # notes with text, for auto-copy
 
     def update(self, **fields):
         with self._lock:
@@ -101,6 +97,15 @@ class _State:
     def mark_dirty(self):
         with self._lock:
             self.dirty = True
+
+    def note_finished(self, note_id: str, text: str):
+        """Hand a finished note to the UI thread (the callback may be a worker)."""
+        with self._lock:
+            self._finished.append((note_id, text))
+
+    def take_finished(self) -> tuple[str, str] | None:
+        with self._lock:
+            return self._finished.popleft() if self._finished else None
 
 
 class NotesList(ListView):
@@ -131,6 +136,7 @@ class TuiListener(Listener):
     def on_note_finished(self, note_id, text):
         self.state.update(preview="", preview_note=None)
         self.state.mark_dirty()
+        self.state.note_finished(note_id, text)
 
     def on_note_changed(self, note_id):
         self.state.mark_dirty()
@@ -174,6 +180,7 @@ class VoicepadApp(App):
         Binding("space", "toggle_record", "Listen"),
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
+        Binding("a", "toggle_autocopy", "Auto-copy"),
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
         Binding("r", "retranscribe", "Again"),
@@ -207,7 +214,6 @@ class VoicepadApp(App):
         self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
         self._last_live: bool | None = None   # the screen border: black idle, red listening
         self.picked: str | None = None        # a note opened from the list (detail view)
-        self._wave = deque([0.0] * WAVE_SAMPLES, maxlen=WAVE_SAMPLES)  # the listening trace
         self.following = True   # the live note owns the selection until you browse
 
     # --- lifecycle ---------------------------------------------------------
@@ -332,8 +338,7 @@ class VoicepadApp(App):
             self._selected = current  # the live note (or a new one) takes the selection
         self._last_note_id = current
         snapshot = self.state.snapshot()
-        live = self.session is not None and self.session.recording
-        self._wave.append(snapshot["level"] if live else 0.0)
+        self._drain_finished()
         if snapshot or self._rec_started is not None:
             self._refresh_status(snapshot)
         if self.session is not None and self.session.recording and time.monotonic() - self._last_note_paint > 0.2:
@@ -380,15 +385,17 @@ class VoicepadApp(App):
                 marker += f"  [yellow]{behind}s behind[/]"
         else:
             marker = "[dim]○ ready[/]"
-        bar = ("[bold]" if snapshot["speaking"] else "[dim]") + braille_wave(self._wave) + "[/]"
+        bar = ("[bold]" if snapshot["speaking"] else "[dim]") + braille_meter(snapshot["level"]) + "[/]"
         model = self.session.choice.short_name
         extra = snapshot["engine_message"] or snapshot["error"]
         text = f"{marker}  {bar}"
+        if self.settings.copy_when_done:
+            text += " [dim]⧉[/]"
         remaining = self.session.seconds_to_split()
         if remaining is not None:
             secs = max(0, int(remaining + 0.5))
             when = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
-            text += f"  [dim]split in {when}[/]"
+            text += f"  [dim]→ {when}[/]"
         text += f"  [dim]{escape(model)}[/]"
         if extra:
             text += f"  [yellow]{escape(extra)}[/]"
@@ -602,6 +609,35 @@ class VoicepadApp(App):
             note_id = self._current_id()
         return self.store.get(note_id) if note_id and self.store else None
 
+    def _drain_finished(self):
+        """Notes that just got their text: copy them when auto-copy is on."""
+        while True:
+            item = self.state.take_finished()
+            if item is None:
+                return
+            _, text = item
+            if text and self.settings.copy_when_done:
+                self._copy_text(text, manual=False)
+
+    def _copy_text(self, text: str, manual: bool = True):
+        ok, how = clipboard.copy(text)
+        if ok:
+            self.say(f"Copied · {how}" if how != "osc52" else "Sent to the terminal · OSC 52")
+            if manual:
+                # One toast, only for a copy the user asked for.
+                self.notify(copy_preview(text), title=f"Copied · {how}", timeout=3)
+        else:
+            # A missing clipboard tool must never take the app down.
+            self.say(f"Couldn't copy: {how}")
+
+    def action_toggle_autocopy(self):
+        self.settings.copy_when_done = not self.settings.copy_when_done
+        if self.settings.copy_when_done:
+            self.say("Auto-copy on · every finished note goes to the clipboard")
+        else:
+            self.say("Auto-copy off · press c to copy one")
+        self._refresh_status()
+
     def action_copy_note(self):
         note = self._shown_note()
         text = ""
@@ -611,14 +647,7 @@ class VoicepadApp(App):
         if not text:
             self.say("That note has no text yet")
             return
-        ok, how = clipboard.copy(text)
-        if ok:
-            self.say(f"Copied · {how}" if how != "osc52" else "Sent to the terminal · OSC 52")
-            # One toast, only for this: show what actually went to the clipboard.
-            self.notify(copy_preview(text), title=f"Copied · {how}", timeout=3)
-        else:
-            # A missing clipboard tool must never take the app down.
-            self.say(f"Couldn't copy: {how}")
+        self._copy_text(text)
 
     def action_pin_note(self):
         note = self._shown_note()

@@ -6,8 +6,8 @@ split, notes — over the same pipeline as Android and the GTK window:
     voicepad --tui
 
     ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
-    │ Today                         │  ● Listening 0:06  ⣀⣤⣠⣤⣶…      │
-    │ ●   Just now  God, as a di…   │  split in 3s  Parakeet v3       │
+    │ Today                         │  ● Listening 0:06  ⣿⣿⣿⣤  ⧉   │
+    │ ●   Just now  God, as a di…   │  → 3s  Parakeet v3              │
     │  2 min ago  After early ni…   │  ── Today ────────────────      │
     │ 48 min ago  Speaker 1: Aft…   │  09:12  After early nightfall…  │
     │                               │  12:57  Speaker 1: After early… │
@@ -22,10 +22,10 @@ live one streaming in place at the bottom. It stays at the bottom like a chat;
 scroll up to read back and it stops following. `enter` opens the highlighted
 note on its own; `escape` goes back to the feed.
 
-The meter is a rolling braille trace of the last second and a half, so the line
-moves with the voice. When an auto-split rule is armed, `split in 3s` counts
-down beside it: the remaining pause for a silence rule, the remaining interval
-for an every-N-minutes rule.
+The meter is braille: the level right now, as a bar of full cells with a
+partial one at the edge, so loudness reads at a glance without a moving trace.
+When an auto-split rule is armed, `→ 3s` counts down beside it: the remaining
+pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
 ## Install
 
@@ -49,6 +49,7 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
 | `c` | copy the selected note (system clipboard) |
+| `a` | auto-copy finished notes on / off (`⧉` in the status line when on) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -58,7 +59,7 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 | `↑` `↓` | browse notes (the live note stops following until you start another) |
 | `q` | quit (a note still transcribing stays on disk and finishes next launch) |
 
-Enter on a note copies it, like clicking a note in the GTK app.
+Enter opens a note; `c` copies it, like clicking a note in the GTK app.
 
 Copying goes through the real clipboard, not a terminal escape: `pbcopy` on
 macOS; `wl-copy` on Wayland (bundled in the Flatpak, so the sandbox talks to
@@ -73,6 +74,11 @@ the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend (`pbcopy`,
 Copying also shows a small toast with the beginning of the text, so there is no
 doubt which note went to the clipboard. It is the one toast the terminal app
 uses; everything else goes to the status strip.
+
+Auto-copy follows the desktop app's "copy when done" setting: `a` toggles it,
+and while it is on a `⧉` sits in the status line and every note goes to the
+clipboard as soon as its text is ready. Those copies only stream a line into
+the strip; the toast is for a copy you asked for.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.

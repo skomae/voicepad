@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp, braille_wave, copy_preview  # noqa: E402
+from voicepad.tui import VoicepadApp, braille_meter, copy_preview  # noqa: E402
 from voicepad import autosplit  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
@@ -75,9 +75,16 @@ def fake_clipboard():
     return out, restore
 
 
+def make_app(fixture: str, data: Path, realtime: bool = False, copy: bool = False) -> VoicepadApp:
+    """A test app with auto-copy off unless the test is about auto-copy."""
+    app = VoicepadApp(feed=str(FIXTURES / fixture), realtime=realtime, record=False, data_dir=data)
+    app.settings.copy_when_done = copy  # persisted to data/settings.json; on_mount re-reads it
+    return app
+
+
 async def scenario_basic() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-basic-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -136,6 +143,15 @@ async def scenario_basic() -> None:
         await pilot.pause(0.2)
         check("a clipboard that cannot work does not crash the app", app.is_running)
         restore()
+        await pilot.press("a")
+        await pilot.pause(0.2)
+        strip = str(app.query_one("#log", Static).content)
+        check("a turns auto-copy on", app.settings.copy_when_done is True and "Auto-copy on" in strip, strip)
+        await pilot.press("a")
+        await pilot.pause(0.2)
+        strip = str(app.query_one("#log", Static).content)
+        check("a turns auto-copy off again",
+              app.settings.copy_when_done is False and "Auto-copy off" in strip, strip)
         await pilot.press("p")
         await pilot.pause(0.5)
         pinned = NoteStore(base=data).get(notes[0]["id"])["pinned"]
@@ -152,7 +168,7 @@ async def scenario_basic() -> None:
 
 async def scenario_split() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-split-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=True, record=False, data_dir=data)
+    app = make_app("speech2.wav", data, realtime=True)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -172,9 +188,9 @@ async def scenario_split() -> None:
         )
         before = len(notes_of(data))
         status = str(app.query_one("#status", Static).content)
-        check("the meter is a braille waveform",
+        check("the meter is a braille bar",
               any(0x2800 <= ord(c) <= 0x28FF for c in status), status)
-        check("a countdown to the auto-split is on screen", "split in" in status, status)
+        check("a countdown to the auto-split is on screen", "→" in status, status)
         out, restore = fake_clipboard()
         await pilot.press("c")
         await pilot.pause(0.3)
@@ -195,7 +211,7 @@ async def scenario_split() -> None:
 
 async def scenario_speakers() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech2.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -205,7 +221,7 @@ async def scenario_speakers() -> None:
         await pilot.press("q")
     # Two speakers, separation switched on before recording.
     data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers2-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("s")
@@ -214,9 +230,30 @@ async def scenario_speakers() -> None:
         check("s switches speaker separation on", app.session.separate_speakers)
 
 
+async def scenario_autocopy() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-auto-"))
+    out, restore = fake_clipboard()
+    try:
+        app = make_app("speech.wav", data, copy=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.2)
+            await pilot.press("space")
+            done = await wait_for(pilot, lambda: done_notes(data), timeout=90)
+            copied = await wait_for(
+                pilot, lambda: out.exists() and "After early nightfall" in out.read_text(), timeout=10)
+            check("a finished note is copied when auto-copy is on", done and copied,
+                  out.read_text()[:60] if out.exists() else "(no clipboard)")
+            check("auto-copy raises no toast", not app._notifications._notifications,
+                  str(len(app._notifications._notifications)))
+            strip = str(app.query_one("#log", Static).content)
+            check("auto-copy says so in the strip", "Copied" in strip, strip)
+    finally:
+        restore()
+
+
 async def scenario_search_and_help() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-ui-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -239,10 +276,9 @@ async def scenario_search_and_help() -> None:
 
 
 async def main():
-    check("a level becomes a braille column", braille_wave([1.0] * 24) == "⣿" * 12,
-          braille_wave([1.0] * 24))
-    check("silence leaves the trace blank", braille_wave([0.0] * 24).strip() == "",
-          repr(braille_wave([0.0] * 24)))
+    check("a full level fills the meter", braille_meter(1.0) == "⣿" * 12, braille_meter(1.0))
+    check("silence leaves it blank", braille_meter(0.0).strip() == "", repr(braille_meter(0.0)))
+    check("half a level fills half", braille_meter(0.5).count("⣿") == 6, braille_meter(0.5))
     check("the copy preview is one short line",
           copy_preview("a\nb  c") == "a b c" and len(copy_preview("x" * 400)) == 140,
           copy_preview("a\nb  c"))
@@ -255,6 +291,7 @@ async def main():
     check("nothing said yet, no countdown",
           rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
     await scenario_basic()
+    await scenario_autocopy()
     await scenario_split()
     await scenario_speakers()
     await scenario_search_and_help()

@@ -21,22 +21,30 @@ def _base() -> str:
     return os.path.expanduser("~/.local/share")
 
 
-def data_dir() -> Path:
-    path = Path(_base()) / "voicepad"
-    path.mkdir(parents=True, exist_ok=True)
+def _ensure(path: Path) -> Path:
+    """mkdir -p that tolerates the directory appearing at the same moment.
+
+    Two voicepad processes starting together both create these, and
+    `mkdir(parents=True, exist_ok=True)` can still raise FileExistsError for an
+    intermediate directory; a symlink to a models dir is a normal setup."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
     return path
+
+
+def data_dir() -> Path:
+    return _ensure(Path(_base()) / "voicepad")
 
 
 def models_dir() -> Path:
-    path = data_dir() / "models"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _ensure(data_dir() / "models")
 
 
 def recordings_dir() -> Path:
-    path = data_dir() / "recordings"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return _ensure(data_dir() / "recordings")
 
 
 VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"

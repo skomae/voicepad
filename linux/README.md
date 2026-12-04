@@ -173,6 +173,7 @@ install; outside the Flatpak use `uv tool install './linux[tui]'`.
 | `space` | listen / stop |
 | `n` | split into the next note |
 | `c` `p` | copy / pin the selected note |
+| `a` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
 | `s` | separate speakers from the next note |
 | `r` | transcribe again |
 | `enter` | open the highlighted note |
