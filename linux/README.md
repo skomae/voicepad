@@ -170,7 +170,7 @@ install; outside the Flatpak use `uv tool install './linux[tui]'`.
 
 | key | |
 |---|---|
-| `space` | record / stop |
+| `space` | listen / stop |
 | `n` | split into the next note |
 | `c` `p` | copy / pin the selected note |
 | `s` | separate speakers from the next note |
@@ -180,7 +180,8 @@ install; outside the Flatpak use `uv tool install './linux[tui]'`.
 | `q` | quit |
 
 Microphone: GStreamer in the Flatpak, `parec` on a plain Linux install,
-`sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. See
+`sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. The
+text is kept, the audio is deleted once it has been transcribed. See
 [`../docs/tui.md`](../docs/tui.md).
 
 ## The command line on macOS

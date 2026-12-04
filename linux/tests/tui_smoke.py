@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
 from voicepad.tui import VoicepadApp  # noqa: E402
+from textual.widgets import Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
 EXPECTED = "After early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels."
@@ -89,11 +90,25 @@ async def scenario_basic() -> None:
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the notes list shows a Today divider", any("Today" in l for l in labels), str(labels[:6]))
         check("the notes list shows the note", any("After early nightfall" in l for l in labels), str(labels[:6]))
+        gone = await wait_for(
+            pilot,
+            lambda: not (NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName"),
+            timeout=10,
+        )
+        check("the audio is discarded once the text exists", gone,
+              str((NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName")))
+        check("no recording stays on disk", not list((data / "recordings").iterdir()),
+              str([p.name for p in (data / "recordings").iterdir()]))
+        border = str(app.screen.styles.border)
+        check("the screen border goes back to black", "0, 0, 0" in border and "255, 0, 0" not in border, border)
         out, restore = fake_clipboard()
         await pilot.press("c")
         await pilot.pause(0.3)
         check("c copies the note through the platform tool",
               out.exists() and EXPECTED in out.read_text(), out.read_text()[:60] if out.exists() else "(no file)")
+        strip = str(app.query_one("#log", Static).content)
+        check("the copy streams into the status strip",
+              "Copied" in strip and app.query_one("#log", Static).styles.display != "none", strip)
         os.environ["VOICEPAD_CLIPBOARD"] = "none"
         await pilot.press("c")
         await pilot.pause(0.2)
@@ -103,6 +118,12 @@ async def scenario_basic() -> None:
         await pilot.pause(0.5)
         pinned = NoteStore(base=data).get(notes[0]["id"])["pinned"]
         check("p pins the selected note", pinned)
+        strip = str(app.query_one("#log", Static).content)
+        check("pinning streams into the status strip", "Pinned" in strip, strip)
+        await pilot.press("r")
+        await pilot.pause(0.3)
+        strip = str(app.query_one("#log", Static).content)
+        check("r explains there is no audio to redo", "No audio kept" in strip, strip)
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the list gains a Pinned divider", any("Pinned" in l for l in labels), str(labels[:6]))
 
@@ -113,6 +134,11 @@ async def scenario_split() -> None:
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
+        await pilot.pause(0.3)
+        status = str(app.query_one("#status", Static).content)
+        check("the status line says Listening, never REC", "Listening" in status and "REC" not in status, status)
+        check("the screen border is red while listening",
+              "255, 0, 0" in str(app.screen.styles.border), str(app.screen.styles.border))
         # Split only once the note has words: an empty note is dropped by design,
         # so splitting too early starts over without leaving two notes. During a
         # recording the words live in partialText, not in revisions yet.
@@ -135,6 +161,8 @@ async def scenario_split() -> None:
         check("n splits the recording into a second note", split and len(notes) >= 2, f"{len(notes)} done")
         check("both halves carry text", all(current_text(n) for n in notes),
               str([current_text(n)[:30] for n in notes]))
+        check("split notes discard their audio too", all(not n.get("audioFileName") for n in notes),
+              str([n.get("audioFileName") for n in notes]))
 
 
 async def scenario_speakers() -> None:

@@ -4,10 +4,10 @@ It is a view over the same `session.Session` the desktop app uses — same VAD,
 same auto-split rules, same live preview, same notes file — so a fix in the
 pipeline lands here too. Only the UI and the microphone source are different:
 
-    voicepad --tui                 # record from the microphone
+    voicepad --tui                 # listen from the microphone
     voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
 
-Keys: space record/stop, n split, c copy, p pin, s speakers, r transcribe again,
+Keys: space listen/stop, n split, c copy, p pin, s speakers, r transcribe again,
 / search, q quit. Callbacks arrive on the ASR and microphone threads, so they
 only write to `_State`; a timer paints it on the UI thread.
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 from rich.markup import escape
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -120,7 +121,7 @@ class VoicepadApp(App):
     TITLE = "VoicePad"
     SUB_TITLE = "on-device voice notes"
     CSS = """
-    Screen { background: $surface; }
+    Screen { background: $surface; border: round black; }
     #body { height: 1fr; }
     #sidebar { width: 42%; border-right: solid $primary-darken-2; }
     #search { display: none; margin: 0; }
@@ -128,6 +129,7 @@ class VoicepadApp(App):
     #notes ListItem Label { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; }
     #main { width: 1fr; padding: 1 2; }
     #status { height: 1; color: $text-muted; }
+    #log { height: auto; max-height: 3; padding: 0 2; display: none; color: $text-muted; }
     #title { height: auto; text-style: bold; padding-top: 1; }
     #note { height: 1fr; overflow-y: auto; }
     #preview { height: auto; text-style: italic; color: $text-muted; }
@@ -135,7 +137,7 @@ class VoicepadApp(App):
     .empty { color: $text-muted; }
     """
     BINDINGS = [
-        Binding("space", "toggle_record", "Record"),
+        Binding("space", "toggle_record", "Listen"),
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
         Binding("p", "pin_note", "Pin"),
@@ -167,6 +169,9 @@ class VoicepadApp(App):
         self._last_status = ""
         self._last_note_paint = 0.0
         self._last_note_id: str | None = None
+        self._log: list[tuple[float, str]] = []
+        self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
+        self._last_live: bool | None = None   # the screen border: black idle, red listening
         self.following = True   # the live note owns the selection until you browse
 
     # --- lifecycle ---------------------------------------------------------
@@ -182,6 +187,7 @@ class VoicepadApp(App):
                 yield Static(id="title")
                 yield Static(id="note")
                 yield Static(id="preview")
+        yield Static(id="log")
         yield Footer()
 
     def on_mount(self):
@@ -232,7 +238,10 @@ class VoicepadApp(App):
         if self.session is None or self.session.recording or self.source is None:
             return
         self.following = True
-        self._selected = self.session.start()
+        note_id = self.session.start()
+        self._selected = note_id
+        if note_id:
+            self._fresh_audio.add(note_id)
         self.source.start()
         self._rec_started = time.monotonic()
         self.state.mark_dirty()
@@ -249,7 +258,34 @@ class VoicepadApp(App):
         if self.session is not None and self.session.recording:
             self.session.preview_tick()
 
-    # --- painting ----------------------------------------------------------
+    # --- the small status log ---------------------------------------------
+
+    def say(self, message: str):
+        """Stream a short line into the status strip — never a toast."""
+        if self._log and self._log[-1][1] == message:
+            self._log[-1] = (time.monotonic(), message)
+            return
+        self._log.append((time.monotonic(), message))
+        del self._log[:-3]
+        self._paint_log()
+
+    def _paint_log(self):
+        widget = self.query_one("#log", Static)
+        if not self._log:
+            widget.styles.display = "none"
+            widget.update("")
+            return
+        widget.styles.display = "block"
+        text = Text()
+        for index, (_, message) in enumerate(self._log):
+            if index:
+                text.append("\n")
+            newest = index == len(self._log) - 1
+            text.append(("› " if newest else "· ") + message,
+                        style="italic" if newest else "dim")
+        widget.update(text)
+
+    # --- tick --------------------------------------------------------------
 
     def _tick(self):
         current = self._current_id()
@@ -267,18 +303,40 @@ class VoicepadApp(App):
             self._last_list = time.monotonic()
             self._refresh_list()
             self._refresh_note(snapshot)
+        if self._log and time.monotonic() - self._log[0][0] > 12:
+            self._log = [entry for entry in self._log if time.monotonic() - entry[0] <= 12]
+            self._paint_log()
+        if self.session is not None and self.session.recording and current:
+            self._fresh_audio.add(current)
+        self._discard_audio()
+
+    def _discard_audio(self):
+        """The text is the note; the voice does not stay on disk."""
+        if not self._fresh_audio or self.store is None:
+            return
+        for note_id in list(self._fresh_audio):
+            note = self.store.get(note_id)
+            if note is None:
+                self._fresh_audio.discard(note_id)
+            elif note.get("status") == DONE and note.get("audioFileName"):
+                self.store.delete_audio(note_id)
+                self._fresh_audio.discard(note_id)
 
     def _refresh_status(self, snapshot: dict | None = None):
         assert self.session is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
+        live = self.session.recording
+        if live != self._last_live:
+            self._last_live = live
+            self.screen.styles.border = ("round", "red" if live else "black")
         if self.session.recording:
             seconds = int(time.monotonic() - self._rec_started) if self._rec_started else 0
-            marker = "[red]● REC[/] %d:%02d" % (seconds // 60, seconds % 60)
+            marker = "[bold]● Listening[/] %d:%02d" % (seconds // 60, seconds % 60)
         else:
-            marker = "[dim]○ idle[/]"
+            marker = "[dim]○ ready[/]"
         filled = int(round(snapshot["level"] * LEVEL_CELLS))
-        bar = ("[red]" if snapshot["speaking"] else "[dim]") + "▮" * filled + "▯" * (LEVEL_CELLS - filled) + "[/]"
+        bar = ("[bold]" if snapshot["speaking"] else "[dim]") + "▮" * filled + "▯" * (LEVEL_CELLS - filled) + "[/]"
         model = self.session.choice.short_name
         extra = snapshot["engine_message"] or snapshot["error"]
         text = f"{marker}  {bar}  [dim]{escape(model)}[/]"
@@ -307,7 +365,7 @@ class VoicepadApp(App):
         view.clear()
         self._rows = []
         if not notes:
-            item = ListItem(Label("[dim]No notes yet — press space to record[/]", markup=True), disabled=True)
+            item = ListItem(Label("[dim]No notes yet — press space to listen[/]", markup=True), disabled=True)
             view.append(item)
             self._rows.append(None)
             return
@@ -351,7 +409,7 @@ class VoicepadApp(App):
         star = "★ " if note.get("pinned") else ""
         text = (current_text(note) or note.get("partialText") or "").replace("\n", " ")
         if not text:
-            text = "(recording…)" if status == RECORDING else "(no speech)"
+            text = "(listening…)" if status == RECORDING else "(no speech)"
         text = text if len(text) <= 64 else text[:63] + "…"
         when = dates.relative(note["createdAt"])
         return f"{icon}[dim]{when:>10}[/]  {star}{escape(text)}"
@@ -370,13 +428,13 @@ class VoicepadApp(App):
         note = self.store.get(note_id) if note_id else None
         if note is None:
             title.update("[b]No note selected[/]")
-            body.update("[dim]Press space to record; notes appear on the left.[/]")
+            body.update("[dim]Press space to listen; notes appear on the left.[/]")
             preview.update("")
             return
         when = dates.absolute(note["createdAt"])
         duration = note.get("durationSeconds") or 0
         status = note.get("status") or ""
-        state = {"RECORDING": "recording", "PENDING": "waiting for the model",
+        state = {"RECORDING": "listening", "PENDING": "waiting for the model",
                  "IN_PROGRESS": "transcribing again", "DONE": "done", "FAILED": "failed"}.get(status, status)
         revision = (note.get("revisions") or [{}])[-1]
         engine = revision.get("engine")
@@ -405,11 +463,13 @@ class VoicepadApp(App):
 
     def action_split(self):
         if self.session is None or not self.session.recording:
-            self.notify("Nothing is recording", severity="warning")
+            self.say("Not listening")
             return
         new_id = self.session.split()
         if new_id:
             self._selected = new_id
+            self._fresh_audio.add(new_id)
+            self.say("Split · new note")
         self.state.mark_dirty()
 
     def _shown_note(self) -> dict | None:
@@ -429,14 +489,14 @@ class VoicepadApp(App):
             # A note still recording has no revision yet; its words are partial.
             text = current_text(note) or note.get("partialText") or ""
         if not text:
-            self.notify("That note has no text yet", severity="warning")
+            self.say("That note has no text yet")
             return
         ok, how = clipboard.copy(text)
         if ok:
-            self.notify(f"Copied to the clipboard ({how})")
+            self.say(f"Copied · {how}")
         else:
             # A missing clipboard tool must never take the app down.
-            self.notify(f"Couldn't copy: {how}", severity="warning")
+            self.say(f"Couldn't copy: {how}")
 
     def action_pin_note(self):
         note = self._shown_note()
@@ -445,7 +505,7 @@ class VoicepadApp(App):
         pinned = not note.get("pinned")
         self.store.update(note["id"], pinned=pinned, pinnedAt=now_ms() if pinned else None)
         self.state.mark_dirty()
-        self.notify("Pinned" if pinned else "Unpinned")
+        self.say("Pinned" if pinned else "Unpinned")
 
     def action_toggle_speakers(self):
         if self.session is None:
@@ -453,14 +513,18 @@ class VoicepadApp(App):
         on = not self.session.separate_speakers
         self.settings.separate_speakers = on
         self.session.set_separate_speakers(on)
-        self.notify("Separating speakers from the next note" if on else "Speaker separation off")
+        self.say("Speakers: on for the next note" if on else "Speakers: off")
 
     def action_retranscribe(self):
         note = self._shown_note()
         if not note or self.session is None:
             return
+        path = self.store.audio_path(note) if self.store else None
+        if path is None or not path.exists():
+            self.say("No audio kept · text only")
+            return
         self.session.retranscribe(note["id"])
-        self.notify(f"Transcribing again with {self.session.choice.short_name}")
+        self.say(f"Again · {self.session.choice.short_name}")
         self.state.mark_dirty()
 
     def action_search(self):
@@ -483,6 +547,8 @@ class VoicepadApp(App):
 
     def on_input_changed(self, event: Input.Changed):
         self._filter = event.value.strip().lower()
+        if self._filter and not self._notes_for_list():
+            self.say(f"No notes match “{event.value.strip()}”")
         self.state.mark_dirty()
 
     def on_list_view_highlighted(self, event: ListView.Highlighted):

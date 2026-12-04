@@ -1,18 +1,18 @@
 # VoicePad's terminal app
 
-`voicepad --tui` is the desktop app's flow in a TTY — record, live preview,
+`voicepad --tui` is the desktop app's flow in a TTY — listen, live preview,
 split, notes — over the same pipeline as Android and the GTK window:
 
     voicepad --tui
 
     ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
-    │ Today                                    │  ● REC 0:06          │
+    │ Today                                    │  ● Listening 0:06    │
     │ ●   Just now  God, as a direct conseque… │  ▮▮▮▯▯▯▯▯▯▯▯▯        │
     │  2 min ago  God, as a direct conseque…   │  Parakeet v3         │
     │ 48 min ago  Speaker 1: After early nig…  │  Today 12:57 · 0:06  │
     │                                          │  God, as a direct…   │
     │                                          │  had given her a…    │
-    └ space Record n Split c Copy p Pin … ─────────────────────────────┘
+    └ space Listen n Split c Copy p Pin … ─────────────────────────────┘
 
 ## Install
 
@@ -33,9 +33,9 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 
 | key | |
 |---|---|
-| `space` | start / stop recording |
+| `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
-| `c` | copy the selected note (OSC 52) |
+| `c` | copy the selected note (system clipboard) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -51,6 +51,17 @@ tools are invisible from the sandbox), and OSC 52 only as the last resort. A
 note that is still recording copies its partial text. If none of them work you
 get a warning and the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend
 (`pbcopy`, `wl-copy`, `xclip`, `xsel`, `gdk`, `osc52`, `none`).
+
+The screen border is the live indicator: black around the window when it is
+idle, red while it is listening — no word "record" on screen.
+
+## Audio
+
+The text is the note; the voice is not kept. As soon as a note's transcription
+finishes the TUI deletes its recording and clears `audioFileName`, so there is
+nothing to play back and nothing left on disk to leak. A note that failed keeps
+its audio so `r` can try again; on the others `r` says "No audio kept · text
+only". (The GNOME window and the Android app still keep their recordings.)
 
 ## Microphone
 
