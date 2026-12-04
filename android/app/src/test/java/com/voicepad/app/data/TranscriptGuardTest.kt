@@ -35,7 +35,7 @@ class TranscriptGuardTest {
 
     @Test
     fun `a three-word phrase repeated is speech, not a loop`() {
-        val text = "very good thank you very good thank you"
+        val text = "thank you very thank you very thank you very"
         assertEquals(text, TranscriptGuard.clean(text, seconds = 10.0))
     }
 
