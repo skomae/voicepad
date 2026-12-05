@@ -2,13 +2,14 @@
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
-from . import SAMPLE_RATE, models
+from . import SAMPLE_RATE, guard, models
 from .chunks import LONGEST_PAUSES, UTTERANCES
 
 
@@ -77,7 +78,14 @@ class SherpaEngine:
         stream.accept_waveform(SAMPLE_RATE, samples.astype(np.float32, copy=False))
         self._rec.decode_stream(stream)
         result = stream.result
-        return Transcript(result.text.strip(), language_from_model(getattr(result, "lang", None)), self.choice.short_name)
+        raw = result.text.strip()
+        # A decoder loop is cut here, before it reaches a note or a pasted word;
+        # every engine (Auto included) passes through this one call.
+        text = guard.clean(raw, samples.size / SAMPLE_RATE)
+        if text != raw:
+            print(f"transcript guard: {len(raw)} chars -> {len(text)} for "
+                  f"{samples.size // SAMPLE_RATE}s of audio", file=sys.stderr)
+        return Transcript(text, language_from_model(getattr(result, "lang", None)), self.choice.short_name)
 
 
 class AutoEngine:
