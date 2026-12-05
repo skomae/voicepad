@@ -337,6 +337,8 @@ class RecordingController(
         private val MAX_CHUNK = (MAX_CHUNK_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
         private val PAD = (PAD_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
         private const val TICK_MS = 1200L
+        /** How often the "behind" notice is refreshed; independent of model calls. */
+        private const val BACKLOG_TICK_MS = 500L
         const val MAX_AUTO_ATTEMPTS = 3
         /** Below this peak the microphone was hearing a room, not a voice: -40 dBFS. */
         private const val SILENT_PEAK = 0.01f
@@ -973,11 +975,20 @@ class RecordingController(
         showTypingBubble()
         DebugLog.i(TAG, "start: recording from ${s.selectedInputKey ?: "default input"}")
         liveJob = scope.launch {
+            // A loop of its own, never the one below: that one waits on the model,
+            // so a stalled call would freeze the very number meant to reveal it —
+            // and by the time the call returned its audio would be committed and
+            // the count back at 0. A child, so stopping cancels it with the rest.
+            launch {
+                while (isActive) {
+                    delay(BACKLOG_TICK_MS)
+                    session?.let { publishBacklog(it) }
+                }
+            }
             while (isActive) {
                 delay(TICK_MS)
                 val current = session ?: continue
                 if (engineReady) processLive(current) else feedDetector(current, recorder.sampleCount, final = false)
-                publishBacklog(current)
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
             }
@@ -1042,7 +1053,7 @@ class RecordingController(
         rewriteJob?.cancel()
         _state.update {
             it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null,
-                liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1)
+                liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1, behindSeconds = 0)
         }
         recorder.writeError?.let { showError("Part of this recording couldn't be saved: $it") }
         // Taken now, so a quick restart's new live job isn't the one cancelled.
@@ -1512,8 +1523,8 @@ class RecordingController(
 
     /**
      * Keeps [UiState.behindSeconds] true: audio captured, speech found, no text yet.
-     * Run every tick, whether or not a model is loaded, so a slow recogniser is
-     * visible instead of looking like a quiet room.
+     * Runs on its own loop, whether or not a model is loaded or busy, so a slow
+     * recogniser is visible instead of looking like a quiet room.
      */
     private fun publishBacklog(s: LiveSession) {
         val now = s.end ?: recorder.sampleCount
