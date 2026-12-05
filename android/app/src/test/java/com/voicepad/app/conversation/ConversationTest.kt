@@ -176,7 +176,9 @@ class ConversationEngineTest {
         assertEquals(EngineChoice.AUTO_ASIAN, EngineChoice.recommendedFor("en", "zh"))
         assertEquals(EngineChoice.SENSE_VOICE, EngineChoice.recommendedFor("zh", "ja"))
         assertEquals(EngineChoice.WHISPER_TURBO, EngineChoice.recommendedFor("en", "ar"))
-        assertEquals(EngineChoice.WHISPER_TURBO, EngineChoice.recommendedFor("zh", "es"))
+        // Auto Asian covers both: SenseVoice for the Chinese, Parakeet for the Spanish,
+        // picked per sentence — so the pairing no longer has to fall back to Whisper.
+        assertEquals(EngineChoice.AUTO_ASIAN, EngineChoice.recommendedFor("zh", "es"))
     }
 
     @Test fun prefersAModelAlreadyOnThePhone() {

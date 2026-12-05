@@ -21,6 +21,7 @@ import com.voicepad.app.audio.WavFile
 import com.voicepad.app.conversation.SpeakerEmbedder
 import com.voicepad.app.conversation.SpeakerTranscript
 import com.voicepad.app.data.AutoSplit
+import com.voicepad.app.data.Backlog
 import com.voicepad.app.data.DictionaryStore
 import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
@@ -33,6 +34,7 @@ import com.voicepad.app.data.Revision
 import com.voicepad.app.data.RevisionSource
 import com.voicepad.app.data.TranscriptionStatus
 import com.voicepad.app.data.TextSimilarity
+import com.voicepad.app.data.TranscriptGuard
 import com.voicepad.app.data.TranslationJoin
 import com.voicepad.app.data.TranslationStatus
 import com.voicepad.app.data.VocabularyCorrector
@@ -262,6 +264,12 @@ class RecordingController(
         val partNumber: Int = 1,
         /** Stopped or split-off notes still being transcribed (the notification stays until 0). */
         val finishingCount: Int = 0,
+        /**
+         * Seconds of finished speech the recogniser has not transcribed yet, or 0
+         * while it keeps up. Shown in the bar so a stalled model cannot pass for a
+         * quiet room; see [Backlog].
+         */
+        val behindSeconds: Int = 0,
         /** Whether the phone is paired as a Bluetooth keyboard (type-as-keyboard). */
         val transmitStatus: SinkStatus = SinkStatus.UNAVAILABLE,
         /** Whether this device can be a Bluetooth keyboard at all; false hides the button. */
@@ -901,8 +909,16 @@ class RecordingController(
         val current = engine ?: throw IllegalStateException("The model isn't loaded.")
         withContext(Dispatchers.Default) {
             val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
+            // A decoder loop is cut here, before it reaches a note, a translation or
+            // a typed-out word; the audio is measured, not guessed, from the samples
+            // this call actually saw.
+            val text = TranscriptGuard.clean(result.text, samples.size.toDouble() / AudioRecorder.SAMPLE_RATE)
+            if (text != result.text) {
+                val seconds = samples.size / AudioRecorder.SAMPLE_RATE
+                DebugLog.i(TAG, "transcript guard: ${result.text.length} chars -> ${text.length} for ${seconds}s of audio")
+            }
             // The user's dictionary words, spelled their way.
-            result.copy(text = vocabulary.correct(result.text))
+            result.copy(text = vocabulary.correct(text))
         }
     }
 
@@ -961,6 +977,7 @@ class RecordingController(
                 delay(TICK_MS)
                 val current = session ?: continue
                 if (engineReady) processLive(current) else feedDetector(current, recorder.sampleCount, final = false)
+                publishBacklog(current)
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
             }
@@ -985,6 +1002,7 @@ class RecordingController(
                 liveTransform = null,
                 recordingNoteId = note.id,
                 partNumber = part,
+                behindSeconds = 0,
             )
         }
     }
@@ -1490,6 +1508,17 @@ class RecordingController(
         ) {
             split()
         }
+    }
+
+    /**
+     * Keeps [UiState.behindSeconds] true: audio captured, speech found, no text yet.
+     * Run every tick, whether or not a model is loaded, so a slow recogniser is
+     * visible instead of looking like a quiet room.
+     */
+    private fun publishBacklog(s: LiveSession) {
+        val now = s.end ?: recorder.sampleCount
+        val behind = Backlog.behindSeconds(now, s.pending.firstOrNull()?.start, AudioRecorder.SAMPLE_RATE)
+        if (behind != _state.value.behindSeconds) _state.update { it.copy(behindSeconds = behind) }
     }
 
     /** Transcribes and commits every pending utterance of [s], chunk by chunk. */
