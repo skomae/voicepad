@@ -3,7 +3,6 @@
 import os
 import threading
 import time
-from collections import deque
 
 import gi
 
@@ -44,64 +43,70 @@ def _fmt_duration(seconds: float) -> str:
 
 
 class Waveform(Gtk.DrawingArea):
-    """A scrolling strip of loudness bars, newest at the right, so you can see
-    the microphone is hearing you. Bars turn red while the voice detector
-    hears speech; quiet noise stays grey."""
+    """The level right now: a segmented bar that fills with the microphone, red
+    while the voice detector hears speech. The TUI draws the same reading in
+    braille; neither keeps a history."""
 
-    BAR, GAP = 3, 2
-    STEP = 50  # ms of audio per bar
+    SEGMENT, GAP = 6, 3
+    STEP = 50  # ms between readings
 
     def __init__(self):
         super().__init__(content_height=40, hexpand=True)
-        self._bars: deque[tuple[float, bool]] = deque(maxlen=400)
-        self._peak, self._speech = 0.0, False
+        self._level, self._speech = 0.0, False
+        self._peak, self._speech_seen = 0.0, False
         self.set_draw_func(self._draw)
         self._timer = None
 
     def push(self, level: float, speech: bool):
-        """Any thread: folds a block of audio into the bar being built."""
+        """Any thread: folds a block of audio into the reading being built."""
         self._peak = max(self._peak, level)
-        self._speech = self._speech or speech
+        self._speech_seen = self._speech_seen or speech
 
     def start(self):
-        self._bars.clear()
+        self._level, self._speech = 0.0, False
+        self._peak, self._speech_seen = 0.0, False
         if self._timer is None:
             self._timer = GLib.timeout_add(self.STEP, self._advance)
+        self.queue_draw()
 
     def stop(self):
         if self._timer is not None:
             GLib.source_remove(self._timer)
             self._timer = None
-        self._bars.clear()
+        self._level, self._speech = 0.0, False
         self.queue_draw()
 
     def _advance(self):
-        self._bars.append((self._peak, self._speech))
-        self._peak, self._speech = 0.0, False
+        self._level, self._speech = self._peak, self._speech_seen
+        self._peak, self._speech_seen = 0.0, False
         self.queue_draw()
         return True
 
     def _draw(self, _area, cr, width, height):
         fg = self.get_color()
-        mid = height / 2
-        step = self.BAR + self.GAP
-        count = width // step
-        bars = list(self._bars)[-count:]
-        # Before any audio (or when stopped): a faint baseline.
-        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.15)
-        cr.rectangle(0, mid - 0.5, width, 1)
-        cr.fill()
-        x = width - len(bars) * step
-        for level, speech in bars:
-            # Speech sits around 0.5–0.8 on this scale; stretch it to fill the strip.
-            h = max(2.0, min(1.0, max(0.0, (level - 0.25) / 0.6)) * height)
-            if speech:
-                cr.set_source_rgba(0.88, 0.11, 0.14, 0.95)
+        step = self.SEGMENT + self.GAP
+        count = max(1, int((width + self.GAP) // step))
+        # Speech sits around 0.5–0.8 on this scale; stretch it to fill the strip.
+        level = max(0.0, min(1.0, (self._level - 0.25) / 0.6))
+        filled = level * count
+        full, frac = int(filled), filled - int(filled)
+        y, h = (height - 10) / 2, 10.0
+        lit = (0.88, 0.11, 0.14, 0.95) if self._speech else (fg.red, fg.green, fg.blue, 0.55)
+        for index in range(count):
+            x = index * step
+            if index < full:
+                cr.set_source_rgba(*lit)
+                cr.rectangle(x, y, self.SEGMENT, h)
+                cr.fill()
+            elif index == full and frac > 0 and self._level > 0:
+                # The edge block grows with the level, as the last braille cell does.
+                cr.set_source_rgba(*lit)
+                cr.rectangle(x, y, max(1.0, self.SEGMENT * frac), h)
+                cr.fill()
             else:
-                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.45)
-            cr.rectangle(x, mid - h / 2, self.BAR, h)
-            cr.fill()
-            x += step
+                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.12)
+                cr.rectangle(x, y, self.SEGMENT, h)
+                cr.fill()
 
 
 class _UiListener(Listener):

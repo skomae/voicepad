@@ -23,8 +23,9 @@ Flathub automatically.
 
 - **Recording starts when the window opens.** You can turn that off in the menu
   under *Record when opened*. A red frame, `● REC 0:12` in the title and a level
-  scrolling waveform show that it is recording: bars turn red while the voice
-  detector hears speech, so you can see the mic is picking you up.
+  meter show that it is recording: the bar fills with the microphone and turns
+  red while the voice detector hears speech, so you can see the mic is picking
+  you up.
 - **Silence trimming and pause splitting** use the Android app's Silero VAD
   file and its settings: a 0.25 s pause ends an utterance, anything shorter
   than 0.25 s is dropped, and speech running past 20 s is cut. Each utterance
