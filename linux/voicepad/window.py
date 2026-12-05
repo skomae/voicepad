@@ -43,28 +43,30 @@ def _fmt_duration(seconds: float) -> str:
 
 
 class Waveform(Gtk.DrawingArea):
-    """The level right now: a segmented bar that fills with the microphone, red
-    while the voice detector hears speech. The TUI draws the same reading in
-    braille; neither keeps a history."""
+    """A braille spectrum, like a Winamp analyser: each column is a frequency
+    band, its height in dots is that band's level in dB, green through amber to
+    red, with peak dots that fall back. The bands come from Session
+    (spectrum.py); this widget only draws them."""
 
-    SEGMENT, GAP = 6, 3
-    STEP = 50  # ms between readings
+    STEP = 33          # ms between repaints, about 30 fps
+    HOLD_FALL = 0.02   # how far the peak dots drop per repaint
 
     def __init__(self):
-        super().__init__(content_height=40, hexpand=True)
-        self._level, self._speech = 0.0, False
-        self._peak, self._speech_seen = 0.0, False
+        super().__init__(content_height=60, hexpand=True)
+        self._bands: list[float] = []
+        self._hold: list[float] = []
         self.set_draw_func(self._draw)
         self._timer = None
 
     def push(self, level: float, speech: bool):
-        """Any thread: folds a block of audio into the reading being built."""
-        self._peak = max(self._peak, level)
-        self._speech_seen = self._speech_seen or speech
+        """Kept for the listener signature; a spectrum does not need the level."""
+
+    def set_bands(self, bands):
+        """Any thread: the latest spectrum, 0..1 per band."""
+        self._bands = [float(v) for v in bands]
 
     def start(self):
-        self._level, self._speech = 0.0, False
-        self._peak, self._speech_seen = 0.0, False
+        self._bands, self._hold = [], []
         if self._timer is None:
             self._timer = GLib.timeout_add(self.STEP, self._advance)
         self.queue_draw()
@@ -73,40 +75,80 @@ class Waveform(Gtk.DrawingArea):
         if self._timer is not None:
             GLib.source_remove(self._timer)
             self._timer = None
-        self._level, self._speech = 0.0, False
+        self._bands, self._hold = [], []
         self.queue_draw()
 
     def _advance(self):
-        self._level, self._speech = self._peak, self._speech_seen
-        self._peak, self._speech_seen = 0.0, False
+        if self._bands:
+            if len(self._hold) != len(self._bands):
+                self._hold = list(self._bands)
+            else:
+                self._hold = [max(v, h - self.HOLD_FALL) for v, h in zip(self._bands, self._hold)]
         self.queue_draw()
         return True
 
-    def _draw(self, _area, cr, width, height):
-        fg = self.get_color()
-        step = self.SEGMENT + self.GAP
-        count = max(1, int((width + self.GAP) // step))
-        # Speech sits around 0.5–0.8 on this scale; stretch it to fill the strip.
-        level = max(0.0, min(1.0, (self._level - 0.25) / 0.6))
-        filled = level * count
-        full, frac = int(filled), filled - int(filled)
-        y, h = (height - 10) / 2, 10.0
-        lit = (0.88, 0.11, 0.14, 0.95) if self._speech else (fg.red, fg.green, fg.blue, 0.55)
+    @staticmethod
+    def _resample(values, count: int) -> list[float]:
+        """The bands as `count` columns (fewer bands than columns, or more)."""
+        data = list(values)
+        if not data:
+            return [0.0] * count
+        if len(data) == count:
+            return data
+        out = []
         for index in range(count):
-            x = index * step
-            if index < full:
-                cr.set_source_rgba(*lit)
-                cr.rectangle(x, y, self.SEGMENT, h)
-                cr.fill()
-            elif index == full and frac > 0 and self._level > 0:
-                # The edge block grows with the level, as the last braille cell does.
-                cr.set_source_rgba(*lit)
-                cr.rectangle(x, y, max(1.0, self.SEGMENT * frac), h)
-                cr.fill()
-            else:
-                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.12)
-                cr.rectangle(x, y, self.SEGMENT, h)
-                cr.fill()
+            pos = index * (len(data) - 1) / max(1, count - 1)
+            low = int(pos)
+            high = min(len(data) - 1, low + 1)
+            out.append(data[low] * (1 - (pos - low)) + data[high] * (pos - low))
+        return out
+
+    def _draw(self, _area, cr, width, height):
+        # The plate: dark glass, so the dots read the same in light and dark themes.
+        cr.set_source_rgba(0.04, 0.05, 0.045, 1.0)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        if not self._bands:
+            return
+        rows = max(2, int(round(height / 14.0)))     # braille cells stacked up
+        cell_h = height / rows
+        dx = cell_h / 4                               # dot pitch
+        cell_w = 2 * dx + dx * 0.5                    # two columns and a gap
+        cells = max(1, int((width - dx * 0.5) // cell_w))
+        values = self._resample(self._bands, cells)
+        holds = self._resample(self._hold, cells) if self._hold else [0.0] * cells
+        dots = rows * 4                               # dot rows per column
+        size = max(1.4, dx * 0.72)
+        off, green, amber, red, peak = [], [], [], [], []
+        for index, value in enumerate(values):
+            x0 = index * cell_w + dx * 0.5
+            lit = int(value * dots + 0.5)
+            for step in range(dots):                 # 0 is the bottom dot
+                row = rows - 1 - step // 4
+                y = row * cell_h + (3 - (step % 4) + 0.5) * dx
+                if step < lit:
+                    bucket = green if step < dots * 0.62 else amber if step < dots * 0.9 else red
+                else:
+                    bucket = off
+                bucket.append((x0, y))
+                bucket.append((x0 + dx, y))
+            held = int(holds[index] * dots)
+            if held:
+                row = rows - 1 - min(dots - 1, held) // 4
+                y = row * cell_h + (3 - (min(dots - 1, held) % 4) + 0.5) * dx
+                peak.append((x0, y))
+                peak.append((x0 + dx, y))
+        for points, colour in ((off, (1.0, 1.0, 1.0, 0.07)),
+                               (green, (0.28, 0.92, 0.38, 0.95)),
+                               (amber, (0.97, 0.72, 0.16, 0.95)),
+                               (red, (0.96, 0.25, 0.16, 0.95)),
+                               (peak, (1.0, 1.0, 1.0, 0.85))):
+            if not points:
+                continue
+            cr.set_source_rgba(*colour)
+            for x, y in points:
+                cr.rectangle(x - size / 2, y - size / 2, size, size)
+            cr.fill()
 
 
 class _UiListener(Listener):
@@ -117,6 +159,9 @@ class _UiListener(Listener):
 
     def on_level(self, level, speech):
         self.win.waveform.push(level, speech)
+
+    def on_spectrum(self, bands):
+        self.win.waveform.set_bands(bands)
 
     def on_note_started(self, note_id):
         GLib.idle_add(self.win.on_note_started, note_id)

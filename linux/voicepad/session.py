@@ -18,6 +18,7 @@ import numpy as np
 
 from . import SAMPLE_RATE, autosplit, backlog, models, speakers
 from . import engine as engines
+from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
 from .detector import SpeechDetector
@@ -33,6 +34,7 @@ KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
 class Listener:
     def on_level(self, level: float, speech: bool): ...
+    def on_spectrum(self, bands): ...
     def on_note_started(self, note_id: str): ...
     def on_segment(self, note_id: str, text: str, full_text: str | None = None): ...
     def on_preview(self, note_id: str, text: str): ...
@@ -95,6 +97,7 @@ class Session:
         self.separate_speakers = False
         self._vad_path = vad_path
         self._detector = SpeechDetector(vad_path)
+        self._spectrum = spectrum.Spectrum()
         self._lock = threading.Lock()
         self._current: _Recording | None = None
         self._jobs: queue.Queue = queue.Queue()
@@ -145,7 +148,11 @@ class Session:
         if self.separate_speakers:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
-        self._current = _Recording(note["id"], WavWriter(self.store.audio_path(note)))
+        self._spectrum.reset()
+        audio = self.store.audio_path(note)
+        if audio is None:  # new_note() always names a file, but the type says maybe
+            raise RuntimeError("a new note has no audio file")
+        self._current = _Recording(note["id"], WavWriter(audio))
         self.listener.on_note_started(note["id"])
 
     def split(self) -> str | None:
@@ -198,6 +205,9 @@ class Session:
             if speaking:
                 rec.last_voice_at = now
             self.listener.on_level(level, speaking)
+            bands = self._spectrum.push(samples)
+            if bands is not None:
+                self.listener.on_spectrum(bands)
             if not speaking:
                 # Silence is never needed again beyond what the detector may
                 # still backdate a starting utterance to.
