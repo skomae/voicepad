@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, "/app/lib/voicepad")
 
-from voicepad import SAMPLE_RATE, autosplit, chunks, cleanup, dates, paths, speakers  # noqa: E402
+from voicepad import SAMPLE_RATE, autosplit, backlog, chunks, cleanup, dates, guard, paths, speakers  # noqa: E402
 from voicepad.detector import SpeechDetector  # noqa: E402
 from voicepad.notes import DONE, WavWriter, new_note, read_wav  # noqa: E402
 from voicepad.session import join_text  # noqa: E402
@@ -80,6 +80,12 @@ check("an older note's absolute time carries the year",
       str(time.localtime(_old / 1000).tm_year) in dates.absolute(_old))
 
 check("Chinese joins without a space", join_text(["你好", "世界"]) == "你好世界")
+
+# A decoder loop is cut to what the audio could hold; real speech is untouched
+# (the full set is linux/tests/guard_test.py).
+check("a decoder loop is kept once", guard.clean(" ".join(["the cat sat on the mat"] * 4), 60.0) == "the cat sat on the mat")
+check("real repetition is left alone", guard.clean("no no no, I said no", 3.0) == "no no no, I said no")
+check("a stalled model reads as behind", backlog.behind_seconds(134.0, 100.0) == 34)
 
 # Separate speakers: one voice reads as before, a second one starts labelled paragraphs.
 one, two = np.array([1, 0, 0], np.float32), np.array([0, 1, 0], np.float32)

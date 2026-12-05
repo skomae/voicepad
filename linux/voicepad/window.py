@@ -517,7 +517,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.record_button.add_css_class("destructive-action")
             self.record_button.remove_css_class("rec-dot")
             self.view.add_css_class("recording-frame")
-            self.state_label.set_label("Recording — click ■ to stop")
+            self.state_label.set_label(self._recording_label())
         else:
             self.record_button.remove_css_class("destructive-action")
             self.record_button.add_css_class("rec-dot")
@@ -531,12 +531,23 @@ class VoicePadWindow(Adw.ApplicationWindow):
         state, _, message = self.engine_state
         return message if state in ("downloading", "loading", "error") else "Not recording"
 
+    def _recording_label(self) -> str:
+        # Right after the state word, so a stalled model is the first thing read
+        # rather than something that looks like a quiet room.
+        behind = self.session.behind_seconds()
+        return f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
+
     def _tick(self):
         if self.started_at is not None:
             el = _fmt_duration(time.monotonic() - self.started_at)
             self.elapsed.set_label(el)
             part = f" · part {self.part + 1}" if self.part else ""
-            self.title.set_subtitle(f"● REC {el}{part}")
+            behind = self.session.behind_seconds()
+            self.title.set_subtitle(f"● REC {el}{part}" + (f" · {behind}s behind" if behind else ""))
+            if self.session.recording:
+                label = self._recording_label()
+                if self.state_label.get_label() != label:
+                    self.state_label.set_label(label)
         return True
 
     def _preview_tick(self):

@@ -333,6 +333,10 @@ class VoicepadApp(App):
         if self.session.recording:
             seconds = int(time.monotonic() - self._rec_started) if self._rec_started else 0
             marker = "[bold]● Listening[/] %d:%02d" % (seconds // 60, seconds % 60)
+            behind = self.session.behind_seconds()
+            if behind:
+                # A stalled model must not read as a quiet room.
+                marker += f"  [yellow]{behind}s behind[/]"
         else:
             marker = "[dim]○ ready[/]"
         filled = int(round(snapshot["level"] * LEVEL_CELLS))
