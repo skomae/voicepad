@@ -8,13 +8,15 @@ note at that instant and starts the next without stopping the stream.
 Listener callbacks arrive on background threads; the UI hops to the main loop.
 """
 
+import collections
 import queue
 import threading
+import time
 import traceback
 
 import numpy as np
 
-from . import SAMPLE_RATE, autosplit, models, speakers
+from . import SAMPLE_RATE, autosplit, backlog, models, speakers
 from . import engine as engines
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
@@ -96,6 +98,9 @@ class Session:
         self._lock = threading.Lock()
         self._current: _Recording | None = None
         self._jobs: queue.Queue = queue.Queue()
+        # When each queued utterance began (time.monotonic()), oldest first: the
+        # worker takes commits in order, so it drops the head as each one ends.
+        self._waiting: collections.deque[float] = collections.deque()
         self._preview: tuple[str, np.ndarray] | None = None
         self._segments: dict[str, list[str]] = {}
         self._transcripts: dict[str, speakers.SpeakerTranscript] = {}
@@ -118,6 +123,12 @@ class Session:
     def current_note(self) -> str | None:
         rec = self._current
         return rec.note_id if rec else None
+
+    def behind_seconds(self) -> int:
+        """Seconds of finished speech the model has not transcribed yet, or 0
+        while it keeps up; shown so a stalled model can't pass for a quiet room."""
+        oldest = self._waiting[0] if self._waiting else None
+        return backlog.behind_seconds(time.monotonic(), oldest)
 
     def start(self) -> str:
         with self._lock:
@@ -208,6 +219,7 @@ class Session:
         rec.last_span_end = span.end
         rec.buffer.drop_before(span.end)
         self._preview = None
+        self._waiting.append(time.monotonic() - (rec.buffer.end - span.start) / SAMPLE_RATE)
         self._jobs.put(("commit", rec.note_id, audio))
 
     def _finish(self, rec: _Recording):
@@ -256,6 +268,8 @@ class Session:
                     self._failed.add(job[1])
                     self.store.update(job[1], lastError=str(e))
             finally:
+                if job[0] == "commit" and self._waiting:
+                    self._waiting.popleft()
                 self._jobs.task_done()
             if self._jobs.empty():
                 self._run_preview()
