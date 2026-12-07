@@ -7,6 +7,7 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.voicepad.app.CrashGuard
 import com.voicepad.app.audio.AudioRecorder
 import java.io.File
 
@@ -102,6 +103,16 @@ class SherpaEngine(
     override fun transcribe(samples: FloatArray, languageHint: String?, preview: Boolean): Transcript {
         // Very short clips just produce noise or hallucinations.
         if (samples.size < AudioRecorder.SAMPLE_RATE / 2) return Transcript("", null)
+        // A native crash (or a low-memory kill) in a large model leaves this mark, so the
+        // next launch can offer a lighter one.
+        return if (CapabilityDetector.lighterEngine(choice) != null) {
+            CrashGuard.during(CrashGuard.Risky.HEAVY_ASR) { run(samples) }
+        } else {
+            run(samples)
+        }
+    }
+
+    private fun run(samples: FloatArray): Transcript {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, AudioRecorder.SAMPLE_RATE)

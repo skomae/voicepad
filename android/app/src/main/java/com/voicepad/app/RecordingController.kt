@@ -47,11 +47,16 @@ import com.voicepad.app.llm.LlmChoice
 import com.voicepad.app.llm.LlmEngine
 import com.voicepad.app.shizuku.ShizukuInput
 import com.voicepad.app.shizuku.ShizukuStatus
+import com.voicepad.app.llm.Guidance
 import com.voicepad.app.llm.LlmGuidance
 import com.voicepad.app.llm.LlmModelManager
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.llm.createLlmEngine
 import com.voicepad.app.transcription.AudioLevel
+import com.voicepad.app.transcription.CapabilityDetector
+import com.voicepad.app.transcription.CapabilityTier
+import com.voicepad.app.transcription.CellularDownloads
+import com.voicepad.app.transcription.DownloadGate
 import com.voicepad.app.transcription.AutoEngine
 import com.voicepad.app.transcription.ChunkPlanner
 import com.voicepad.app.transcription.ChunkPlanner.Span
@@ -129,6 +134,13 @@ import org.json.JSONArray
  */
 enum class TypingDestination { ON_DEVICE, BLUETOOTH }
 
+/** When the floating widget (the typing bubble over other apps) is on screen. */
+enum class WidgetMode(val label: String) {
+    OFF("Off"),
+    ALWAYS("Always"),
+    WHILE_RECORDING("While recording"),
+}
+
 /**
  * How the microphone captures sound, from close speech to a distant loudspeaker.
  * Room modes record the whole room, even out loudness, and use Whisper turbo.
@@ -188,6 +200,14 @@ class RecordingController(
         val startedAt: Long? = null,
         val liveText: String = "",
         val recordingNoteId: String? = null,
+        /** The note open in the live editor (see [beginLiveEdit]), if any. */
+        val liveEditNoteId: String? = null,
+        /** That note's settled transcript, growing as speech is committed. */
+        val liveEditCommitted: String = "",
+        /** Words still being heard in it: shown, not yet editable. */
+        val liveEditTail: String = "",
+        /** The microphone is closed for now (from the live editor); the recording carries on when it reopens. */
+        val micPaused: Boolean = false,
         val engineStatus: EngineStatus = EngineStatus.Idle,
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
@@ -221,6 +241,8 @@ class RecordingController(
         val shizukuStatus: ShizukuStatus = ShizukuStatus.UNKNOWN,
         /** Where finished transcripts are typed: this device (Shizuku) or a paired computer (Bluetooth). */
         val typingDestination: TypingDestination = TypingDestination.ON_DEVICE,
+        /** When the floating widget shows over other apps. */
+        val widgetMode: WidgetMode = WidgetMode.OFF,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -275,6 +297,12 @@ class RecordingController(
         /** Whether this device can be a Bluetooth keyboard at all; false hides the button. */
         val keyboardSupport: KeyboardSupport = KeyboardSupport.UNKNOWN,
         val transmitError: String? = null,
+        /** What to do about model downloads on mobile data. */
+        val cellularDownloads: CellularDownloads = CellularDownloads.ASK,
+        /** What this phone can carry (see [CapabilityDetector]); the user may override it. */
+        val capabilityTier: CapabilityTier = CapabilityTier.FULL,
+        /** What the hardware check said, shown next to an override. */
+        val detectedTier: CapabilityTier = CapabilityTier.FULL,
         /** Whether the optional LLM transform runs before typing. */
         val llmEnabled: Boolean = false,
         val llmStatus: LlmStatus = LlmStatus.Idle,
@@ -327,6 +355,8 @@ class RecordingController(
     }
 
     companion object {
+        /** How long a Shizuku paste gets to read the clipboard before the next send replaces it. */
+        const val SHIZUKU_PASTE_SETTLE_MS = 400L
         private const val TAG = "RecordingController"
         /** Longest audio one model call gets (Whisper's window is 30 s). */
         private const val MAX_CHUNK_SECONDS = 25.0
@@ -365,6 +395,10 @@ class RecordingController(
     }
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val detectedTier = CapabilityDetector.detect(context)
+
+    /** Holds big downloads back on mobile data; MainActivity shows its question. */
+    val downloads = DownloadGate(context) { _state.value.cellularDownloads }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = AudioRecorder()
     private val models = ModelManager(context)
@@ -395,6 +429,10 @@ class RecordingController(
             shizukuStatus = ShizukuInput.status(),
             typingDestination = prefs.getString("typingDestination", null)
                 ?.let { runCatching { TypingDestination.valueOf(it) }.getOrNull() } ?: TypingDestination.ON_DEVICE,
+            // Before this setting, the widget came with Shizuku typing and stayed up between recordings.
+            widgetMode = prefs.getString("widgetMode", null)
+                ?.let { runCatching { WidgetMode.valueOf(it) }.getOrNull() }
+                ?: if (prefs.getBoolean("shizukuTyping", false)) WidgetMode.ALWAYS else WidgetMode.OFF,
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -425,6 +463,11 @@ class RecordingController(
             captionHz = prefs.getInt("captionHz", DEFAULT_CAPTION_HZ).coerceIn(CAPTION_HZ),
             inputDevices = inputs.devices.value,
             selectedInputKey = prefs.getString("inputDevice", null),
+            detectedTier = detectedTier,
+            cellularDownloads = prefs.getString("cellularDownloads", null)
+                ?.let { runCatching { CellularDownloads.valueOf(it) }.getOrNull() } ?: CellularDownloads.ASK,
+            capabilityTier = prefs.getString("capabilityTier", null)
+                ?.let { runCatching { CapabilityTier.valueOf(it) }.getOrNull() } ?: detectedTier,
             llmEnabled = prefs.getBoolean("llmEnabled", false),
             llmChoice = prefs.getString("llmChoice", null)
                 ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
@@ -452,6 +495,24 @@ class RecordingController(
 
     /** Live input level 0..1, polled by the UI. */
     val level: Float get() = recorder.level
+
+    /** One call to the speech model, for Settings' look under the hood. */
+    data class ModelCall(
+        val engine: String?,
+        val language: String?,
+        val audioSeconds: Double,
+        val millis: Long,
+        val preview: Boolean,
+        val at: Long,
+    )
+
+    /** The speech model's most recent call. */
+    @Volatile
+    var lastModelCall: ModelCall? = null
+        private set
+
+    /** The speech model is working on some audio right now. */
+    val modelBusy: Boolean get() = engineMutex.isLocked
 
     /**
      * How much of the auto-split wait is left, polled by the UI for the marker
@@ -563,6 +624,13 @@ class RecordingController(
     private var autoCleanupJob: Job? = null
     /** Notes whose audio failed to compress automatically; not retried until the app restarts. */
     private val autoCompressFailed = mutableSetOf<String>()
+
+    init {
+        // A download held for Wi-Fi says so once, rather than sitting at 0%.
+        scope.launch {
+            downloads.waiting.collect { w -> w?.let { toast("Waiting for Wi-Fi to download ${it.name}.", long = true) } }
+        }
+    }
 
     init {
         // Before anything records: repair what a crash or kill left behind.
@@ -814,7 +882,7 @@ class RecordingController(
             for (choice in targets) {
                 _state.update { it.copy(preload = PreloadStatus.Running(done.toDouble() / targets.size, choice.displayName)) }
                 try {
-                    models.install(choice) { p ->
+                    models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
                         _state.update { it.copy(preload = PreloadStatus.Running((done + p) / targets.size, choice.displayName)) }
                     }
                 } catch (e: CancellationException) {
@@ -837,7 +905,14 @@ class RecordingController(
     }
 
     fun loadEngine() {
+        // First run: the walkthrough decides which model to fetch, and when.
+        if (_state.value.showSetup) return
         val choice = _state.value.activeEngine
+        // A large model closed the app last time and the user hasn't answered yet: don't load it unasked.
+        if (CrashGuard.Risky.HEAVY_ASR in CrashGuard.crashedDuring && CapabilityDetector.lighterEngine(choice) != null) {
+            setStatus(EngineStatus.Failed("Held back: the app closed while transcribing with this model last time."))
+            return
+        }
         loadJob?.cancel()
         loadJob = scope.launch {
             val old = engineMutex.withLock { engine.also { engine = null } }
@@ -845,7 +920,7 @@ class RecordingController(
             val downloading = !models.isInstalled(choice)
             setStatus(EngineStatus.Loading(0.0, downloading))
             try {
-                models.install(choice) { p ->
+                models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
                     scope.launch { if (_state.value.activeEngine == choice) setStatus(EngineStatus.Loading(p, true)) }
                 }
                 setStatus(EngineStatus.Loading(1.0, false))
@@ -910,7 +985,16 @@ class RecordingController(
     ): Transcript = engineMutex.withLock {
         val current = engine ?: throw IllegalStateException("The model isn't loaded.")
         withContext(Dispatchers.Default) {
+            val started = android.os.SystemClock.elapsedRealtime()
             val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
+            lastModelCall = ModelCall(
+                engine = result.engine,
+                language = result.language,
+                audioSeconds = samples.size.toDouble() / AudioRecorder.SAMPLE_RATE,
+                millis = android.os.SystemClock.elapsedRealtime() - started,
+                preview = preview,
+                at = System.currentTimeMillis(),
+            )
             // A decoder loop is cut here, before it reaches a note, a translation or
             // a typed-out word; the audio is measured, not guessed, from the samples
             // this call actually saw.
@@ -1023,9 +1107,107 @@ class RecordingController(
      * exact moment. The microphone keeps running, so nothing is lost between
      * the two; the finished note transcribes in the background.
      */
+    // region Live edit
+    //
+    // Tapping the words being transcribed opens them in an editor while you keep
+    // talking: settled words go in at the cursor. While it's open, that note is
+    // held (nothing goes to the clipboard or keyboard) until it's saved, saved
+    // and sent, or cancelled.
+
+    enum class LiveEditOutcome { SAVE, SAVE_AND_SEND, CANCEL }
+
+    /** Notes opened in the editor never send themselves; only Save & Send does. */
+    private val heldNotes = mutableSetOf<String>()
+    /** Other notes that finished while the editor was open, sent once it closes. */
+    private val deferredSends = mutableListOf<String>()
+
+    /** Opens the note being recorded in the live editor. False when there's nothing to edit or it's already open. */
+    fun beginLiveEdit(): Boolean {
+        val s = session ?: return false
+        if (_state.value.liveEditNoteId != null || !_state.value.isRecording) return false
+        heldNotes += s.noteId
+        _state.update { it.copy(liveEditNoteId = s.noteId, liveEditCommitted = s.committedText, liveEditTail = s.tail.text) }
+        return true
+    }
+
+    /**
+     * Closes the editor. Save keeps [text] as the note's text; Save & Send also
+     * copies it and types it where auto-send would; Cancel keeps the transcript
+     * and sends nothing. Either way the note ends here (recording carries on
+     * into a new one) and never sends itself.
+     */
+    fun endLiveEdit(outcome: LiveEditOutcome, text: String) {
+        val noteId = _state.value.liveEditNoteId ?: return
+        // Recording carries on into a new note, so a mic closed for editing opens again.
+        setMicPaused(false)
+        val stillRecording = _state.value.isRecording && _state.value.recordingNoteId == noteId
+        _state.update { it.copy(liveEditNoteId = null, liveEditCommitted = "", liveEditTail = "") }
+        if (stillRecording) split()
+        // Notes held back while the editor was open go first, in order.
+        val waiting = deferredSends.toList()
+        deferredSends.clear()
+        waiting.forEach { id -> queueSend { finishOrConfirm(id) } }
+        val edited = text.trim()
+        if (outcome == LiveEditOutcome.CANCEL) return
+        if (edited.isEmpty()) {
+            toast("Nothing to save")
+            return
+        }
+        store.addRevision(noteId, edited, RevisionSource.EDIT)
+        if (outcome == LiveEditOutcome.SAVE) {
+            toast("Saved, not sent")
+        } else {
+            queueSend { copyWhenDone(noteId, edited) }
+        }
+    }
+
+    /**
+     * Closes or reopens the microphone without ending the recording: for editing
+     * in peace, then picking up where you left off. What was being said when it
+     * closed is still transcribed.
+     */
+    fun setMicPaused(paused: Boolean) {
+        if (paused == _state.value.micPaused) return
+        if (paused && !_state.value.isRecording) return
+        try {
+            if (paused) recorder.pause() else recorder.resume()
+        } catch (e: Throwable) {
+            showError(e.message ?: "The microphone couldn't start again.")
+            return
+        }
+        _state.update { it.copy(micPaused = paused) }
+        DebugLog.i(TAG, if (paused) "mic paused for editing" else "mic resumed")
+    }
+
+    /**
+     * Sends one after another: the editor closing can release several notes at once,
+     * and back-to-back sends would collide. The keyboard drops a send while it's
+     * still typing, and Shizuku's paste reads the clipboard after the next send
+     * may have replaced it.
+     */
+    private val sendQueue = Mutex()
+
+    private fun queueSend(send: () -> Unit) {
+        scope.launch {
+            sendQueue.withLock {
+                typingJob?.join()
+                send()
+                typingJob?.join()
+                // Give a Shizuku paste time to read the clipboard before the next one replaces it.
+                if (_state.value.shizukuTyping) delay(SHIZUKU_PASTE_SETTLE_MS)
+            }
+        }
+    }
+
+    // endregion
+
     fun split() {
         val old = session ?: return
         if (!_state.value.isRecording) return
+        if (old.noteId == _state.value.liveEditNoteId) {
+            toast("Finish editing first: save or cancel")
+            return
+        }
         val fileName = "${UUID.randomUUID()}.wav"
         val at = try {
             recorder.switchFile(File(store.recordingsDir, fileName))
@@ -1052,10 +1234,11 @@ class RecordingController(
         tailTranslateJob?.cancel()
         rewriteJob?.cancel()
         _state.update {
-            it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null,
+            it.copy(isRecording = false, startedAt = null, activeInputName = null, recordingNoteId = null, micPaused = false,
                 liveText = "", liveTranslation = null, liveTransform = null, partNumber = 1, behindSeconds = 0)
         }
         recorder.writeError?.let { showError("Part of this recording couldn't be saved: $it") }
+        if (!widgetWanted()) hideTypingBubble()
         // Taken now, so a quick restart's new live job isn't the one cancelled.
         val job = liveJob
         liveJob = null
@@ -1244,7 +1427,12 @@ class RecordingController(
                     translateTail(s)
                     rewriteLive(s)
                 }
-                _state.update { it.copy(liveText = join(s.committedText, tail.text)) }
+                _state.update {
+                    it.copy(
+                        liveText = join(s.committedText, tail.text),
+                        liveEditTail = if (s.noteId == it.liveEditNoteId) tail.text else it.liveEditTail,
+                    )
+                }
                 publishLiveTranslation(s)
             }
             null
@@ -1323,12 +1511,26 @@ class RecordingController(
         _state.update { it.copy(shizukuTyping = enabled) }
         if (enabled) {
             refreshShizuku()
-            // The bubble draws over other apps; ask for that the first time it's needed.
-            if (!Settings.canDrawOverlays(context)) requestOverlayPermission()
-            showTypingBubble()
-        } else {
-            hideTypingBubble()
+            // The widget shows where typing goes; offer it with Shizuku unless it was chosen already.
+            if (!prefs.contains("widgetMode") && _state.value.widgetMode == WidgetMode.OFF) setWidgetMode(WidgetMode.ALWAYS)
         }
+    }
+
+    /** Off, always, or only while recording: whether the floating widget is drawn over other apps. */
+    fun setWidgetMode(mode: WidgetMode) {
+        prefs.edit { putString("widgetMode", mode.name) }
+        _state.update { it.copy(widgetMode = mode) }
+        if (mode != WidgetMode.OFF && !Settings.canDrawOverlays(context)) {
+            // The widget draws over other apps; ask for that the first time it's needed.
+            requestOverlayPermission()
+        }
+        if (widgetWanted()) showTypingBubble() else hideTypingBubble()
+    }
+
+    private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
+        WidgetMode.OFF -> false
+        WidgetMode.ALWAYS -> true
+        WidgetMode.WHILE_RECORDING -> _state.value.isRecording
     }
 
     /** Opens the system screen for "Display over other apps", so the bubble can float. */
@@ -1343,7 +1545,7 @@ class RecordingController(
     }
 
     private fun showTypingBubble() {
-        if (!_state.value.shizukuTyping) return
+        if (!widgetWanted()) return
         if (!Settings.canDrawOverlays(context)) return
         TypingBubble.show(
             context,
@@ -1431,9 +1633,10 @@ class RecordingController(
         _state.value.transmitStatus == SinkStatus.CONNECTED
 
     /** Puts a just-finished recording's transcript on the clipboard and says so with a toast. */
-    private fun copyWhenDone(noteId: String) {
-        val text = store.note(noteId)?.currentText?.takeIf { it.isNotBlank() } ?: return
-        val copy = _state.value.copyWhenDone
+    private fun copyWhenDone(noteId: String, edited: String? = null) {
+        val text = (edited ?: store.note(noteId)?.currentText)?.takeIf { it.isNotBlank() } ?: return
+        // Save & Send is an explicit send: it copies even with copying-when-done off.
+        val copy = _state.value.copyWhenDone || edited != null
         if (copy) {
             context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("VoicePad transcript", text))
@@ -1478,6 +1681,16 @@ class RecordingController(
      * behaves exactly as before.
      */
     private fun finishOrConfirm(noteId: String, sendNow: Boolean = false) {
+        if (noteId in heldNotes) {
+            // Opened in the live editor: its Save & Send decides (or did).
+            if (noteId != _state.value.liveEditNoteId) heldNotes -= noteId
+            return
+        }
+        if (_state.value.liveEditNoteId != null) {
+            // Nothing goes to the clipboard or keyboard while the editor is open: send it after.
+            deferredSends += noteId
+            return
+        }
         val text = store.note(noteId)?.currentText ?: ""
         if (!sendNow && _state.value.confirmSendsByVoice && text.isNotBlank()) {
             armConfirmation(noteId)
@@ -1507,6 +1720,8 @@ class RecordingController(
     /** Splits the note being recorded when the auto-split rule says so. */
     private fun maybeAutoSplit(s: LiveSession) {
         if (s !== session || !_state.value.isRecording) return
+        // Never splits a note that's open in the live editor.
+        if (s.noteId == _state.value.liveEditNoteId) return
         val speaking = s.detector?.inSpeech ?: true
         if (_state.value.autoSplit.shouldSplit(
                 s.origin,
@@ -1562,6 +1777,10 @@ class RecordingController(
             if (s === session) {
                 _state.update { it.copy(liveText = s.committedText) }
                 publishLiveTranslation(s)
+            }
+            // The live editor follows its note even after Stop, until its last words are in.
+            if (s.noteId == _state.value.liveEditNoteId) {
+                _state.update { it.copy(liveEditCommitted = s.committedText, liveEditTail = if (s === session) it.liveEditTail else "") }
             }
             // Keep committed text on disk in case the app dies.
             store.update(s.noteId) { it.copy(partialText = s.committedText.ifBlank { null }) }
@@ -2495,6 +2714,23 @@ class RecordingController(
     fun retypeNote(noteId: String): Boolean =
         typeNoteWith(noteId, if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null)
 
+    /** Types the newest note that has text on the connected computer; says so when there's none. */
+    fun typeLatestNote() {
+        val latest = latestNote()
+        if (latest == null) toast("No note to type yet.") else typeNote(latest.id)
+    }
+
+    // Live audio for the microphone panel. Positions are in samples since the recording began.
+    val micSampleCount: Int get() = recorder.sampleCount
+    val micChannelCount: Int get() = recorder.channelCount
+    fun micAudio(from: Int, to: Int): FloatArray = recorder.samples(from, to)
+    fun micChannelAudio(channel: Int, from: Int, to: Int): FloatArray = recorder.channelSamples(channel, from, to)
+    fun micDetails(): AudioRecorder.CaptureDetails? = recorder.details()
+
+    /** The newest note that has text, if any. */
+    fun latestNote(): Note? =
+        store.notes.value.filter { !it.archived && it.currentText.isNotBlank() }.maxByOrNull { it.createdAt }
+
     fun typeNote(noteId: String): Boolean {
         val note = store.note(noteId) ?: return false
         if (_state.value.transmitStatus != SinkStatus.CONNECTED) return false
@@ -2880,8 +3116,55 @@ class RecordingController(
         _state.update { it.copy(recentPrompts = recent) }
     }
 
-    fun llmAdvice(choice: LlmChoice): LlmAdvice =
-        LlmGuidance.advice(deviceSpecs, _state.value.engineChoice, choice)
+    fun llmAdvice(choice: LlmChoice): LlmAdvice {
+        val advice = LlmGuidance.advice(deviceSpecs, _state.value.engineChoice, choice)
+        return if (_state.value.capabilityTier == CapabilityTier.LITE && !CapabilityDetector.llmFitsLite(choice)) {
+            LlmAdvice(Guidance.NOT_RECOMMENDED, "Too heavy for Lite mode.")
+        } else {
+            advice
+        }
+    }
+
+    fun setCellularDownloads(policy: CellularDownloads) {
+        prefs.edit { putString("cellularDownloads", policy.name) }
+        _state.update { it.copy(cellularDownloads = policy) }
+    }
+
+    /** Sets Lite or Full by hand; setting it to what the hardware check found clears the override. */
+    fun setCapabilityTier(tier: CapabilityTier) {
+        prefs.edit { if (tier == detectedTier) remove("capabilityTier") else putString("capabilityTier", tier.name) }
+        _state.update { it.copy(capabilityTier = tier) }
+    }
+
+    /**
+     * After the app died running a large speech model: switch to a lighter one
+     * (and to Lite mode, so the heavy ones stop being suggested).
+     */
+    fun downgradeSpeechModel() {
+        setCapabilityTier(CapabilityTier.LITE)
+        if (_state.value.captureTuning.roomCapture) {
+            // Background voices is what forces Whisper Turbo: turning it off is the lighter model.
+            setCaptureTuning(CaptureTuning.NEAR_FIELD)
+        } else {
+            CapabilityDetector.lighterEngine(_state.value.engineChoice)?.let(::setEngineChoice)
+        }
+    }
+
+    /** What the crash dialog offers for [downgradeSpeechModel], or null when nothing is lighter. */
+    fun lighterSpeechOffer(): String? {
+        val s = _state.value
+        if (s.captureTuning.roomCapture) return "Turn off background voices"
+        return CapabilityDetector.lighterEngine(s.engineChoice)?.let { "Use ${it.shortName} instead" }
+    }
+
+    /**
+     * After the app died running the LLM: a smaller model if there is one,
+     * otherwise turn the LLM off.
+     */
+    fun downgradeLlm() {
+        val smaller = CapabilityDetector.smallerLlm(_state.value.llmChoice)
+        if (smaller != null) setLlmChoice(smaller) else setLlmEnabled(false)
+    }
 
     /** Loads the chosen model; [force] loads it for one-off rewrites even with the toggle off. */
     fun loadLlm(force: Boolean = false) {
@@ -2896,7 +3179,9 @@ class RecordingController(
             llmMutex.withLock { llm?.release(); llm = null }
             setLlmStatus(LlmStatus.Loading(0.0, !llmModels.isInstalled(choice)))
             try {
-                llmModels.install(choice) { p -> setLlmStatus(LlmStatus.Loading(p, true)) }
+                llmModels.install(choice, { downloads.clear(choice.displayName, choice.downloadSizeMb) }) { p ->
+                    setLlmStatus(LlmStatus.Loading(p, true))
+                }
                 setLlmStatus(LlmStatus.Loading(1.0, false))
                 val engine = withContext(Dispatchers.Default) { createLlmEngine(
                         llmModels.file(choice),
@@ -3117,6 +3402,17 @@ class RecordingController(
         DebugLog.i(TAG, "reply was the worked example; asking again without it")
         onReset()
         current.transformStream(text, ask, withExample = false, onChunk = onChunk)
+    }
+
+    /**
+     * Settings' prompt tester: the model's rewrite of [text] with [prompt], streamed
+     * to [onChunk] and never cached, loading the model first if it isn't loaded.
+     */
+    suspend fun tryPrompt(text: String, prompt: String, onChunk: (String) -> Unit, onReset: () -> Unit): String {
+        if (awaitLlm() == null) {
+            throw IllegalStateException((_state.value.llmStatus as? LlmStatus.Failed)?.message ?: "The model couldn't load.")
+        }
+        return rewrite(text, prompt, onChunk, onReset)
     }
 
     /** The loaded engine, waiting for the chosen model to load first (null if it can't). */

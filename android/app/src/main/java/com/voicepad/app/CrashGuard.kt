@@ -19,6 +19,7 @@ object CrashGuard {
         OUTER_SCREEN("showing the conversation on the outer screen", "Stop using it", "Keep using it"),
         LOCAL_VOICE("speaking with an on-device voice", "Use the phone's voice", "Keep on-device voices"),
         LOCAL_LLM("rewriting text with the on-device model", "Turn the LLM off", "Keep it on"),
+        HEAVY_ASR("transcribing with a large speech model", "Switch to a lighter model", "Keep this model"),
     }
 
     private const val KEY = "running"

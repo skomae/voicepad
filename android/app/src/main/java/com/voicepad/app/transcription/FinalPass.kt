@@ -204,7 +204,10 @@ class FinalPass(
             val downloading = !isInstalled
             _state.update { it.copy(status = Status.Loading(0.0, downloading)) }
             try {
-                models.install(Qwen3AsrEngine.ARCHIVE, Qwen3AsrEngine.DOWNLOAD_URL, Qwen3AsrEngine::keep) { p ->
+                models.install(
+                    Qwen3AsrEngine.ARCHIVE, Qwen3AsrEngine.DOWNLOAD_URL, Qwen3AsrEngine::keep,
+                    required = Qwen3AsrEngine.REQUIRED,
+                ) { p ->
                     _state.update { it.copy(status = Status.Loading(p, true)) }
                 }
                 _state.update { it.copy(status = Status.Loading(1.0, false)) }

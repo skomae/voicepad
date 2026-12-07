@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -86,6 +87,7 @@ import com.voicepad.app.data.NoteTranslation
 import com.voicepad.app.data.TextDiff
 import com.voicepad.app.data.TextSimilarity
 import com.voicepad.app.data.TranslationStatus
+import com.voicepad.app.data.TranslationFocus
 import com.voicepad.app.transcription.DeviceRomanizer
 import com.voicepad.app.zh.BreakdownRequest
 import com.voicepad.app.transcription.LanguageTags
@@ -436,7 +438,17 @@ internal fun TextWithTranslation(
         Column {
             LanguageLabel("English", color)
             when (translation.status) {
-                TranslationStatus.DONE -> Text(highlighted(translation.english.orEmpty(), highlightTerms), color = color)
+                TranslationStatus.DONE -> {
+                    // A long, nearly all-English transcript: only the words that changed.
+                    val spots = remember(text, translation.english) {
+                        TranslationFocus.spots(text, translation.english.orEmpty())
+                    }
+                    if (spots == null) {
+                        Text(highlighted(translation.english.orEmpty(), highlightTerms), color = color)
+                    } else {
+                        TranslationSpots(spots, text, translation, color)
+                    }
+                }
                 TranslationStatus.PENDING -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(12.dp), color = color, strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
@@ -474,6 +486,57 @@ internal fun TextWithTranslation(
             }
         }
     }
+}
+
+/**
+ * Each changed place as "…the 市场 to buy…" over "…the market to buy…", the
+ * changed words in bold, and a link to the full translation.
+ */
+@Composable
+private fun TranslationSpots(
+    spots: List<TranslationFocus.Spot>,
+    text: String,
+    translation: NoteTranslation,
+    color: Color,
+) {
+    var showFull by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        spots.forEach { spot ->
+            Column {
+                Text(
+                    focused(spot.original, spot.originalFocus),
+                    color = color.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(focused(spot.english, spot.englishFocus), color = color)
+            }
+        }
+        TextButton(onClick = { showFull = true }, contentPadding = PaddingValues(0.dp)) {
+            Text("Full translation", color = color)
+        }
+    }
+    if (showFull) {
+        AlertDialog(
+            onDismissRequest = { showFull = false },
+            confirmButton = { TextButton(onClick = { showFull = false }) { Text("Close") } },
+            title = { Text("Full translation") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val onSurface = MaterialTheme.colorScheme.onSurface
+                    translation.language?.let { LanguageLabel(LanguageTags.displayName(it), onSurface) }
+                    Text(text)
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    LanguageLabel("English", onSurface)
+                    Text(translation.english.orEmpty())
+                }
+            },
+        )
+    }
+}
+
+private fun focused(text: String, focus: IntRange): AnnotatedString = buildAnnotatedString {
+    append(text)
+    if (!focus.isEmpty()) addStyle(SpanStyle(fontWeight = FontWeight.Bold), focus.first, focus.last + 1)
 }
 
 @Composable

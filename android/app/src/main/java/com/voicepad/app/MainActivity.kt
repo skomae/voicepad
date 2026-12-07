@@ -24,6 +24,8 @@ import com.voicepad.app.conversation.ConversationController
 import com.voicepad.app.ui.ConversationScreen
 import com.voicepad.app.ui.CrashReportDialog
 import com.voicepad.app.ui.CrashGuardDialog
+import com.voicepad.app.ui.CellularDownloadDialog
+import com.voicepad.app.transcription.CapabilityDetector
 import com.voicepad.app.ui.DemoCaption
 import com.voicepad.app.ui.VoicePadScreen
 import com.voicepad.app.ui.VoicePadTheme
@@ -82,17 +84,38 @@ class MainActivity : ComponentActivity() {
                     else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                 )
             }
+            // The walkthrough was skipped or finished without the mic: ask now, or recording can't start.
+            LaunchedEffect(state.showSetup) {
+                if (!state.showSetup && !askedForPermission && !hasPermission(Manifest.permission.RECORD_AUDIO)) askPermissions()
+            }
             VoicePadTheme(state.themeMode) {
                 val conversationState by conversation.state.collectAsStateWithLifecycle()
                 val crashedDuring = conversationState.crashedDuring.firstOrNull()
                 if (crashedDuring != null) {
-                    CrashGuardDialog(crashedDuring, onAnswer = { off ->
-                        if (crashedDuring == CrashGuard.Risky.LOCAL_LLM && off) controller.setLlmEnabled(false)
+                    // The LLM steps down to a smaller model before it's turned off.
+                    val smallerLlm = CapabilityDetector.smallerLlm(state.llmChoice)
+                    val offer = if (crashedDuring == CrashGuard.Risky.LOCAL_LLM && smallerLlm != null) {
+                        "Use ${smallerLlm.shortName} instead"
+                    } else if (crashedDuring == CrashGuard.Risky.HEAVY_ASR) {
+                        controller.lighterSpeechOffer()
+                    } else {
+                        null
+                    }
+                    CrashGuardDialog(crashedDuring, offer = offer, onAnswer = { off ->
+                        if (off) when (crashedDuring) {
+                            CrashGuard.Risky.LOCAL_LLM -> controller.downgradeLlm()
+                            CrashGuard.Risky.HEAVY_ASR -> controller.downgradeSpeechModel()
+                            else -> Unit
+                        }
                         conversation.answerCrashPrompt(crashedDuring, off)
+                        // The held-back model loads now: the lighter one, or the same one if kept.
+                        if (crashedDuring == CrashGuard.Risky.HEAVY_ASR) controller.loadEngine()
                     })
                 } else {
                     CrashReportDialog()
                 }
+                val pendingDownload by controller.downloads.request.collectAsStateWithLifecycle()
+                pendingDownload?.let { CellularDownloadDialog(it, controller.downloads::answer) }
                 val connected = state.transmitStatus == SinkStatus.CONNECTED
                 val typeOnKeyboard: ((String) -> Unit)? =
                     remember(connected) { if (connected) controller::typeText else null }
@@ -180,16 +203,21 @@ class MainActivity : ComponentActivity() {
         // Start recording the moment the app is opened.
         if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
             controller.appBecameActive()
-        } else if (!askedForPermission) {
+        } else if (!askedForPermission && !controller.state.value.showSetup) {
+            // (On first run the walkthrough asks, with the reason on screen.)
             // Ask once per launch; the permission dialog itself pauses and
             // resumes the activity.
-            askedForPermission = true
-            val wanted = buildList {
-                add(Manifest.permission.RECORD_AUDIO)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            permissionLauncher.launch(wanted.toTypedArray())
+            askPermissions()
         }
+    }
+
+    private fun askPermissions() {
+        askedForPermission = true
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permissionLauncher.launch(wanted.toTypedArray())
     }
 
     private fun hasPermission(permission: String) =

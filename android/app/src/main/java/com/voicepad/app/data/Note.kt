@@ -97,6 +97,12 @@ data class Note(
     val pinned: Boolean = false,
     /** When it was pinned; pinned notes are listed most recently pinned first. */
     val pinnedAt: Long? = null,
+    /** Your own name for the note, shown as its title on the pinned screen. */
+    val title: String? = null,
+    /** Collections the note belongs to on the pinned screen ("Work", "Groceries"). */
+    val collections: List<String> = emptyList(),
+    /** Place in your own order of pinned notes (lower first); null until you reorder. */
+    val pinOrder: Long? = null,
     val translation: NoteTranslation? = null,
     /** Recorded with room or loudspeaker tuning: its audio is normalised before transcription. */
     val backgroundVoices: Boolean = false,

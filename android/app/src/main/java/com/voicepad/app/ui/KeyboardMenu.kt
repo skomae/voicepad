@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
+import com.voicepad.app.WidgetMode
 import com.voicepad.app.RecordingController.LlmStatus
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.transmit.AutoSend
@@ -71,45 +72,7 @@ fun KeyboardMenu(
                 .padding(bottom = 32.dp),
         ) {
             Text("Keyboard", style = MaterialTheme.typography.titleLarge)
-            Text(
-                when (state.transmitStatus) {
-                    SinkStatus.CONNECTED -> if (state.isTyping) "Typing on ${state.transmitHost ?: "the paired device"}…"
-                        else "Connected to ${state.transmitHost ?: "a device"}"
-                    SinkStatus.ADVERTISING -> "On, waiting for a device to connect"
-                    SinkStatus.REGISTERING -> "Turning on…"
-                    SinkStatus.FAILED -> state.transmitError ?: "Couldn't turn on"
-                    SinkStatus.UNAVAILABLE -> "This phone can't act as a Bluetooth keyboard"
-                    SinkStatus.IDLE -> "Off"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (state.transmitStatus) {
-                    SinkStatus.CONNECTED -> {
-                        if (state.isTyping) {
-                            Button(onClick = controller::stopTyping) { Text("Stop typing") }
-                        } else {
-                            Button(onClick = { onTypeLatest(); onDismiss() }) { Text("Type latest note") }
-                        }
-                        OutlinedButton(onClick = controller::stopKeyboard) { Text("Disconnect") }
-                    }
-                    SinkStatus.ADVERTISING -> {
-                        Button(onClick = { onDismiss(); onPickHost() }) { Text("Connect to a device") }
-                        OutlinedButton(onClick = controller::stopKeyboard) { Text("Turn off") }
-                    }
-                    SinkStatus.REGISTERING -> OutlinedButton(onClick = controller::stopKeyboard) { Text("Cancel") }
-                    SinkStatus.IDLE, SinkStatus.FAILED -> Button(onClick = onTurnOn) { Text("Turn on") }
-                    SinkStatus.UNAVAILABLE -> {}
-                }
-            }
-            Text(
-                "Double-tap a note (or copy it) to type it while connected.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            KeyboardConnectionControls(controller, state, onTurnOn, onPickHost, onTypeLatest, onDone = onDismiss)
 
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
@@ -159,6 +122,10 @@ fun KeyboardMenu(
                 Switch(checked = state.shizukuTyping, onCheckedChange = controller::setShizukuTyping)
             }
 
+            Spacer(Modifier.height(12.dp))
+            Text("Floating widget", style = MaterialTheme.typography.titleSmall)
+            WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
+
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,6 +171,8 @@ fun PromptChooser(
     recent: List<String>,
     onUse: (String) -> Unit,
     onForget: (String) -> Unit,
+    /** What's in the prompt field as it's edited, for the prompt tester. */
+    onDraftChange: (String) -> Unit = {},
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -220,6 +189,7 @@ fun PromptChooser(
 
     // Reset the draft whenever the prompt in use changes from elsewhere.
     var draft by remember(current) { mutableStateOf(current) }
+    androidx.compose.runtime.LaunchedEffect(draft) { onDraftChange(draft) }
     OutlinedTextField(
         value = draft,
         onValueChange = { draft = it },
@@ -311,10 +281,14 @@ fun AutoSendChooser(current: AutoSend, onSelect: (AutoSend) -> Unit) {
 fun promptLabel(prompt: String): String =
     LlmPrompt.presetFor(prompt)?.label ?: prompt.trim().let { if (it.length > 18) it.take(17).trimEnd() + "…" else it }
 
-/** The two active prompts (the laptop pad's two rewrite buttons); pick one to change it. */
+/**
+ * The two active prompts (the laptop pad's two rewrite buttons); pick one to change it.
+ * With [tester], a "Try it" box below runs the prompt in the field on some text.
+ */
 @Composable
-fun PromptSlots(controller: RecordingController, state: RecordingController.UiState) {
+fun PromptSlots(controller: RecordingController, state: RecordingController.UiState, tester: Boolean = false) {
     var slot by remember { mutableIntStateOf(0) }
+    var draft by remember { mutableStateOf("") }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
         listOf(state.typePrompt, state.typePrompt2).forEachIndexed { i, prompt ->
             FilterChip(
@@ -329,5 +303,87 @@ fun PromptSlots(controller: RecordingController, state: RecordingController.UiSt
         recent = state.recentPrompts,
         onUse = { controller.setTypePrompt(it, slot) },
         onForget = controller::forgetPrompt,
+        onDraftChange = { draft = it },
+    )
+    if (tester) PromptTester(controller, state, prompt = draft.trim())
+}
+
+/**
+ * The keyboard's state and what can be done about it: turn on, connect,
+ * type the latest note, disconnect. Shared by the keyboard menu and Settings;
+ * [onDone] closes whichever sheet it sits in before a picker opens.
+ */
+@Composable
+fun KeyboardConnectionControls(
+    controller: RecordingController,
+    state: RecordingController.UiState,
+    onTurnOn: () -> Unit,
+    onPickHost: () -> Unit,
+    onTypeLatest: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Column {
+        Text(
+            when (state.transmitStatus) {
+                SinkStatus.CONNECTED -> if (state.isTyping) "Typing on ${state.transmitHost ?: "the paired device"}…"
+                    else "Connected to ${state.transmitHost ?: "a device"}"
+                SinkStatus.ADVERTISING -> "On, waiting for a device to connect"
+                SinkStatus.REGISTERING -> "Turning on…"
+                SinkStatus.FAILED -> state.transmitError ?: "Couldn't turn on"
+                SinkStatus.UNAVAILABLE -> "This phone can't act as a Bluetooth keyboard"
+                SinkStatus.IDLE -> "Off"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (state.transmitStatus) {
+                SinkStatus.CONNECTED -> {
+                    if (state.isTyping) {
+                        Button(onClick = controller::stopTyping) { Text("Stop typing") }
+                    } else {
+                        Button(onClick = { onTypeLatest(); onDone() }) { Text("Type latest note") }
+                    }
+                    OutlinedButton(onClick = controller::stopKeyboard) { Text("Disconnect") }
+                }
+                SinkStatus.ADVERTISING -> {
+                    Button(onClick = { onDone(); onPickHost() }) { Text("Connect to a device") }
+                    OutlinedButton(onClick = controller::stopKeyboard) { Text("Turn off") }
+                }
+                SinkStatus.REGISTERING -> OutlinedButton(onClick = controller::stopKeyboard) { Text("Cancel") }
+                SinkStatus.IDLE, SinkStatus.FAILED -> Button(onClick = onTurnOn) { Text("Turn on") }
+                SinkStatus.UNAVAILABLE -> {}
+            }
+        }
+        Text(
+            "Double-tap a note (or copy it) to type it while connected.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+/** Off / always / while recording, with a line on what the widget does. */
+@Composable
+fun WidgetModeChooser(current: WidgetMode, onSelect: (WidgetMode) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+    ) {
+        WidgetMode.entries.forEach { mode ->
+            FilterChip(selected = current == mode, onClick = { onSelect(mode) }, label = { Text(mode.label) })
+        }
+    }
+    Text(
+        when (current) {
+            WidgetMode.OFF -> "No widget over other apps."
+            WidgetMode.ALWAYS -> "A small capsule floats over other apps: live text, cut, stop, and where typing goes. " +
+                "Between recordings it shrinks to a tap-to-record pill."
+            WidgetMode.WHILE_RECORDING -> "The capsule floats over other apps only while recording, and goes away when you stop."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }

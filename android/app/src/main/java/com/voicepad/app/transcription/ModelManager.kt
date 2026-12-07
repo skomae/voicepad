@@ -1,11 +1,9 @@
 package com.voicepad.app.transcription
 
 import android.content.Context
+import com.voicepad.app.DebugLog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -31,16 +29,23 @@ class ModelManager(private val context: Context) {
     fun discard(archive: String) = directory(archive).deleteRecursively()
 
     /** Downloads every archive [choice] needs; [progress] reports 0..1 across all of them. */
-    suspend fun install(choice: EngineChoice, progress: (Double) -> Unit) {
+    suspend fun install(
+        choice: EngineChoice,
+        beforeNetwork: suspend (EngineChoice) -> Unit = {},
+        progress: (Double) -> Unit,
+    ) {
         val parts = choice.components
         parts.forEachIndexed { i, part ->
-            installOne(part) { p -> progress((i + p) / parts.size) }
+            installOne(part, beforeNetwork) { p -> progress((i + p) / parts.size) }
         }
         progress(1.0)
     }
 
-    private suspend fun installOne(choice: EngineChoice, progress: (Double) -> Unit) =
-        install(choice.archive, choice.downloadUrl, ::wanted, progress)
+    private suspend fun installOne(
+        choice: EngineChoice,
+        beforeNetwork: suspend (EngineChoice) -> Unit,
+        progress: (Double) -> Unit,
+    ) = install(choice.archive, choice.downloadUrl, ::wanted, { beforeNetwork(choice) }, progress = progress)
 
     /**
      * Streams the .tar.bz2 at [url] straight into the folder for [archive],
@@ -51,16 +56,36 @@ class ModelManager(private val context: Context) {
         archive: String,
         url: String,
         keep: (String) -> Boolean,
+        beforeNetwork: suspend () -> Unit = {},
+        /** Files the model can't load without; checked before it counts as installed. */
+        required: List<String> = emptyList(),
         progress: (Double) -> Unit,
     ) = withContext(Dispatchers.IO) {
         if (isInstalled(archive)) return@withContext
         val target = directory(archive)
         val folder = ModelFolder.get(context)
+        val inFolder = ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive)
         // A copy kept in the user's model folder (e.g. from before a reinstall) beats downloading.
-        if (folder.restore("models/$archive", target)) {
+        if (folder.restore(inFolder, target)) {
+            val missing = missing(target, required)
+            if (missing == null) {
+                progress(1.0)
+                return@withContext
+            }
+            // A copy marked whole that isn't (say, only its marker): it would be restored, fail
+            // to load and be restored again forever. Drop it and download a good one instead.
+            DebugLog.w(TAG, "$archive in the model folder is incomplete ($missing); downloading instead")
+            target.deleteRecursively()
+            folder.drop(inFolder)
+        }
+        // A .tar.bz2 copied into that folder by hand: the way in when the
+        // download site can't be reached. Unpacked exactly as a download is.
+        if (installFromFolderArchive(archive, target, keep, required, folder, progress)) {
             progress(1.0)
             return@withContext
         }
+        // Only now does it need the network: the user may want to wait for Wi-Fi.
+        beforeNetwork()
         target.deleteRecursively()
         target.mkdirs()
 
@@ -74,22 +99,67 @@ class ModelManager(private val context: Context) {
             val counting = CountingInputStream(connection.inputStream.buffered(1 shl 16)) { read ->
                 if (total > 0) progress((read.toDouble() / total).coerceAtMost(0.999))
             }
-            TarArchiveInputStream(BZip2CompressorInputStream(counting)).use { tar ->
-                while (true) {
-                    ensureActive()
-                    val entry = tar.nextEntry ?: break
-                    if (entry.isDirectory) continue
-                    val name = entry.name.substringAfterLast('/')
-                    if (!keep(name)) continue
-                    File(target, name).outputStream().use { tar.copyTo(it, 1 shl 16) }
-                }
-            }
+            TarBz2.unpack(counting, target, keep, flatten = true)
         } finally {
             connection.disconnect()
         }
-        File(target, ".complete").writeText(archive)
-        folder.saveLater("models/$archive", target)
+        finish(archive, target, required, folder)
         progress(1.0)
+    }
+
+    /**
+     * Unpacks `models/<archive>.tar.bz2` from the user's folder into [target],
+     * then mirrors the result back as the unpacked directory, so the next
+     * install takes the fast path above. False when the folder holds no such
+     * file or it can't be unpacked: the caller downloads instead.
+     */
+    private suspend fun installFromFolderArchive(
+        archive: String,
+        target: File,
+        keep: (String) -> Boolean,
+        required: List<String>,
+        folder: ModelFolder,
+        progress: (Double) -> Unit,
+    ): Boolean {
+        val raw = File(context.cacheDir, "$archive.tar.bz2")
+        raw.delete()
+        if (!folder.restore(ModelArchivePaths.rawArchive(ModelArchivePaths.MODELS, archive), raw, writeMarker = false)) return false
+        return try {
+            target.deleteRecursively()
+            target.mkdirs()
+            val total = raw.length()
+            val counting = CountingInputStream(raw.inputStream().buffered(1 shl 16)) { read ->
+                if (total > 0) progress((read.toDouble() / total).coerceAtMost(0.999))
+            }
+            counting.use { TarBz2.unpack(it, target, keep, flatten = true) }
+            finish(archive, target, required, folder)
+            true
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // Damaged, or not one of ours: leave nothing half-installed and download instead.
+            target.deleteRecursively()
+            false
+        } finally {
+            raw.delete()
+        }
+    }
+
+    /**
+     * Writes the marker last, then copies the model into the user's folder for next time.
+     * A download cut short can end without an error, so the files are checked first: a
+     * model without them must never be marked whole (or copied to the folder as whole).
+     */
+    private fun finish(archive: String, target: File, required: List<String>, folder: ModelFolder) {
+        missing(target, required)?.let { error("The download was incomplete: $it.") }
+        File(target, ".complete").writeText(archive)
+        folder.saveLater(ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive), target)
+    }
+
+    /** What [target] lacks to be a whole model, or null: some files, and every one in [required]. */
+    private fun missing(target: File, required: List<String>): String? {
+        val names = target.listFiles()?.filter { it.isFile && it.name != ".complete" && it.length() > 0 }?.map { it.name }.orEmpty()
+        if (names.isEmpty()) return "no model files"
+        return required.filterNot { it in names }.takeIf { it.isNotEmpty() }?.joinToString(prefix = "missing ")
     }
 
     private fun wanted(name: String): Boolean =
@@ -114,5 +184,9 @@ class ModelManager(private val context: Context) {
                 onRead(count)
             }
         }
+    }
+
+    private companion object {
+        const val TAG = "ModelManager"
     }
 }
