@@ -311,6 +311,8 @@ class RecordingController(
         val typePrompt: String = LlmPrompt.DICTATION.instruction,
         /** Prompt 2: the laptop pad's second rewrite button. */
         val typePrompt2: String = LlmPrompt.CASUAL.instruction,
+        /** Keep the screen on while the laptop (tabletop) view is showing. */
+        val keepAwake: Boolean = false,
         /** What gets typed on the computer automatically. */
         val autoSend: AutoSend = AutoSend.ON_COPY,
         /**
@@ -443,6 +445,7 @@ class RecordingController(
             themeMode = prefs.getString("theme", null)
                 ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
             tabletopLayout = prefs.getBoolean("tabletopLayout", true),
+            keepAwake = prefs.getBoolean("keepAwake", false),
             noteTapAction = prefs.getString("noteTapAction", null)
                 ?.let { runCatching { NoteTapAction.valueOf(it) }.getOrNull() } ?: NoteTapAction.EDIT,
             autoSplit = prefs.getString("autoSplit", null)
@@ -1476,6 +1479,11 @@ class RecordingController(
     fun setTabletopLayout(enabled: Boolean) {
         prefs.edit { putBoolean("tabletopLayout", enabled) }
         _state.update { it.copy(tabletopLayout = enabled) }
+    }
+
+    fun setKeepAwake(enabled: Boolean) {
+        prefs.edit { putBoolean("keepAwake", enabled) }
+        _state.update { it.copy(keepAwake = enabled) }
     }
 
     fun setNoteTapAction(action: NoteTapAction) {

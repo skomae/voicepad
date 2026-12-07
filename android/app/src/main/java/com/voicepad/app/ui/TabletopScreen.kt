@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCut
@@ -35,11 +36,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +96,13 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
     val topHeight = with(density) { hinge.top.toDp() }
     val hingeHeight = with(density) { (hinge.bottom - hinge.top).coerceAtLeast(0).toDp() }
 
+    // Keep the screen on while this pane is up, if the setting asks for it.
+    val view = LocalView.current
+    DisposableEffect(state.keepAwake) {
+        view.keepScreenOn = state.keepAwake
+        onDispose { view.keepScreenOn = false }
+    }
+
     // Finished notes, newest first; the one being recorded shows as the live transcript.
     val finished = notes
         .filter { !it.archived && it.id != state.recordingNoteId && it.currentText.isNotBlank() }
@@ -101,8 +113,10 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
     val note = browsing ?: finished.firstOrNull()
     val index = note?.let { finished.indexOf(it) } ?: -1
     val live = state.isRecording && browsing == null
+    // Keep the last finished note up until the new recording actually says something.
+    val showLive = live && state.liveText.isNotBlank()
     // What's shown, interpreted and sent.
-    val text = if (live) state.liveText else note?.currentText.orEmpty()
+    val text = if (showLive) state.liveText else note?.currentText.orEmpty()
 
     // Which prompt's interpretation is shown (0 = prompt 1, 1 = prompt 2).
     var viewSlot by rememberSaveable { mutableIntStateOf(0) }
@@ -115,7 +129,7 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
         interpretation = null
         if (text.isBlank() || !llmReady) return@LaunchedEffect
         // Live text changes with every word: wait for a pause in speech first.
-        if (live) delay(1500)
+        if (showLive) delay(1500)
         interpreting = true
         try {
             interpretation = controller.interpret(text, viewPrompt)
@@ -129,6 +143,7 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
             controller = controller,
             state = state,
             live = live,
+            showLive = showLive,
             note = note,
             index = index,
             count = finished.size,
@@ -168,6 +183,7 @@ private fun TopPane(
     controller: RecordingController,
     state: RecordingController.UiState,
     live: Boolean,
+    showLive: Boolean,
     note: Note?,
     index: Int,
     count: Int,
@@ -216,7 +232,10 @@ private fun TopPane(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                KeyboardButton(controller, state, onTypeLatest = { controller.sendText(text, prompt = null) })
+                // The off-state icon tints from LocalContentColor, which the pane doesn't set.
+                CompositionLocalProvider(LocalContentColor provides subtle) {
+                    KeyboardButton(controller, state, onTypeLatest = { controller.sendText(text, prompt = null) })
+                }
             }
         }
 
@@ -232,7 +251,7 @@ private fun TopPane(
                             else -> ""
                         }
                     },
-                    follow = live,
+                    follow = showLive,
                     color = onPane,
                     modifier = Modifier.weight(1f),
                 )
@@ -349,6 +368,21 @@ private fun ControlPad(
                         val modes = AutoSend.entries
                         controller.setAutoSend(modes[(state.autoSend.ordinal + 1) % modes.size])
                     },
+                )
+                // Tap to keep the screen on (or let it sleep) while the laptop view is up.
+                PadButton(
+                    Icons.Default.BrightnessHigh,
+                    if (state.keepAwake) "Awake: On" else "Awake: Off",
+                    weight = 0.7f,
+                    colors = if (state.keepAwake) {
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        ButtonDefaults.filledTonalButtonColors()
+                    },
+                    onClick = { controller.setKeepAwake(!state.keepAwake) },
                 )
                 // Tap to split; drag up for auto-split, as on the main screen.
                 SplitPad(controller, state)

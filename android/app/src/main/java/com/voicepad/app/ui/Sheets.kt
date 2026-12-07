@@ -552,6 +552,13 @@ fun SettingsSheet(
                             "controls (previous/next, send, send with LLM, pause, split) on the bottom half.",
                     )
                 }
+                if (shown(SettingsTab.GENERAL, "Keep screen awake", "awake", "sleep", "screen")) {
+                    SwitchSetting(
+                        "Keep screen awake", state.keepAwake, controller::setKeepAwake,
+                        summary = "Keep the screen on in laptop mode.",
+                        info = "In laptop mode, keep the screen from turning off.",
+                    )
+                }
                 if (shown(SettingsTab.GENERAL, "Conversation mode when unfolded", "unfold", "foldable", "two-way")) {
                     SwitchSetting(
                         "Conversation mode when unfolded", openOnUnfold, onOpenOnUnfoldChange,
