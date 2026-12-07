@@ -84,6 +84,7 @@ import com.voicepad.app.transmit.probeKeyboardSupport
 import com.voicepad.app.transmit.quickKeyboardSupport
 import com.voicepad.app.transmit.createKeyboardSink
 import com.voicepad.app.ui.NoteTapAction
+import com.voicepad.app.ui.SwipeLeftAction
 import com.voicepad.app.ui.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -216,6 +217,8 @@ class RecordingController(
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         /** What a single tap on a note bubble does. */
         val noteTapAction: NoteTapAction = NoteTapAction.EDIT,
+        /** What a swipe to the left on a note bubble does; a right swipe pins. */
+        val swipeLeftAction: SwipeLeftAction = SwipeLeftAction.ARCHIVE,
         /** Half-folded with a horizontal hinge: transcript on top, controls below. */
         val tabletopLayout: Boolean = true,
         /** When a recording (or split part) finishes transcribing, copy it to the clipboard (with a toast). */
@@ -448,6 +451,8 @@ class RecordingController(
             keepAwake = prefs.getBoolean("keepAwake", false),
             noteTapAction = prefs.getString("noteTapAction", null)
                 ?.let { runCatching { NoteTapAction.valueOf(it) }.getOrNull() } ?: NoteTapAction.EDIT,
+            swipeLeftAction = prefs.getString("swipeLeftAction", null)
+                ?.let { runCatching { SwipeLeftAction.valueOf(it) }.getOrNull() } ?: SwipeLeftAction.ARCHIVE,
             autoSplit = prefs.getString("autoSplit", null)
                 ?.let { runCatching { AutoSplit.valueOf(it) }.getOrNull() } ?: AutoSplit.DEFAULT,
             customSilenceSeconds = prefs.getInt("customSilenceSeconds", -1).takeIf { it > 0 },
@@ -1615,6 +1620,11 @@ class RecordingController(
     fun setNoteTapAction(action: NoteTapAction) {
         prefs.edit { putString("noteTapAction", action.name) }
         _state.update { it.copy(noteTapAction = action) }
+    }
+
+    fun setSwipeLeftAction(action: SwipeLeftAction) {
+        prefs.edit { putString("swipeLeftAction", action.name) }
+        _state.update { it.copy(swipeLeftAction = action) }
     }
 
     /** Creates a hand-written note (no audio) with [text] as its first revision. */

@@ -544,6 +544,9 @@ fun SettingsSheet(
                 if (shown(SettingsTab.GENERAL, "Tap a note to", "note action", "long-press", "double-tap", "edit")) {
                     NoteTapSetting(state.noteTapAction, onSelect = controller::setNoteTapAction)
                 }
+                if (shown(SettingsTab.GENERAL, "Swipe left on a note", "swipe", "archive", "delete", "edit")) {
+                    SwipeLeftSetting(state.swipeLeftAction, onSelect = controller::setSwipeLeftAction)
+                }
                 if (shown(SettingsTab.GENERAL, "Tabletop layout when half-folded", "foldable", "laptop", "half-folded")) {
                     SwitchSetting(
                         "Tabletop layout when half-folded", state.tabletopLayout, controller::setTabletopLayout,
@@ -1212,6 +1215,28 @@ private fun NoteTapSetting(current: NoteTapAction, onSelect: (NoteTapAction) -> 
                 }
             }
         }
+    }
+}
+
+/** "Swipe left on a note": archive, delete or edit. A right swipe always pins. */
+@Composable
+private fun SwipeLeftSetting(current: SwipeLeftAction, onSelect: (SwipeLeftAction) -> Unit) {
+    Column {
+        SettingTitle(
+            "Swipe left on a note",
+            info = "A left swipe on a note does this; a right swipe pins it. The bubble springs back " +
+                "after the action runs, so nothing is hidden from the list.",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+            SwipeLeftAction.entries.forEach { action ->
+                FilterChip(
+                    selected = action == current,
+                    onClick = { onSelect(action) },
+                    label = { Text(action.label) },
+                )
+            }
+        }
+        SettingSummary("A left swipe on a note does this; a right swipe pins it.")
     }
 }
 

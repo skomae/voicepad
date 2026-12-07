@@ -267,6 +267,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
         NoteBubble(
             compact = compact,
             tapAction = state.noteTapAction,
+            swipeLeftAction = state.swipeLeftAction,
             note = note,
             engineStatus = state.engineStatus,
             polishing = note.id in finalPassState.polishing,
