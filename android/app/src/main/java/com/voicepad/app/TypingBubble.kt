@@ -93,6 +93,11 @@ object TypingBubble {
     data class Ui(
         val recording: Boolean = false,
         val text: String = "",
+        /**
+         * Conversation mode's translation of [text], shown as a second, smaller
+         * line under it; null/blank in note recording, which shows [text] alone.
+         */
+        val translation: String? = null,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
@@ -173,6 +178,7 @@ object TypingBubble {
     fun update(
         recording: Boolean,
         text: String,
+        translation: String? = null,
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
@@ -185,6 +191,7 @@ object TypingBubble {
         _ui.value = Ui(
             recording = recording,
             text = text,
+            translation = translation,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
@@ -363,17 +370,34 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             // be edited while the mic keeps running.
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
-            Text(
-                text.takeLast(90),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
+            // In conversation mode a second, smaller line carries the translation.
+            val translation = ui.translation?.takeIf { it.isNotBlank() }
+            Column(
+                Modifier
                     .fillMaxWidth()
                     .clickable { TypingBubble.openApp(intoLiveEdit = true) }
                     .padding(vertical = 4.dp),
-            )
+            ) {
+                Text(
+                    text.takeLast(90),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (translation != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        translation.takeLast(90),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.66f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
 
         TimerBar(ui.splitWait)

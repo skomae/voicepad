@@ -339,6 +339,7 @@ class ConversationController(
     fun clearTurns() {
         heldTurnId = null
         _state.update { it.copy(turns = emptyList(), live = null, hold = null) }
+        notes.setConversationLive("", null)
     }
 
     // endregion
@@ -370,6 +371,7 @@ class ConversationController(
         pausedInBackground = false
         stopListening()
         _state.update { it.copy(visible = false, live = null, message = null) }
+        notes.setConversationLive("", null)
         speech.stop()
         releaseHeld()
         glasses.stop()
@@ -602,6 +604,7 @@ class ConversationController(
         muted.clear()
         mutedFrom = if (speech.state.value.playing) 0 else null
         _state.update { it.copy(recordingChannels = got, channelsIdentical = false, live = null) }
+        notes.setConversationLive("", null)
         loopJob = scope.launch {
             while (isActive) {
                 delay(TICK_MS)
@@ -624,6 +627,7 @@ class ConversationController(
     fun stopListening() {
         if (!_state.value.listening) return
         _state.update { it.copy(listening = false, live = null, hearing = false, working = false) }
+        notes.setConversationLive("", null)
         stopBackgroundService()
         liveTranslateJob?.cancel()
         val s = session
@@ -814,6 +818,7 @@ class ConversationController(
                     held = false,
                 )
                 _state.update { st -> st.copy(turns = st.turns.map { if (it.id == left.id) left else it }, live = null) }
+                notes.setConversationLive("", null)
                 translate(left.id)
                 language = split.rightLanguage
                 turnText = split.rightText
@@ -853,6 +858,7 @@ class ConversationController(
             val turns = if (st.turns.lastOrNull()?.id == turn.id) st.turns.dropLast(1) + turn else st.turns + turn
             st.copy(turns = turns, live = null, hold = if (hold) Hold(turn.id, SystemClock.uptimeMillis() + leftMs, totalMs) else null)
         }
+        notes.setConversationLive("", null)
         liveTranslateJob?.cancel()
         if (hold) translationJobs.remove(turn.id)?.cancel() else translate(turn.id)
         // Keep the transcript on disk in case the app dies.
@@ -911,7 +917,10 @@ class ConversationController(
         val levels = recorder.channelLevels
         val lane = s.lanes.filter { it.detector?.inSpeech == true }.maxByOrNull { levels.getOrElse(it.channel) { 0f } }
         if (lane == null) {
-            if (_state.value.live != null) _state.update { it.copy(live = null) }
+            if (_state.value.live != null) {
+                _state.update { it.copy(live = null) }
+                notes.setConversationLive("", null)
+            }
             return
         }
         // The detector confirms speech ~0.25 s after it starts; back up a second.
@@ -936,6 +945,7 @@ class ConversationController(
             romanization = translator.romanize(language, text), start = from, end = now,
         )
         _state.update { it.copy(live = live) }
+        notes.setConversationLive(live.text, live.translation)
         if (old?.text != text) {
             liveTranslateJob?.cancel()
             liveTranslateJob = scope.launch {
@@ -945,6 +955,7 @@ class ConversationController(
                     val current = st.live
                     if (current?.text == text) st.copy(live = current.copy(translation = translated)) else st
                 }
+                if (_state.value.live?.text == text) notes.setConversationLive(text, translated)
             }
         }
     }

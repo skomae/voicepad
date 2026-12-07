@@ -200,6 +200,14 @@ class RecordingController(
         val isRecording: Boolean = false,
         val startedAt: Long? = null,
         val liveText: String = "",
+        /**
+         * Conversation mode's live turn, surfaced in the floating widget while
+         * conversation mode holds the microphone (notes aren't recording then).
+         * Pushed by the conversation controller; see [setConversationLive].
+         */
+        val conversationLiveText: String = "",
+        /** The live conversation turn's translation, or null while it's being made. */
+        val conversationLiveTranslation: String? = null,
         val recordingNoteId: String? = null,
         /** The note open in the live editor (see [beginLiveEdit]), if any. */
         val liveEditNoteId: String? = null,
@@ -1674,7 +1682,7 @@ class RecordingController(
     private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
         WidgetMode.OFF -> false
         WidgetMode.ALWAYS -> true
-        WidgetMode.WHILE_RECORDING -> _state.value.isRecording
+        WidgetMode.WHILE_RECORDING -> _state.value.isRecording || conversationActive
     }
 
     /** Opens the system screen for "Display over other apps", so the bubble can float. */
@@ -1711,9 +1719,13 @@ class RecordingController(
                     bluetoothConnected = bluetoothConnectedNow()
                 }
                 val deadline = _state.value.confirmDeadline
+                // While conversation mode holds the microphone, notes aren't
+                // recording; the widget shows the live conversation turn instead.
+                val conversing = conversationActive
                 TypingBubble.update(
-                    recording = _state.value.isRecording,
-                    text = _state.value.liveText,
+                    recording = if (conversing) true else _state.value.isRecording,
+                    text = if (conversing) _state.value.conversationLiveText else _state.value.liveText,
+                    translation = if (conversing) _state.value.conversationLiveTranslation else null,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,
@@ -2054,12 +2066,23 @@ class RecordingController(
     private var conversationActive = false
     private var resumeAfterConversation = false
 
+    /**
+     * The live conversation turn, for the floating widget: the original speech
+     * and its translation (null while it's being made). Pushed by the
+     * conversation controller; the bubble loop reads it while [conversationActive].
+     */
+    fun setConversationLive(text: String, translation: String?) {
+        _state.update { it.copy(conversationLiveText = text, conversationLiveTranslation = translation) }
+    }
+
     /** Hands the microphone and the model to conversation mode, saving any note being recorded. */
     fun enterConversation() {
         if (conversationActive) return
         resumeAfterConversation = _state.value.isRecording
         if (_state.value.isRecording) stop()
         conversationActive = true
+        // The widget stays up while conversation mode runs (no note is recording).
+        if (widgetWanted()) showTypingBubble()
         if (engine == null && loadJob?.isActive != true) loadEngine()
     }
 
@@ -2067,8 +2090,10 @@ class RecordingController(
     fun leaveConversation() {
         if (!conversationActive) return
         conversationActive = false
+        setConversationLive("", null)
         if (resumeAfterConversation) start()
         processQueue()
+        if (!widgetWanted()) hideTypingBubble()
     }
 
     val isEngineReady: Boolean get() = engineReady
