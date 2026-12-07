@@ -131,7 +131,6 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val context = LocalContext.current
 
     var editingId by remember { mutableStateOf<String?>(null) }
-    var writeNoteOpen by remember { mutableStateOf(false) }
     /** Words an edit just introduced, offered for a dictionary. */
     var newWords by remember { mutableStateOf<List<String>?>(null) }
     var historyId by remember { mutableStateOf<String?>(null) }
@@ -369,7 +368,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("New note") },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                    onClick = { overflowOpen = false; writeNoteOpen = true },
+                                    onClick = {
+                                        overflowOpen = false
+                                        // Dictated into the live editor, not typed. While a recording
+                                        // is already running (the app records when it opens), lap it
+                                        // so the new note starts empty.
+                                        if (!controller.startLiveNote()) controller.splitLiveNote()
+                                    },
                                 )
                                 HorizontalDivider()
                                 if (compact) {
@@ -568,18 +573,6 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 },
             )
         }
-    }
-    if (writeNoteOpen) {
-        EditNoteDialog(
-            initialText = "",
-            transformedText = null,
-            onDismiss = { writeNoteOpen = false },
-            onSave = { text ->
-                controller.writeNote(text)
-                writeNoteOpen = false
-            },
-            title = "New note",
-        )
     }
     newWords?.let { words ->
         SaveWordsDialog(words, controller.dictionaries, onDismiss = { newWords = null })
