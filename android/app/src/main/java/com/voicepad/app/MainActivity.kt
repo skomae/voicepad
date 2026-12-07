@@ -1,6 +1,7 @@
 package com.voicepad.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,13 @@ class MainActivity : ComponentActivity() {
     /** Set while half-folded with a horizontal hinge (tabletop / flex mode). */
     private var tabletopHinge by mutableStateOf<TabletopHinge?>(null)
 
+    /**
+     * A text tap on the floating bubble asked to land in the live editor (see
+     * [TypingBubble.openApp]). Consumed once by the content, then cleared, so a
+     * resume or rotation can't reopen the editor.
+     */
+    private var openLiveEditPending by mutableStateOf(false)
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
@@ -68,9 +76,29 @@ class MainActivity : ComponentActivity() {
                 controller.setCaptionView(true)
             }
         }
+        // A text tap on the floating bubble asks to land in the live editor.
+        // Only on a fresh launch: a rotation recreates with the same intent and
+        // must not reopen it. The extra is stripped either way, and a warm start
+        // arrives through onNewIntent instead.
+        if (savedInstanceState == null &&
+            intent?.getBooleanExtra(TypingBubble.EXTRA_OPEN_LIVE_EDIT, false) == true
+        ) {
+            openLiveEditPending = true
+        }
+        intent?.removeExtra(TypingBubble.EXTRA_OPEN_LIVE_EDIT)
         enableEdgeToEdge()
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
+            // The bubble asked for the live editor: open it once the controller
+            // is composed and its recording state is current. beginLiveEdit
+            // returns false when nothing is recording — then the app just opens
+            // as usual. The flag is cleared first so this runs exactly once.
+            LaunchedEffect(openLiveEditPending) {
+                if (openLiveEditPending) {
+                    openLiveEditPending = false
+                    controller.beginLiveEdit()
+                }
+            }
             val dark = state.themeMode.isDark()
             // OLED captions are black whatever the theme, so their bars need light icons too.
             val blackField = dark || (state.captionView && state.captionOled &&
@@ -190,6 +218,20 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         conversation.onAppStarted()
+    }
+
+    /**
+     * The activity is singleTask, so a bubble text tap while it's alive lands
+     * here rather than in onCreate. Take the live-editor request from the new
+     * intent and strip it so it can't fire twice.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(TypingBubble.EXTRA_OPEN_LIVE_EDIT, false)) {
+            openLiveEditPending = true
+        }
+        intent.removeExtra(TypingBubble.EXTRA_OPEN_LIVE_EDIT)
     }
 
     override fun onStop() {

@@ -77,10 +77,17 @@ import kotlin.math.roundToInt
  * it shows the live text, a bar draining toward the next auto-split, and two
  * actions — cut now (split) and stop; holding the cut and dragging picks the
  * split-silence seconds. When recording stops it collapses to a small "tap to
- * record" pill instead of disappearing. Tap the text to return to the app;
- * drag the grip to move it. Needs "Display over other apps".
+ * record" pill instead of disappearing. Tap the text to return to the app in
+ * its live editor; drag the grip to move it. Needs "Display over other apps".
  */
 object TypingBubble {
+
+    /**
+     * Intent extra that asks VoicePad to open straight into the live editor for
+     * the note being recorded (see [openApp]). MainActivity consumes it; when
+     * nothing is recording it's a no-op and the app just opens as usual.
+     */
+    const val EXTRA_OPEN_LIVE_EDIT = "com.voicepad.app.extra.OPEN_LIVE_EDIT"
 
     /** What the bubble shows, pushed by the controller a few times a second. */
     data class Ui(
@@ -212,11 +219,17 @@ object TypingBubble {
         runCatching { m.updateViewLayout(v, p) }
     }
 
-    /** Brings VoicePad back to the front. */
-    fun openApp() {
+    /**
+     * Brings VoicePad back to the front. With [intoLiveEdit] the app opens
+     * straight into the live editor of the note being recorded; MainActivity
+     * only acts on it while a recording runs (`beginLiveEdit` decides), so the
+     * bubble can set it without knowing the controller's state.
+     */
+    fun openApp(intoLiveEdit: Boolean = false) {
         val ctx = view?.context ?: return
         val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intoLiveEdit) putExtra(EXTRA_OPEN_LIVE_EDIT, true)
         }
         if (intent != null) runCatching { ctx.startActivity(intent) }
     }
@@ -345,7 +358,9 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             )
         } else {
-            // The live text; tapping it (not the grip or the buttons) opens the app.
+            // The live text; tapping it (not the grip or the buttons) opens the
+            // app in the live editor for this recording, so the newest words can
+            // be edited while the mic keeps running.
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
             Text(
@@ -356,7 +371,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { TypingBubble.openApp() }
+                    .clickable { TypingBubble.openApp(intoLiveEdit = true) }
                     .padding(vertical = 4.dp),
             )
         }
