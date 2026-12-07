@@ -359,14 +359,24 @@ private fun ControlPad(
             Row(Modifier.weight(0.8f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PadButton(Icons.Default.ChevronLeft, "Previous", enabled = canOlder, onClick = onOlder)
                 PadButton(Icons.Default.ChevronRight, "Next", enabled = canNewer, onClick = onNewer)
-                // Small: tap cycles no auto send → on copy → after LLM.
+                // Tap toggles: manual "Edit & send" (nothing typed until you send)
+                // vs "Real-time" (a finished note is typed as it is). Recording is
+                // identical in both; this only flips auto-send vs manual send.
+                val realtime = state.autoSend != AutoSend.OFF
                 PadButton(
                     Icons.Default.AutoAwesome,
-                    "Auto: ${state.autoSend.short}",
+                    if (realtime) "Real-time" else "Edit & send",
                     weight = 0.7f,
+                    colors = if (realtime) {
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        ButtonDefaults.filledTonalButtonColors()
+                    },
                     onClick = {
-                        val modes = AutoSend.entries
-                        controller.setAutoSend(modes[(state.autoSend.ordinal + 1) % modes.size])
+                        controller.setAutoSend(if (state.autoSend == AutoSend.OFF) AutoSend.ON_COPY else AutoSend.OFF)
                     },
                 )
                 // Tap to keep the screen on (or let it sleep) while the laptop view is up.
