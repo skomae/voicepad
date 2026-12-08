@@ -100,9 +100,9 @@ private class MicFeed(private val controller: RecordingController) {
         val end = controller.micSampleCount
         val channels = controller.micChannelCount
         if (last < 0 || end < last || channelMeters.size != (if (channels > 1) channels else 0)) {
-            meter.reset()
-            channelMeters = if (channels > 1) List(channels) { MicMeter() } else emptyList()
-            // Start with the last 10 s so the noise floor shows at once.
+            clear(channels)
+            // First look at a recording (or a new one, or another channel count): start
+            // with the last 10 s so the noise floor shows at once.
             last = max(0, end - RATE * 10)
         }
         if (end > last) {
@@ -113,8 +113,19 @@ private class MicFeed(private val controller: RecordingController) {
         return end > 0
     }
 
-    fun reset() {
-        last = -1
+    /**
+     * The reset button: drop every measurement and count from the current sample on, so
+     * nothing recorded before the reset (max peak, clips, the held peak, the floor and
+     * voice levels) comes back. The 10 s back-fill is for a first look, not a reset.
+     */
+    fun resetToNow() {
+        clear(controller.micChannelCount)
+        last = controller.micSampleCount
+    }
+
+    private fun clear(channels: Int) {
+        meter.reset()
+        channelMeters = if (channels > 1) List(channels) { MicMeter() } else emptyList()
     }
 }
 
@@ -384,7 +395,7 @@ private fun MicLevels(controller: RecordingController, state: RecordingControlle
                 "Measured" to (r?.let { "%.1f s".format(Locale.US, it.seconds) } ?: "—"),
             ) + splRow(r, details),
         )
-        TextButton(onClick = { feed.reset(); resets++ }) { Text("Reset max, clips and floor") }
+        TextButton(onClick = { feed.resetToNow(); resets++ }) { Text("Reset max, clips and floor") }
         Text(
             "The floor is the 10th percentile and the voice the 95th of 50 ms levels over the last 30 s, so talk for a " +
                 "while and pause for a while. Speech recognition is happiest with a voice around −30 to −12 dBFS RMS, " +

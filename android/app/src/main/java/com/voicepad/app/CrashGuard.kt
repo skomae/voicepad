@@ -26,6 +26,9 @@ object CrashGuard {
     private var prefs: SharedPreferences? = null
     private val counts = mutableMapOf<Risky, Int>()
 
+    /** What [save] last put on disk; a write that would repeat it is skipped. */
+    private var persisted: Set<String> = emptySet()
+
     /** What was running when the app last closed unexpectedly (most important first). */
     var crashedDuring: List<Risky> = emptyList()
         private set
@@ -40,6 +43,8 @@ object CrashGuard {
         legacy.edit().remove("multiChannelRecording").apply()
         crashedDuring = Risky.entries.filter { it in left }
         p.edit().remove(KEY).commit()
+        // The mark was just cleared above, so nothing is on disk any more.
+        persisted = emptySet()
     }
 
     /** The user answered about [risky] (or it no longer matters). */
@@ -47,11 +52,17 @@ object CrashGuard {
         crashedDuring = crashedDuring - risky
     }
 
+    /**
+     * A risky step starts. Only the 0→1 transition touches the disk: while the mark is
+     * already written, another start (a nested call, the next 1–3 s transcription chunk
+     * inside the recorder's lock) needs no second synchronous fsync.
+     */
     @Synchronized fun enter(risky: Risky) {
         counts[risky] = (counts[risky] ?: 0) + 1
         save()
     }
 
+    /** A risky step finished. Only the 1→0 transition touches the disk. */
     @Synchronized fun exit(risky: Risky) {
         val n = (counts[risky] ?: 0) - 1
         if (n <= 0) counts.remove(risky) else counts[risky] = n
@@ -69,7 +80,13 @@ object CrashGuard {
     }
 
     private fun save() {
+        // Write only when the set on disk would change. The count in memory is what
+        // matters for nesting; the file only has to say which features are in flight.
+        val now = counts.keys.mapTo(mutableSetOf()) { it.name }
+        if (now == persisted) return
+        val p = prefs ?: return
         // commit(), not apply(): the write must be on disk before a crash can happen.
-        prefs?.edit()?.putStringSet(KEY, counts.keys.map { it.name }.toSet())?.commit()
+        // Only a successful write counts as persisted, so a failed one is retried.
+        if (p.edit().putStringSet(KEY, now).commit()) persisted = now
     }
 }

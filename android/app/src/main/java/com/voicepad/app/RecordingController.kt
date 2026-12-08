@@ -215,6 +215,14 @@ class RecordingController(
         val liveEditCommitted: String = "",
         /** Words still being heard in it: shown, not yet editable. */
         val liveEditTail: String = "",
+        /**
+         * The New note action started the microphone for the note in the editor, so its
+         * Cancel discards it instead of keeping its words as every other live edit does.
+         * The sheet labels that button Discard and treats a swipe away as a save.
+         * A lap of a recording already running is not new in this sense: nothing about
+         * its editor is destructive.
+         */
+        val liveEditIsNew: Boolean = false,
         /** The microphone is closed for now (from the live editor); the recording carries on when it reopens. */
         val micPaused: Boolean = false,
         val engineStatus: EngineStatus = EngineStatus.Idle,
@@ -1148,10 +1156,17 @@ class RecordingController(
 
     /** How the note open in the editor was begun: see [startLiveNote] and [splitLiveNote]. */
     private enum class LiveNoteStart {
-        /** The microphone was started for it: the editor closing stops recording. */
+        /**
+         * The New note action started the microphone for it: Save stops recording and keeps
+         * it, Cancel (or a save with nothing said) stops and discards it, saying so.
+         */
         RECORDING,
 
-        /** A lap of a recording already running: the editor closing keeps recording. */
+        /**
+         * A lap of a recording already running: nothing here may stop the microphone or
+         * delete audio — closing the editor laps again into the next note and this one
+         * keeps everything said into it.
+         */
         LAP,
     }
 
@@ -1161,7 +1176,8 @@ class RecordingController(
     /**
      * The New note action with nothing recording: starts the microphone and opens the live
      * editor on the note that began with it, so the note is written by voice from an empty
-     * field. Save and Save & Send keep it (and stop); Cancel stops and throws it away.
+     * field. Save and Save & Send keep it (and stop); Cancel — or a save with nothing said —
+     * stops and throws it away, and a toast says so.
      *
      * False when it can't start: already recording (use [splitLiveNote]), already editing,
      * or the microphone didn't start (start said why).
@@ -1180,7 +1196,9 @@ class RecordingController(
     /**
      * The New note action while a recording is already running: laps it (see [split]) so the
      * words said so far stay in the note before it, and opens the new, empty note in the live
-     * editor. The recording carries on when the editor closes, as for any note edited live.
+     * editor. The microphone is never stopped for this: whatever closes the editor — Save,
+     * Cancel or a swipe away — laps again into the next note, and this one keeps everything
+     * said into it.
      */
     fun splitLiveNote(): Boolean {
         val s = _state.value
@@ -1194,17 +1212,22 @@ class RecordingController(
 
     private fun openLiveNote(start: LiveNoteStart): Boolean {
         liveNoteStart = start
+        // The sheet reads this: only a note the New note action started the microphone for
+        // has a destructive Cancel, so only it says Discard and saves on a swipe away.
+        _state.update { it.copy(liveEditIsNew = start == LiveNoteStart.RECORDING) }
         if (beginLiveEdit()) return true
         liveNoteStart = null
+        _state.update { it.copy(liveEditIsNew = false) }
         return false
     }
 
     /**
-     * Closes the editor. Save keeps [text] as the note's text; Save & Send also
-     * copies it and types it where auto-send would; Cancel keeps the transcript
-     * and sends nothing. Either way the note ends here (recording carries on
-     * into a new one) and never sends itself — except a note the New note action
-     * began, which is discarded (see [endLiveNote]).
+     * Closes the editor. Save keeps [text] as the note's text; Save & Send also copies it and
+     * types it where auto-send would; Cancel keeps the transcript and sends nothing. Either
+     * way the note ends here (the recording laps into a new one) and never sends itself. The
+     * one exception is a note the New note action started the microphone for: there Cancel
+     * (or a save with nothing said) stops recording and discards it, and a toast says so —
+     * see [endStartedNote].
      */
     fun endLiveEdit(outcome: LiveEditOutcome, text: String) {
         val noteId = _state.value.liveEditNoteId ?: return
@@ -1212,14 +1235,27 @@ class RecordingController(
         liveNoteStart = null
         // Recording carries on into a new note, so a mic closed for editing opens again.
         setMicPaused(false)
-        _state.update { it.copy(liveEditNoteId = null, liveEditCommitted = "", liveEditTail = "") }
+        _state.update { it.copy(liveEditNoteId = null, liveEditCommitted = "", liveEditTail = "", liveEditIsNew = false) }
         val edited = text.trim()
-        if (began != null) {
-            endLiveNote(noteId, began, outcome, edited)
+        if (began == LiveNoteStart.RECORDING) {
+            endStartedNote(noteId, outcome, edited)
             return
         }
-        val stillRecording = _state.value.isRecording && _state.value.recordingNoteId == noteId
-        if (stillRecording) split()
+        // A lap of a recording already running — or any ordinary live edit (began == null) —
+        // ends exactly as it always did. The microphone was never stopped for the editor, so
+        // nothing here may stop it: that would lose everything said since the lap.
+        endHeldNote(noteId, outcome, edited)
+    }
+
+    /**
+     * Closes the editor on a note being recorded into — an ordinary live edit, or a lap the
+     * New note action took. The microphone keeps running: it laps again into a new note, this
+     * one keeps everything said into it, and nothing is deleted, whatever was chosen. Cancel
+     * keeps its words and sends nothing; a save with nothing said says so instead of saving
+     * an empty revision.
+     */
+    private fun endHeldNote(noteId: String, outcome: LiveEditOutcome, edited: String) {
+        if (_state.value.isRecording && _state.value.recordingNoteId == noteId) split()
         // Notes held back while the editor was open go first, in order.
         val waiting = deferredSends.toList()
         deferredSends.clear()
@@ -1238,23 +1274,25 @@ class RecordingController(
     }
 
     /**
-     * Closes the editor on a note the New note action began. Save keeps the words and then
-     * stops (a recording started for the note has nothing left to record; a lap carries on
-     * into the next note). Cancel — and Save with nothing said — stops recording and throws
-     * the note away, so no empty note is left behind.
+     * Closes the editor on the note the New note action started the microphone for. Save keeps
+     * the words and then stops (that recording has nothing left to record). Cancel — and Save
+     * with nothing said — stops recording and discards the note, so no empty note is left
+     * behind; either way a toast says what happened, because the note and any audio not yet
+     * transcribed go with it.
      */
-    private fun endLiveNote(noteId: String, began: LiveNoteStart, outcome: LiveEditOutcome, edited: String) {
+    private fun endStartedNote(noteId: String, outcome: LiveEditOutcome, edited: String) {
+        // Notes held back while the editor was open go first, in order.
         val waiting = deferredSends.toList()
         deferredSends.clear()
         waiting.forEach { id -> queueSend { finishOrConfirm(id) } }
         if (outcome == LiveEditOutcome.CANCEL || edited.isEmpty()) {
             discardRecording(noteId)
-            if (outcome != LiveEditOutcome.CANCEL) toast("Nothing to save")
+            toast(if (outcome == LiveEditOutcome.CANCEL) "Note discarded" else "Nothing to save")
             return
         }
         // The user's words stay current; the final transcription goes behind them.
         store.addRevision(noteId, edited, RevisionSource.EDIT)
-        if (began == LiveNoteStart.LAP) split() else stop()
+        stop()
         if (outcome == LiveEditOutcome.SAVE) {
             toast("Saved, not sent")
         } else {
@@ -1351,8 +1389,10 @@ class RecordingController(
 
     /**
      * Stops the recording and throws [noteId] away, audio and all, without transcribing
-     * or sending it: the note the New note action began, when the editor is cancelled or
-     * left empty. Nothing of it reaches the clipboard, the keyboard or the history.
+     * or sending it: the note the New note action started the microphone for, when the editor
+     * is cancelled or left empty. Only that note is ever discarded — a lap of a running
+     * recording is kept, with the audio said into it. Nothing of a discarded note reaches the
+     * clipboard, the keyboard or the history, and its caller says so with a toast.
      */
     private fun discardRecording(noteId: String) {
         val current = session
