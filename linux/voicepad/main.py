@@ -1,6 +1,7 @@
-"""Entry point. `voicepad` opens the app; `voicepad --feed FILE.wav` pushes a
-16 kHz WAV through the exact live path (frames → VAD → commits → note) with
-no window or microphone, and prints the note."""
+"""Entry point. `voicepad` opens the app — the GTK window where PyGObject is
+installed (the Flatpak), the terminal app otherwise; `voicepad --feed FILE.wav`
+pushes a 16 kHz WAV through the exact live path (frames → VAD → commits →
+note) with no window or microphone, and prints the note."""
 
 import argparse
 import json
@@ -12,7 +13,8 @@ from . import APP_NAME, SAMPLE_RATE, VERSION, autosplit, models
 
 
 def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
-         separate: bool = False, auto_split_seconds: int | None = None) -> int:
+         separate: bool = False, auto_split_seconds: int | None = None,
+         language: str = "") -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -36,7 +38,7 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
 
     choice = models.BY_KEY[model_key]
     store = NoteStore()
-    session = Session(store, choice, str(models.ensure_vad()), Printer())
+    session = Session(store, choice, str(models.ensure_vad()), Printer(), language=language)
     if separate:
         session.set_separate_speakers(True)
     session.wait_idle()  # models ready before the clock starts
@@ -69,10 +71,27 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
     return 0 if all(n and n.get("revisions") for n in notes) else 1
 
 
+def _terminal() -> bool:
+    """Running attached to a terminal, so a TUI can take the screen."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _window_available() -> bool:
+    try:
+        import gi  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="voicepad", description="On-device voice notes.")
     parser.add_argument("--feed", metavar="WAV", help="transcribe a 16 kHz WAV through the live pipeline, no UI")
-    parser.add_argument("--tui", action="store_true", help="the terminal app (record, live preview, notes)")
+    parser.add_argument("--tui", action="store_true",
+                        help="the terminal app (record, live preview, notes); the default without a window")
     parser.add_argument("--model", default=None, choices=list(models.BY_KEY), help="speech model for --feed")
     parser.add_argument("--split-at", type=float, action="append", default=[], metavar="SECONDS",
                         help="with --feed: press Split at this point in the file (repeatable)")
@@ -80,11 +99,15 @@ def main(argv=None) -> int:
                         help="with --feed: auto-split rule (default OFF)")
     parser.add_argument("--auto-split-seconds", type=int, metavar="N",
                         help="with --feed: split after N s of silence (any number, e.g. 7)")
+    parser.add_argument("--language", default=None, metavar="CODE",
+                        help="language to listen for (en, zh, ja, ko, yue; empty = auto)")
     parser.add_argument("--speakers", action="store_true",
                         help="with --feed: separate speakers (\"Speaker 1:\", \"Speaker 2:\"…)")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
     args, rest = parser.parse_known_args(argv)
-    if args.tui:
+    # Bare `voicepad` in a terminal without the GTK window (a Homebrew or pip
+    # install) is the terminal app: that is the only UI such an install has.
+    if args.tui or (args.feed is None and _terminal() and not _window_available()):
         try:
             from .tui import run_tui
         except ImportError:
@@ -94,13 +117,16 @@ def main(argv=None) -> int:
     if args.feed:
         from .settings import Settings
         rule = autosplit.CUSTOM if args.auto_split_seconds is not None else args.auto_split
-        return feed(args.feed, args.model or Settings().engine.key, args.split_at, rule,
-                    args.speakers, args.auto_split_seconds)
+        settings = Settings()
+        return feed(args.feed, args.model or settings.engine.key, args.split_at, rule,
+                    args.speakers, args.auto_split_seconds,
+                    args.language if args.language is not None else settings.language)
     try:
         from .window import run
     except (ImportError, ValueError):
         print("VoicePad's window needs Linux (GTK 4 / libadwaita, the Flatpak).\n"
-              "Without a window, transcribe a file: voicepad --feed FILE.wav", file=sys.stderr)
+              "Run `voicepad` in a terminal for the terminal app, or transcribe a\n"
+              "file: voicepad --feed FILE.wav", file=sys.stderr)
         return 2
     return run([sys.argv[0], *rest])
 

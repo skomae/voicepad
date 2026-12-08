@@ -23,9 +23,11 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
+from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
-from . import SAMPLE_RATE, clipboard, dates, models, paths
+from . import SAMPLE_RATE, autosplit, clipboard, dates, dictionary, editor, models, paths
 from .mic import open_source
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text, now_ms
 from .session import PREVIEW_SECONDS, Listener, Session
@@ -53,10 +55,81 @@ def braille_meter(level: float, cells: int = METER_CELLS) -> str:
     return "".join(out)
 
 
+SPLIT_CELLS = 10
+
+
+def split_meter(remaining: float, total: float, cells: int = SPLIT_CELLS) -> str:
+    """The pause accumulating: blocks that fill until the note splits.
+
+    Blocks, not braille, because the level meter beside it is braille and two
+    bars of the same shape read as one. Silence fills this; speech empties it.
+    """
+    if total <= 0:
+        return ""
+    done = max(0.0, min(1.0, 1.0 - remaining / total))
+    filled = int(round(done * cells))
+    return "█" * filled + "░" * (cells - filled)
+
+
 def copy_preview(text: str, limit: int = 140) -> str:
     """One line of the copied text, short enough for a toast."""
     flat = " ".join(text.split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+class _SplitScreen(ModalScreen[str | None]):
+    """Asks how long a pause has to be before a new note starts.
+
+    Returns what was typed (the app validates it) or None when dismissed.
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("Start a new note after how many seconds of silence? (1–3600)"),
+            Input(placeholder=str(autosplit.DEFAULT_CUSTOM_SECONDS), id="seconds"),
+            id="split-prompt",
+        )
+
+    def on_mount(self) -> None:
+        self.query_one("#seconds", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _SaveWordsScreen(ModalScreen[list[str] | None]):
+    """Offers the words an edit brought in, the way the phone app does.
+
+    Returns them to be added to the dictionary, or None to leave it alone.
+    """
+
+    BINDINGS = [Binding("escape", "skip", "Skip", show=False),
+                Binding("n", "skip", "Skip", show=False),
+                Binding("y", "save", "Add", show=False),
+                Binding("enter", "save", "Add", show=False)]
+
+    def __init__(self, words: list[str]):
+        super().__init__()
+        self.words = words
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("Your edit brought in words the dictionary does not know:"),
+            Static(", ".join(self.words)),
+            Static("[bold]y[/] adds them to dictionary.txt · [bold]n[/] leaves it alone"),
+            id="save-words",
+        )
+
+    def action_save(self) -> None:
+        self.dismiss(self.words)
+
+    def action_skip(self) -> None:
+        self.dismiss(None)
 
 
 class _State:
@@ -181,6 +254,8 @@ class VoicepadApp(App):
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
         Binding("a", "toggle_autocopy", "Auto-copy"),
+        Binding("t", "split_timing", "Split after…"),
+        Binding("e", "edit_note", "Edit"),
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
         Binding("r", "retranscribe", "Again"),
@@ -238,7 +313,10 @@ class VoicepadApp(App):
     def on_mount(self):
         self.store = NoteStore(base=self.data_root)
         self.settings = Settings(base=self.data_root)
-        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), self.listener)
+        if self.data_root is not None:
+            dictionary.use_base(self.data_root)
+        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
+                               self.listener, language=self.settings.language)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             self.session.set_separate_speakers(True)
@@ -255,6 +333,7 @@ class VoicepadApp(App):
         self.query_one("#notes", ListView).focus()  # not the hidden search box
         self._refresh_list()
         self._refresh_note()
+        self._refresh_header()
         self._refresh_status()
         if self.record_on_mount and self.settings.record_on_open:
             self.call_after_refresh(self._start_recording)
@@ -395,7 +474,12 @@ class VoicepadApp(App):
         if remaining is not None:
             secs = max(0, int(remaining + 0.5))
             when = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
-            text += f"  [dim]→ {when}[/]"
+            # The bar empties as the split approaches, and the last moments turn
+            # red so the split is coming without anyone reading a number.
+            total = self.session.split_total()
+            colour = ("bold red" if remaining <= 1.0 else
+                      "yellow" if total and remaining <= total * 0.34 else "dim")
+            text += f"  [{colour}]{split_meter(remaining, total)} {when}[/]"
         text += f"  [dim]{escape(model)}[/]"
         if extra:
             text += f"  [yellow]{escape(extra)}[/]"
@@ -478,10 +562,16 @@ class VoicepadApp(App):
         assert self.store is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
-        if self.picked:
-            self._refresh_detail(snapshot)
-        else:
-            self._refresh_chat(snapshot)
+        try:
+            if self.picked:
+                self._refresh_detail(snapshot)
+            else:
+                self._refresh_chat(snapshot)
+        except NoMatches:
+            # A message that arrived while the screen was going away: the note
+            # list can highlight a row during teardown, and querying a widget
+            # that is no longer composed must not take the app down.
+            return
 
     def _refresh_detail(self, snapshot: dict | None = None):
         assert self.store is not None
@@ -617,15 +707,15 @@ class VoicepadApp(App):
                 return
             _, text = item
             if text and self.settings.copy_when_done:
-                self._copy_text(text, manual=False)
+                self._copy_text(text)
 
-    def _copy_text(self, text: str, manual: bool = True):
+    def _copy_text(self, text: str):
         ok, how = clipboard.copy(text)
         if ok:
             self.say(f"Copied · {how}" if how != "osc52" else "Sent to the terminal · OSC 52")
-            if manual:
-                # One toast, only for a copy the user asked for.
-                self.notify(copy_preview(text), title=f"Copied · {how}", timeout=3)
+            # A copy the user did not ask for still gets the toast: a note that
+            # landed in the clipboard with no sign of it looks like nothing happened.
+            self.notify(copy_preview(text), title=f"Copied · {how}", timeout=3)
         else:
             # A missing clipboard tool must never take the app down.
             self.say(f"Couldn't copy: {how}")
@@ -636,7 +726,94 @@ class VoicepadApp(App):
             self.say("Auto-copy on · every finished note goes to the clipboard")
         else:
             self.say("Auto-copy off · press c to copy one")
+        self._refresh_header()
         self._refresh_status()
+
+    def action_edit_note(self):
+        """Edits the shown note in $EDITOR, then offers the new words for the dictionary."""
+        note = self._shown_note()
+        if note is None or self.store is None:
+            self.say("Nothing to edit")
+            return
+        before = current_text(note) or note.get("partialText") or ""
+        live = self.session.current_note if self.session is not None else None
+        if live and note["id"] == live and before and self.session is not None:
+            # The words are still arriving: end the note first, as `n` does, so
+            # the edit lands on finished text and the dictation carries on into
+            # the next note.
+            self.session.split()
+            note = self.store.get(note["id"]) or note
+            before = current_text(note) or note.get("partialText") or before
+        # Hand the terminal to the editor when it can be handed over; a driver
+        # that cannot suspend (the headless tests) runs the editor inline.
+        driver = getattr(self, "_driver", None)
+        if driver is not None and getattr(driver, "can_suspend", False):
+            with self.suspend():
+                after = editor.run(before)
+        else:
+            after = editor.run(before)
+        if after is None:
+            self.say("Edit cancelled")
+            return
+        if after == before:
+            self.say("No changes")
+            return
+        self.store.add_revision(note["id"], after, "EDIT")
+        # Marks the note as corrected, so the transcript that was still on its
+        # way does not land on top of the user's words.
+        self.store.update(note["id"], editedAt=now_ms())
+        self._refresh_list()
+        self._refresh_note()
+        self.say("Edited")
+        if self.settings.copy_when_done:
+            self._copy_text(after)
+        words = dictionary.new_words(before, after, known=dictionary.known())
+        if words:
+            self.push_screen(_SaveWordsScreen(words), self._add_words)
+
+    def _add_words(self, words: list[str] | None):
+        if not words:
+            return
+        added = dictionary.add(words)
+        self.say(f"Added {len(added)} word{'s' if len(added) != 1 else ''} to dictionary.txt"
+                 if added else "Nothing new to add")
+
+    def action_split_timing(self):
+        """Asks for the pause that starts a new note, any number of seconds."""
+        if self.session is None:
+            return
+        self.push_screen(_SplitScreen(), self._set_split_seconds)
+
+    def _set_split_seconds(self, value: str | None):
+        if value is None:
+            return
+        try:
+            seconds = autosplit.clamp_seconds(int(str(value).strip()))
+        except ValueError:
+            self.say("Split timing needs a whole number of seconds, 1–3600")
+            return
+        rule = autosplit.custom(seconds)
+        self.session.auto_split = rule
+        self.settings.auto_split = rule
+        self.say(f"Split after {rule.silence_seconds} s of silence")
+        self._refresh_status()
+
+    def _refresh_header(self):
+        """The top bar says whether finished notes go to the clipboard by themselves."""
+        self.sub_title = "auto-copy on" if self.settings.copy_when_done else "auto-copy off"
+
+    def _last_finished(self) -> dict | None:
+        """The most recent note that finished transcribing, before the live one."""
+        if self.store is None:
+            return None
+        live = self.session.current_note if self.session is not None else None
+        best: dict | None = None
+        for note in self.store.all():
+            if note["id"] == live or note.get("status") != DONE or not current_text(note):
+                continue
+            if best is None or note["createdAt"] >= best["createdAt"]:
+                best = note
+        return best
 
     def action_copy_note(self):
         note = self._shown_note()
@@ -644,6 +821,14 @@ class VoicepadApp(App):
         if note:
             # A note still recording has no revision yet; its words are partial.
             text = current_text(note) or note.get("partialText") or ""
+        live = self.session.current_note if self.session is not None else None
+        if live and not self.picked and (note is None or note["id"] == live):
+            # In the conversation view while listening, the live note is half
+            # written: copy the note that did finish, which is the text worth
+            # pasting anywhere.
+            previous = self._last_finished()
+            if previous is not None:
+                text = current_text(previous)
         if not text:
             self.say("That note has no text yet")
             return

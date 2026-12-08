@@ -29,18 +29,20 @@ pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
 ## Install
 
-Linux, without the Flatpak (the Flatpak ships it as `flatpak run cc.x0t.VoicePad --tui`):
+macOS and Linux, from the tap (the only Python it needs comes from Homebrew):
+
+```bash
+brew install skomae/voicepad/voicepad
+voicepad                           # the terminal app is the default without a window
+```
+
+Without the Flatpak, from a checkout — any Python 3.10+:
 
 ```bash
 uv tool install './linux[tui]'     # or: pipx install './linux[tui]'
 ```
 
-macOS with Homebrew Python:
-
-```bash
-brew install uv
-uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the wheel)
-```
+The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 
 ## Keys
 
@@ -48,8 +50,10 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 |---|---|
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
-| `c` | copy the selected note (system clipboard) |
-| `a` | auto-copy finished notes on / off (`⧉` in the status line when on) |
+| `c` | copy the selected note (system clipboard); while listening in the conversation view it copies the note that finished |
+| `a` | auto-copy finished notes on / off (the top bar says which) |
+| `t` | how long a pause has to be before a new note starts (any number of seconds) |
+| `e` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -76,12 +80,38 @@ doubt which note went to the clipboard. It is the one toast the terminal app
 uses; everything else goes to the status strip.
 
 Auto-copy follows the desktop app's "copy when done" setting: `a` toggles it,
-and while it is on a `⧉` sits in the status line and every note goes to the
-clipboard as soon as its text is ready. Those copies only stream a line into
-the strip; the toast is for a copy you asked for.
+the top bar reads `auto-copy on` or `auto-copy off`, and every finished note
+goes to the clipboard as soon as its text is ready. Those copies raise the same
+toast as one you asked for — a note that lands in the clipboard with no sign of
+it looks like nothing happened.
+
+`t` asks how long a pause has to be before a new note starts. Any whole number
+of seconds, 1 to 3600, not just the presets; it is remembered in
+`settings.json`. A typo says so and leaves the current rule alone.
+
+While listening, that pause is a bar in the status line: `█████░░░░░` filling as
+the silence accumulates, empty when you start speaking, full when the note is
+about to split. It is blocks rather than the braille of the level meter beside
+it, so the two never read as one bar, and the last moments turn red — the split
+is coming without anyone having to read a number. The seconds stay next to it
+for anyone who wants the exact figure.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.
+
+`e` opens the shown note in `$EDITOR` (then `$VISUAL`, then `vi`) and saves what
+comes back as a revision marked `EDIT`; an editor that exits non-zero counts as a
+cancel and changes nothing. Pressed on the live note once its words have arrived,
+it behaves like `n` first: the note ends, the dictation carries on into the next
+one, and the finished text is what the editor opens. When auto-copy is on, the
+edited text goes to the clipboard as the editor closes, and the transcript that
+was still on its way does not overwrite your correction. If the edit brought in words the dictionary does not
+already know, it lists them and `y` adds them to `dictionary.txt` — the same
+offer the phone app makes after an edit, down to the details: case matters
+("iphone" → "iPhone" is a new word), plain numbers do not count, a possessive
+offers its word, and words the dictionary already has are left out. An added
+word is a bare-word rule, so it fixes the casing of that word from the next
+note on; a phrase still needs a `spoken => canonical` rule of its own.
 
 ## Audio
 
@@ -105,11 +135,16 @@ same dev aid as the desktop app), and is what the headless tests use.
 ## Same data
 
 `notes.json`, `recordings/`, `settings.json` and the models are the ones the
-desktop app uses (`~/.var/app/cc.x0t.VoicePad/data/voicepad` in the Flatpak,
-`~/Library/Application Support/voicepad` on macOS, `~/.local/share/voicepad`
-elsewhere unless `XDG_DATA_HOME` says otherwise). A note recorded in the TUI
+desktop app uses: `~/.var/app/cc.x0t.VoicePad/data/voicepad` in the Flatpak,
+`~/.local/share/voicepad` on a plain Linux install. A note recorded in the TUI
 opens in the window and vice versa; speaker labels, revisions and pinning are
 the same fields.
+
+On macOS that folder is `~/Library/Application Support/voicepad-cli`, *not*
+`~/Library/Application Support/VoicePad`: the Mac app owns the latter and
+writes a different `notes.json` (ISO dates, `Recordings/`), and the two paths
+are one directory on a case-insensitive disk. `XDG_DATA_HOME` or `VOICEPAD_DATA`
+moves all of it.
 
 ## Tests
 

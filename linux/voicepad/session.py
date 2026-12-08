@@ -22,7 +22,7 @@ from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
 from .detector import SpeechDetector
-from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, current_text, new_note
 from .text import join_text  # noqa: F401 — re-exported for the window and the tests
 
 PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
@@ -87,10 +87,12 @@ class _Recording:
 
 
 class Session:
-    def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str, listener: Listener | None = None):
+    def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
+                 listener: Listener | None = None, language: str = ""):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
+        self.language = language
         self.auto_split = autosplit.OFF
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
@@ -173,6 +175,19 @@ class Session:
             rec, self._current = self._current, None
             if rec:
                 self._finish(rec)
+
+    def split_total(self) -> float:
+        """The length of the window the countdown is running in, in seconds.
+
+        A silence rule counts its pause; an interval rule counts its interval,
+        plus the grace period while someone is still talking."""
+        rule = self.auto_split
+        speaking = self._detector.in_speech
+        if rule.silence_seconds is not None and not speaking:
+            return float(rule.silence_seconds)
+        if rule.every_minutes is not None:
+            return float(rule.every_minutes * 60 + (autosplit.GRACE_SECONDS if speaking else 0))
+        return 0.0
 
     def seconds_to_split(self) -> float | None:
         """How long until the auto-split fires, for the status line."""
@@ -325,6 +340,12 @@ class Session:
             self._transcribe_file(job[1], job[2])
 
     def _finish_note(self, note_id: str):
+        if (self.store.get(note_id) or {}).get("editedAt"):
+            # The user corrected this note in their editor while it was still
+            # transcribing: their words win over the transcript on its way in.
+            self.store.update(note_id, status=DONE, partialText=None, lastError=None)
+            self.listener.on_note_finished(note_id, current_text(self.store.get(note_id) or {}))
+            return
         transcript = self._transcripts.pop(note_id, None)
         parts = self._segments.pop(note_id, [])
         text = transcript.text if transcript is not None else join_text(parts)
@@ -457,12 +478,12 @@ class Session:
                 models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
             say("loading", 1.0, f"Loading {choice.short_name}…")
             try:
-                self._engine = engines.load(choice)
+                self._engine = engines.load(choice, self.language)
             except Exception:
                 # A broken or partial download: fetch it fresh once.
                 models.discard(choice)
                 models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
-                self._engine = engines.load(choice)
+                self._engine = engines.load(choice, self.language)
             say("ready", 1.0, choice.short_name)
         except Exception as e:
             traceback.print_exc()

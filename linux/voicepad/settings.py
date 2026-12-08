@@ -20,6 +20,16 @@ class Settings:
         tmp.replace(self._file)
 
     @property
+    def language(self) -> str:
+        """The language to listen for; "" lets the model decide. English unless
+        the user says otherwise."""
+        return str(self._data.get("language", DEFAULT_LANGUAGE)).strip().lower()
+
+    @language.setter
+    def language(self, value: str):
+        self._set("language", value.strip().lower())
+
+    @property
     def engine(self) -> models.EngineChoice:
         return models.BY_KEY.get(self._data.get("engine", ""), models.DEFAULT)
 
@@ -93,7 +103,11 @@ class Settings:
         self._set(_CLEANUP_KEYS[action], age.key)
 
 
-# Until changed: empty notes go at once, recordings after an hour, nothing is compressed.
+# Until changed: English, empty notes go at once, recordings after an hour,
+# nothing is compressed.
+DEFAULT_LANGUAGE = "en"
+
+
 _CLEANUP_DEFAULTS = {
     cleanup.DELETE_EMPTY: cleanup.AGE_BY_KEY["NOW"],
     cleanup.DELETE_AUDIO: cleanup.AGE_BY_KEY["HOURS_1"],

@@ -1,0 +1,8 @@
+# Everything the terminal app needs, resolved per platform by gen-formula.py.
+# `pip install './linux[tui]'` pulls the same set, minus hatchling (which is
+# only here because Homebrew builds the package with --no-build-isolation).
+numpy>=2.0
+sherpa-onnx>=2.0.3,<2.1
+textual>=8.0
+sounddevice>=0.4.6; sys_platform == "darwin"
+hatchling>=1.26
