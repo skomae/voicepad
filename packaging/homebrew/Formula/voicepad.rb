@@ -4,8 +4,8 @@ class Voicepad < Formula
 
   desc "On-device voice notes in any terminal (sherpa-onnx, no cloud)"
   homepage "https://github.com/skomae/voicepad"
-  url "file:///tmp/voicepad-0.2.0.tar.gz"
-  sha256 "9c7697ba2a2df99191b4d75bc538ee247f0c1e34f76014d83996151d278fa5f0"
+  url "https://github.com/skomae/voicepad/archive/b2cf098561cc254e700ce671ac7311c22658a3d6.tar.gz"
+  sha256 "8231107088220562a8083eab37ad962b2947ee9d2549af12c3687607ae7dbfca"
   version "0.2.0"
   # The app itself is not open source; the formula is.
   license any_of: ["LicenseRef-Proprietary"]
