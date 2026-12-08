@@ -50,7 +50,7 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 |---|---|
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
-| `c` | copy the selected note (system clipboard) |
+| `c` | copy the selected note (system clipboard); while listening in the conversation view it copies the note that finished |
 | `a` | auto-copy finished notes on / off (the top bar says which) |
 | `t` | how long a pause has to be before a new note starts (any number of seconds) |
 | `p` | pin / unpin the selected note |

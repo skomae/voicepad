@@ -267,6 +267,36 @@ async def scenario_autocopy() -> None:
         restore()
 
 
+async def scenario_copy_while_listening() -> None:
+    """In the conversation view while listening, c copies the note that finished."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-copylive-"))
+    app = make_app("speech.wav", data, realtime=True)
+    out, restore = fake_clipboard()
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            now = int(time.time() * 1000)
+            assert app.store is not None
+            for i, text in enumerate(("the older note", "the note that finished last")):
+                app.store.add({"id": f"seed-{i}", "createdAt": now + i, "status": "DONE",
+                               "revisions": [{"id": f"r{i}", "text": text, "timestamp": now + i,
+                                              "source": "TRANSCRIPTION"}]})
+            await pilot.press("space")            # listening: a live note, no text yet
+            await pilot.pause(0.4)
+            check("the live note is recording", app.session is not None and app.session.recording)
+            await pilot.press("c")
+            await pilot.pause(0.4)
+            copied = out.read_text() if out.exists() else ""
+            check("c while listening copies the note that finished",
+                  "finished last" in copied and "the older note" not in copied, copied[:60])
+            strip = str(app.query_one("#log", Static).content)
+            check("the copy says so in the strip", "Copied" in strip, strip)
+    finally:
+        restore()
+        if app.session is not None:
+            app.session.stop()
+
+
 async def scenario_split_timing() -> None:
     """t asks for the pause that starts a new note, and remembers the answer."""
     from voicepad.settings import Settings
@@ -345,6 +375,7 @@ async def main():
     await scenario_autocopy()
     await scenario_split()
     await scenario_speakers()
+    await scenario_copy_while_listening()
     await scenario_split_timing()
     await scenario_search_and_help()
     print("tui smoke test passed")

@@ -713,12 +713,33 @@ class VoicepadApp(App):
         """The top bar says whether finished notes go to the clipboard by themselves."""
         self.sub_title = "auto-copy on" if self.settings.copy_when_done else "auto-copy off"
 
+    def _last_finished(self) -> dict | None:
+        """The most recent note that finished transcribing, before the live one."""
+        if self.store is None:
+            return None
+        live = self.session.current_note if self.session is not None else None
+        best: dict | None = None
+        for note in self.store.all():
+            if note["id"] == live or note.get("status") != DONE or not current_text(note):
+                continue
+            if best is None or note["createdAt"] >= best["createdAt"]:
+                best = note
+        return best
+
     def action_copy_note(self):
         note = self._shown_note()
         text = ""
         if note:
             # A note still recording has no revision yet; its words are partial.
             text = current_text(note) or note.get("partialText") or ""
+        live = self.session.current_note if self.session is not None else None
+        if live and not self.picked and (note is None or note["id"] == live):
+            # In the conversation view while listening, the live note is half
+            # written: copy the note that did finish, which is the text worth
+            # pasting anywhere.
+            previous = self._last_finished()
+            if previous is not None:
+                text = current_text(previous)
         if not text:
             self.say("That note has no text yet")
             return
