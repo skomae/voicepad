@@ -343,6 +343,105 @@ async def scenario_edit_note() -> None:
             os.environ["EDITOR"] = saved_editor
 
 
+async def scenario_edit_while_listening() -> None:
+    """e on the live note splits it, edits the finished text, and copies it back."""
+    import stat
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-editlive-"))
+    tool = Path(tempfile.mkdtemp(prefix="vp-tui-editor2-")) / "fake-editor"
+    tool.write_text('#!/bin/sh\nprintf "the corrected VoicePad note\\n" > "$1"\n')
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    saved_editor = os.environ.get("EDITOR")
+    os.environ["EDITOR"] = str(tool)
+    # A pause in the middle, so a sentence is committed while the mic is still
+    # open — the fixture on its own is one unbroken sentence and only commits
+    # at the very end.
+    import wave
+
+    import numpy as np
+
+    from voicepad.notes import read_wav
+
+    speech = read_wav(FIXTURES / "speech.wav")
+    cut = 3 * 16000
+    mixed = np.concatenate([speech[:cut], np.zeros(int(1.2 * 16000), np.float32), speech[cut:]])
+    paused = data / "paused.wav"
+    with wave.open(str(paused), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes((np.clip(mixed, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+    app = VoicepadApp(feed=str(paused), realtime=True, record=False, data_dir=data)
+    app.settings.copy_when_done = True
+    # Every copy is appended, because auto-copy keeps writing the same file as
+    # the next note finishes and would hide the edited text.
+    work = Path(tempfile.mkdtemp(prefix="vp-tui-clip-"))
+    log = work / "copies.log"
+    tool2 = work / "wl-copy"
+    tool2.write_text('#!/bin/sh\ncat >> "$VP_CLIP_LOG"\n')
+    tool2.chmod(tool2.stat().st_mode | stat.S_IEXEC)
+    saved = {"PATH": os.environ.get("PATH"), "VP_CLIP_LOG": os.environ.get("VP_CLIP_LOG"),
+             "VOICEPAD_CLIPBOARD": os.environ.get("VOICEPAD_CLIPBOARD")}
+    os.environ["PATH"] = f"{work}:{os.environ.get('PATH', '')}"
+    os.environ["VP_CLIP_LOG"] = str(log)
+    os.environ["VOICEPAD_CLIPBOARD"] = "wl-copy"
+
+    def restore():
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            await pilot.press("space")            # listening: the live note fills in
+            await pilot.pause(0.3)
+            check("the live note is recording", app.session is not None and app.session.recording)
+            live_id = app.session.current_note if app.session is not None else None
+            started = await wait_for(
+                pilot, lambda: any((n.get("partialText") or current_text(n)) for n in notes_of(data)),
+                timeout=30)
+            check("the live note has words to edit", started)
+            check("still listening when the edit starts",
+                  app.session is not None and app.session.recording
+                  and app.session.current_note == live_id,
+                  f"{live_id} -> {app.session.current_note if app.session else None}")
+            await pilot.press("e")
+            await pilot.pause(0.6)
+            check("editing the live note split it",
+                  app.session.current_note != live_id, f"{live_id} -> {app.session.current_note}")
+            check("listening carried on into the next note",
+                  app.session is not None and app.session.recording)
+            edited = next((n for n in notes_of(data) if n["id"] == live_id), None)
+            revisions = (edited or {}).get("revisions", [])
+            check("the edited text is the note's last revision",
+                  revisions and revisions[-1]["text"] == "the corrected VoicePad note\n",
+                  str([r["text"] for r in revisions]))
+            check("the note is marked as corrected", bool((edited or {}).get("editedAt")),
+                  str((edited or {}).get("editedAt")))
+            copied = await wait_for(pilot, lambda: log.exists() and "corrected VoicePad" in log.read_text(),
+                                    timeout=10)
+            check("auto-copy copied the edited text", copied,
+                  log.read_text()[:80] if log.exists() else "(nothing)")
+            # The transcript that was still on its way must not overwrite the edit.
+            await wait_for(pilot, lambda: any(n.get("status") == "DONE" and n["id"] == live_id
+                                              for n in notes_of(data)), timeout=60)
+            await pilot.pause(0.4)
+            final = next((n for n in notes_of(data) if n["id"] == live_id), None)
+            check("the correction survives the transcription",
+                  final is not None and current_text(final) == "the corrected VoicePad note\n",
+                  current_text(final or {})[:60])
+    finally:
+        restore()
+        if saved_editor is None:
+            os.environ.pop("EDITOR", None)
+        else:
+            os.environ["EDITOR"] = saved_editor
+        if app.session is not None:
+            app.session.stop()
+
+
 async def scenario_split_timing() -> None:
     """t asks for the pause that starts a new note, and remembers the answer."""
     from voicepad.settings import Settings
@@ -422,6 +521,7 @@ async def main():
     await scenario_split()
     await scenario_speakers()
     await scenario_copy_while_listening()
+    await scenario_edit_while_listening()
     await scenario_edit_note()
     await scenario_split_timing()
     await scenario_search_and_help()

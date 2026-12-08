@@ -101,7 +101,11 @@ idle, red while it is listening — no word "record" on screen.
 
 `e` opens the shown note in `$EDITOR` (then `$VISUAL`, then `vi`) and saves what
 comes back as a revision marked `EDIT`; an editor that exits non-zero counts as a
-cancel and changes nothing. If the edit brought in words the dictionary does not
+cancel and changes nothing. Pressed on the live note once its words have arrived,
+it behaves like `n` first: the note ends, the dictation carries on into the next
+one, and the finished text is what the editor opens. When auto-copy is on, the
+edited text goes to the clipboard as the editor closes, and the transcript that
+was still on its way does not overwrite your correction. If the edit brought in words the dictionary does not
 already know, it lists them and `y` adds them to `dictionary.txt` — the same
 offer the phone app makes after an edit, down to the details: case matters
 ("iphone" → "iPhone" is a new word), plain numbers do not count, a possessive

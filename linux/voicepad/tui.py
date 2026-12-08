@@ -23,6 +23,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
@@ -561,10 +562,16 @@ class VoicepadApp(App):
         assert self.store is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
-        if self.picked:
-            self._refresh_detail(snapshot)
-        else:
-            self._refresh_chat(snapshot)
+        try:
+            if self.picked:
+                self._refresh_detail(snapshot)
+            else:
+                self._refresh_chat(snapshot)
+        except NoMatches:
+            # A message that arrived while the screen was going away: the note
+            # list can highlight a row during teardown, and querying a widget
+            # that is no longer composed must not take the app down.
+            return
 
     def _refresh_detail(self, snapshot: dict | None = None):
         assert self.store is not None
@@ -729,6 +736,14 @@ class VoicepadApp(App):
             self.say("Nothing to edit")
             return
         before = current_text(note) or note.get("partialText") or ""
+        live = self.session.current_note if self.session is not None else None
+        if live and note["id"] == live and before and self.session is not None:
+            # The words are still arriving: end the note first, as `n` does, so
+            # the edit lands on finished text and the dictation carries on into
+            # the next note.
+            self.session.split()
+            note = self.store.get(note["id"]) or note
+            before = current_text(note) or note.get("partialText") or before
         # Hand the terminal to the editor when it can be handed over; a driver
         # that cannot suspend (the headless tests) runs the editor inline.
         driver = getattr(self, "_driver", None)
@@ -744,9 +759,14 @@ class VoicepadApp(App):
             self.say("No changes")
             return
         self.store.add_revision(note["id"], after, "EDIT")
+        # Marks the note as corrected, so the transcript that was still on its
+        # way does not land on top of the user's words.
+        self.store.update(note["id"], editedAt=now_ms())
         self._refresh_list()
         self._refresh_note()
         self.say("Edited")
+        if self.settings.copy_when_done:
+            self._copy_text(after)
         words = dictionary.new_words(before, after, known=dictionary.known())
         if words:
             self.push_screen(_SaveWordsScreen(words), self._add_words)

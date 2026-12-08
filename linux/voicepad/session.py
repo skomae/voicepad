@@ -22,7 +22,7 @@ from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
 from .detector import SpeechDetector
-from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, new_note
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, current_text, new_note
 from .text import join_text  # noqa: F401 — re-exported for the window and the tests
 
 PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
@@ -340,6 +340,12 @@ class Session:
             self._transcribe_file(job[1], job[2])
 
     def _finish_note(self, note_id: str):
+        if (self.store.get(note_id) or {}).get("editedAt"):
+            # The user corrected this note in their editor while it was still
+            # transcribing: their words win over the transcript on its way in.
+            self.store.update(note_id, status=DONE, partialText=None, lastError=None)
+            self.listener.on_note_finished(note_id, current_text(self.store.get(note_id) or {}))
+            return
         transcript = self._transcripts.pop(note_id, None)
         parts = self._segments.pop(note_id, [])
         text = transcript.text if transcript is not None else join_text(parts)
