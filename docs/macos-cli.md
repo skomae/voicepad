@@ -1,60 +1,47 @@
-# VoicePad's command line on macOS (Homebrew Python)
+# VoicePad on macOS
 
-The headless half of VoicePad runs natively on macOS: sherpa-onnx transcribes a
-16 kHz WAV on the CPU, with the same models, VAD, splitting and speaker
-labelling as the Linux app. There is **no window and no microphone capture** on
-macOS — recording still lives in the Android app and the Linux Flatpak — so on a
-Mac this is a file-in / text-out tool.
-
-Nothing needs Xcode, GStreamer, GTK or a system Python. It is a pure-Python
-package (`voicepad_cli-*.whl`, `py3-none-any`) plus two binary wheels:
-`sherpa-onnx` and `numpy`, both published for `macosx_11_0_arm64` (Apple
-Silicon) and `macosx_10_13+` Intel, for CPython 3.10–3.14.
+The whole pipeline runs natively on macOS: sherpa-onnx on the CPU, the same
+models, VAD, splitting and speaker labelling as Linux and Android. The terminal
+app records from the microphone; there is no GTK window, so `voicepad` with no
+arguments opens the terminal app instead.
 
 ## Install
 
-```bash
-brew install uv                     # or: brew install python@3.13 pipx
-git clone https://github.com/skomae/voicepad
-cd voicepad
-
-# installs the `voicepad` command in ~/.local/bin
-uv tool install ./linux
-
-voicepad --version
-```
-
-To pin it to Homebrew's Python instead of uv's managed one (either works —
-3.10 or newer):
+Homebrew, the supported way — it installs Python, the two binary wheels
+(`sherpa-onnx`, `numpy`) and the Silero VAD, and keeps the app out of your
+site-packages:
 
 ```bash
-uv tool install --python "$(brew --prefix)/bin/python3.13" ./linux
+brew install skomae/voicepad/voicepad
+voicepad                    # the terminal app: listen, live preview, notes
 ```
 
-With pipx:
+The formula is generated, not hand-written — `packaging/homebrew/gen-formula.py`
+in the repo resolves the dependency set for macOS arm64/x86_64 and Linux
+aarch64/x86_64 and pins every wheel sha256. Nothing needs Xcode, GStreamer, GTK
+or a system Python.
+
+From a checkout instead, if you want the working tree:
 
 ```bash
-brew install pipx python@3.13
-pipx install ./linux --python "$(brew --prefix python@3.13)/bin/python3.13"
+brew install uv
+uv tool install './linux[tui]'      # provides `voicepad`; textual + sounddevice
 ```
+
+Any of these install the `voicepad` command; `voicepad --version` confirms it.
 
 ## Use
 
 ```bash
-# any 16 kHz mono WAV; 6.6 s of speech transcribed in ~0.3 s on an M-series CPU
-voicepad --feed memo.wav
-
-# pick a model (first use downloads it once), split, or label two voices
-voicepad --feed memo.wav --model WHISPER_TINY_EN
+voicepad                            # the terminal app (space to listen)
+voicepad --feed memo.wav            # any 16 kHz mono WAV, no microphone
 voicepad --feed interview.wav --split-at 30 --speakers
 voicepad --feed meeting.wav --auto-split-seconds 7
 ```
 
-The note is printed as JSON on stdout; progress and the running text go to
-stderr. Files are copied into `~/Library/Application Support/voicepad/`
-(`notes.json`, `recordings/`, `models/`); set `XDG_DATA_HOME` to put them
-somewhere else. Models download from GitHub Releases on first use: Whisper tiny
-~120 MB, Parakeet v3 ~490 MB, the CAM++ voice model ~28 MB, Silero VAD ~2 MB.
+`--feed` prints the note as JSON on stdout and sends progress and the running
+text to stderr; 9.5 s of speech transcribed in ~0.3 s on an M-series CPU. The
+terminal app keeps the text and deletes the audio once it has been transcribed.
 
 Make a WAV from anything macOS can play, at the rate VoicePad expects:
 
@@ -66,22 +53,42 @@ afconvert -f WAVE -d LEI16@16000 -c 1 memo.m4a memo.wav
 `AUTO_ASIAN`, `PARAKEET_V2`, `SENSE_VOICE`, `WHISPER_TINY_EN`,
 `WHISPER_BASE_EN`, `WHISPER_SMALL_EN`, `WHISPER_SMALL`, `WHISPER_TURBO`.
 
+## Microphone
+
+CoreAudio through PortAudio, resampled to 16 kHz here, because most Mac inputs
+only offer 44.1 or 48 kHz. macOS asks once per app: the first time you press
+`space`, approve the microphone for whatever launches `voicepad` (Terminal,
+iTerm, kitty…). `voicepad --feed FILE.wav` skips the microphone entirely.
+
+## Where things live
+
+`~/Library/Application Support/voicepad-cli/` — `notes.json`, `recordings/`,
+`models/`, `settings.json`. Set `XDG_DATA_HOME` or `VOICEPAD_DATA` to put them
+somewhere else.
+
+Deliberately **not** `~/Library/Application Support/VoicePad`, which is the Mac
+app's folder — the two are the same directory on a case-insensitive disk, and
+the app writes a different `notes.json` (ISO dates, `Recordings/`). The
+terminal app reads a file in either schema if you point it at one, but the two
+never share a file.
+
+Models download from GitHub Releases on first use: Whisper tiny ~120 MB,
+Parakeet v3 ~490 MB, the CAM++ voice model ~28 MB. The Silero VAD (~2 MB) ships
+inside the Homebrew install, so it is never downloaded.
+
 ## Limits
 
-- **WAV in, text out.** No microphone, no live preview, no window. Running
-  `voicepad` with no `--feed` prints where the window lives (Linux) and exits 2.
-- **Opus audio needs GStreamer**, which WAV notes do not. Transcribing a
-  compressed note (`.opus`) only matters for the Linux app's archive; if you
-  want it, `brew install gstreamer pygobject3` and make sure the GStreamer
-  typelib is on `GI_TYPELIB_PATH`. Everything else works without it.
+- No GTK window, no translation, no conversation mode, no on-device LLM — those
+  stay on Android and in the Mac app.
+- Opus audio needs GStreamer; WAV notes do not.
 - The Apple Silicon build is CPU-only (`onnxruntime` CPU provider); no CoreML
-  or Metal acceleration is wired up.
-- Speaker separation needs two *well-recorded* voices (it is the same CAM++
-  model the Android app uses); synthetic voices defeat it.
+  or Metal acceleration.
+- Speaker separation needs two *well-recorded* voices; synthetic voices defeat
+  it.
 
 ## Uninstall
 
 ```bash
-uv tool uninstall voicepad-cli      # or: pipx uninstall voicepad-cli
-rm -rf "$HOME/Library/Application Support/voicepad"   # models, notes, audio
+brew uninstall voicepad                             # or: uv tool uninstall voicepad-cli
+rm -rf "$HOME/Library/Application Support/voicepad-cli"   # models, notes
 ```

@@ -29,18 +29,20 @@ pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
 ## Install
 
-Linux, without the Flatpak (the Flatpak ships it as `flatpak run cc.x0t.VoicePad --tui`):
+macOS and Linux, from the tap (the only Python it needs comes from Homebrew):
+
+```bash
+brew install skomae/voicepad/voicepad
+voicepad                           # the terminal app is the default without a window
+```
+
+Without the Flatpak, from a checkout — any Python 3.10+:
 
 ```bash
 uv tool install './linux[tui]'     # or: pipx install './linux[tui]'
 ```
 
-macOS with Homebrew Python:
-
-```bash
-brew install uv
-uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the wheel)
-```
+The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 
 ## Keys
 
@@ -105,11 +107,16 @@ same dev aid as the desktop app), and is what the headless tests use.
 ## Same data
 
 `notes.json`, `recordings/`, `settings.json` and the models are the ones the
-desktop app uses (`~/.var/app/cc.x0t.VoicePad/data/voicepad` in the Flatpak,
-`~/Library/Application Support/voicepad` on macOS, `~/.local/share/voicepad`
-elsewhere unless `XDG_DATA_HOME` says otherwise). A note recorded in the TUI
+desktop app uses: `~/.var/app/cc.x0t.VoicePad/data/voicepad` in the Flatpak,
+`~/.local/share/voicepad` on a plain Linux install. A note recorded in the TUI
 opens in the window and vice versa; speaker labels, revisions and pinning are
 the same fields.
+
+On macOS that folder is `~/Library/Application Support/voicepad-cli`, *not*
+`~/Library/Application Support/VoicePad`: the Mac app owns the latter and
+writes a different `notes.json` (ISO dates, `Recordings/`), and the two paths
+are one directory on a case-insensitive disk. `XDG_DATA_HOME` or `VOICEPAD_DATA`
+moves all of it.
 
 ## Tests
 
