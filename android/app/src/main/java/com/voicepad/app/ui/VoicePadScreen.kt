@@ -536,33 +536,19 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
         )
     }
     if (showPinned) {
-        ModalBottomSheet(onDismissRequest = { showPinned = false }) {
-            Text(
-                "Pinned notes",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-            )
-            Text(
-                "Notes you pinned, most recently pinned first. Unpin one to drop it back into the list.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            if (pinnedNotes.isEmpty()) {
-                Text(
-                    "Nothing pinned yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(20.dp),
-                )
-            }
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                items(pinnedNotes, key = { "pinned-" + it.id }) { Bubble(it) }
-            }
-        }
+        PinnedScreen(
+            notes = notes,
+            store = controller.store,
+            onCopy = ::copy,
+            onDismiss = { showPinned = false },
+            noteContent = { Bubble(it) },
+            tasks = TaskActions(
+                find = controller::findTasks,
+                setDone = controller::setTaskDone,
+                dismiss = controller::dismissTask,
+                setReminder = controller::setTaskReminder,
+            ),
+        )
     }
     if (showArchive) {
         ModalBottomSheet(onDismissRequest = { showArchive = false }) {

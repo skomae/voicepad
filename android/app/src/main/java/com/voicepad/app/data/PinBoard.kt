@@ -1,0 +1,84 @@
+package com.voicepad.app.data
+
+/**
+ * The rules behind the pinned-notes screen, kept free of UI so they can be tested:
+ * how pinned notes are ordered, filtered by collection, titled and moved.
+ */
+object PinBoard {
+    enum class Sort(val label: String) {
+        /** Your own order; notes you haven't placed yet come first, newest pin first. */
+        MINE("My order"),
+        RECENT("Recently pinned"),
+        CREATED("Date recorded"),
+    }
+
+    /** Pinned, not archived notes in [sort] order, limited to [collection] when given. */
+    fun pinned(notes: List<Note>, sort: Sort, collection: String? = null, query: String = ""): List<Note> {
+        val terms = NoteSearch.terms(query)
+        return notes
+            .filter { it.pinned && !it.archived }
+            .filter { collection == null || collection in it.collections }
+            .filter { note -> terms.isEmpty() || terms.all { t -> searchable(note).contains(t, ignoreCase = true) } }
+            .sortedWith(comparator(sort))
+    }
+
+    fun comparator(sort: Sort): Comparator<Note> = when (sort) {
+        Sort.MINE -> compareBy<Note> { it.pinOrder != null }
+            .thenBy { it.pinOrder ?: 0L }
+            .thenByDescending { it.pinnedAt ?: 0L }
+        Sort.RECENT -> compareByDescending { it.pinnedAt ?: 0L }
+        Sort.CREATED -> compareByDescending { it.createdAt }
+    }
+
+    /** Every collection used by a pinned note, with how many pinned notes are in it, by name. */
+    fun collections(notes: List<Note>): List<Pair<String, Int>> =
+        notes.filter { it.pinned && !it.archived }
+            .flatMap { it.collections }
+            .groupingBy { it }.eachCount()
+            .toList()
+            .sortedBy { it.first.lowercase() }
+
+    /** Your title, else the first few words of the text. */
+    fun title(note: Note, maxWords: Int = 6): String {
+        note.title?.takeIf { it.isNotBlank() }?.let { return it }
+        val text = note.currentText.ifBlank { note.partialText.orEmpty() }.trim()
+        if (text.isEmpty()) return "Untitled note"
+        // Languages written without spaces (Mandarin, Japanese) are cut by characters.
+        val words = text.split(Regex("\\s+"))
+        if (words.size == 1 && text.length > 16) return text.take(16) + "…"
+        val head = words.take(maxWords).joinToString(" ").trimEnd(',', '.', ';', ':', '，', '。')
+        return if (words.size > maxWords) "$head…" else head
+    }
+
+    /** [current] with [name] added (kept once, in order) or removed. */
+    fun withCollection(current: List<String>, name: String, member: Boolean): List<String> =
+        if (member) (current + name).distinct() else current - name
+
+    /**
+     * The ids of [shown] after moving [id] by [delta] places (negative is up),
+     * ready for [NoteStore.setPinOrder]. Unchanged when the move would leave the list.
+     */
+    fun move(shown: List<Note>, id: String, delta: Int): List<String> {
+        val ids = shown.map { it.id }.toMutableList()
+        val from = ids.indexOf(id)
+        val to = from + delta
+        if (from < 0 || to !in ids.indices) return ids
+        ids.add(to, ids.removeAt(from))
+        return ids
+    }
+
+    /**
+     * Your whole order after reordering the [visible] subset (a collection, say)
+     * into [newVisible]: other pinned notes keep their places, and the visible
+     * ones fill the slots they held, in their new order.
+     */
+    fun mergeOrder(allInOrder: List<String>, visible: List<String>, newVisible: List<String>): List<String> {
+        val visibleSet = visible.toSet()
+        val queue = ArrayDeque(newVisible)
+        return allInOrder.map { if (it in visibleSet) queue.removeFirst() else it }
+    }
+
+    private fun searchable(note: Note) =
+        listOfNotNull(note.title, note.currentText, note.currentTranslation?.english).joinToString("\n") +
+            "\n" + note.collections.joinToString(" ")
+}
