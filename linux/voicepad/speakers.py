@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import SAMPLE_RATE, paths
+from . import SAMPLE_RATE, models, paths
 from .text import join_text
 
 MODEL_URL = (
@@ -55,10 +55,11 @@ def install(progress=lambda p: None):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(".part")
-    req = urllib.request.Request(MODEL_URL, headers={"User-Agent": "VoicePad-Linux"})
+    req = urllib.request.Request(models.mirrored(MODEL_URL), headers={"User-Agent": "VoicePad-Linux"})
     total = 0
     with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
-        total = int(resp.headers.get("Content-Length") or 0)
+        headers = getattr(resp, "headers", None)  # a file:// mirror has none
+        total = int(headers.get("Content-Length") or 0) if headers else 0
         done = 0
         while True:
             block = resp.read(1 << 16)

@@ -46,7 +46,9 @@ Flathub automatically.
   SenseVoice, and Whisper tiny.en, base.en, small.en, small and large-v3
   turbo. Each is the same archive the Android app downloads from GitHub
   Releases, fetched once. Only the `*.int8.onnx` and `tokens.txt` files are
-  kept.
+  kept. A network that blocks the release host can point the download at a
+  mirror with `VOICEPAD_MODEL_BASE` — see
+  [`../docs/macos-cli.md`](../docs/macos-cli.md#blocked-networks).
 - **Paste when done** (the clipboard button in the toolbar): each note
   finished from a live recording is typed into the app you're using. With
   auto-split, that turns VoicePad into dictation for any app. The text is
@@ -217,10 +219,12 @@ permission, and where macOS keeps the notes and models
 (`~/Library/Application Support/voicepad-cli`, deliberately not the Mac app's
 folder).
 
-Three environment variables help with development:
+Four environment variables help with development:
 
 - `VOICEPAD_DATA=DIR` keeps notes, models and settings in `DIR`; without it they
   live in `~/.local/share/voicepad` (or `XDG_DATA_HOME/voicepad`).
+- `VOICEPAD_MODEL_BASE=URL` fetches the models from a mirror (an http folder or
+  a `file://` directory) instead of GitHub Releases.
 - `VOICEPAD_MIC_FILE=x.wav` plays a WAV in real time in place of the
   microphone.
 - `VOICEPAD_SCREENSHOT=a.png:5,b.png:12` saves the window at those seconds,

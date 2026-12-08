@@ -76,6 +76,32 @@ Models download from GitHub Releases on first use: Whisper tiny ~120 MB,
 Parakeet v3 ~490 MB, the CAM++ voice model ~28 MB. The Silero VAD (~2 MB) ships
 inside the Homebrew install, so it is never downloaded.
 
+## Blocked networks
+
+A corporate proxy can block the release host while `github.com` itself works,
+which stops the models arriving. `VOICEPAD_MODEL_BASE` points every download at
+a mirror instead — an http folder, or a `file://` directory holding the same
+archives:
+
+```bash
+# a copy on a USB stick, or a folder synced from another machine
+VOICEPAD_MODEL_BASE=file:///Users/you/models voicepad --feed memo.wav
+
+# an http server on your LAN or tailnet
+VOICEPAD_MODEL_BASE=http://tower:8000/models voicepad
+```
+
+The file names are unchanged (`<archive>.tar.bz2`, `silero_vad.onnx`,
+`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx`), so a mirror is
+just a folder with those files in it. Put the variable in your shell profile to
+make it permanent.
+
+Copying a model in by hand works too, with no variable at all: the models are
+plain folders under `models/<archive>/`, and an installed one is marked by a
+`.complete` file. `scp -r` a folder from a machine that already has it into
+`~/Library/Application Support/voicepad-cli/models/` and VoicePad uses it as-is
+(`--model WHISPER_TINY_EN` for the 120 MB one).
+
 ## Limits
 
 - No GTK window, no translation, no conversation mode, no on-device LLM — those
