@@ -34,16 +34,21 @@ def fake_run(code=0, stderr=""):
 
 
 def main():
+    # The ambient session decides half of this, so settle it before asking: a
+    # Wayland-only shell (or the Flatpak) would take the xdotool backend away.
+    old_type, old_display, old_wayland = (os.environ.get("VOICEPAD_TYPE"),
+                                          os.environ.get("DISPLAY"),
+                                          os.environ.get("WAYLAND_DISPLAY"))
+    os.environ.pop("VOICEPAD_TYPE", None)
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ["DISPLAY"] = ":0"
+
     any_tool = lambda name: "/usr/bin/" + name  # noqa: E731
     expected = ["quartz", "macos"] if typing._quartz_available() else ["macos"]
     check("macOS types through osascript (Quartz when PyObjC is there)",
           typing.order("darwin", which=any_tool) == expected, str(typing.order("darwin", which=any_tool)))
     check("Linux types through xdotool",
           typing.order("linux", which=any_tool) == ["xdotool"])
-
-    old_type, old_display, old_wayland = (os.environ.get("VOICEPAD_TYPE"),
-                                          os.environ.get("DISPLAY"),
-                                          os.environ.get("WAYLAND_DISPLAY"))
 
     note = "hello ✓\nsecond line"
     os.environ["VOICEPAD_TYPE"] = "macos"
