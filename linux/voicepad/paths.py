@@ -51,10 +51,12 @@ VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/si
 
 
 def bundled_vad() -> Path | None:
-    """The Silero VAD shipped in the Flatpak (or pointed at for a dev run)."""
+    """The Silero VAD shipped with the app: the Flatpak, a Homebrew install
+    (libexec/share/voicepad, i.e. the venv's prefix), or pointed at for a dev run."""
     candidates = [
         os.environ.get("VOICEPAD_VAD"),
         "/app/share/voicepad/silero_vad.onnx",
+        str(Path(sys.prefix) / "share" / "voicepad" / "silero_vad.onnx"),
         str(Path(__file__).resolve().parents[2] / "android/app/src/main/assets/silero_vad.onnx"),
         str(models_dir() / "silero_vad.onnx"),
     ]
