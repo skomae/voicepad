@@ -87,10 +87,12 @@ class _Recording:
 
 
 class Session:
-    def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str, listener: Listener | None = None):
+    def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
+                 listener: Listener | None = None, language: str = ""):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
+        self.language = language
         self.auto_split = autosplit.OFF
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
@@ -457,12 +459,12 @@ class Session:
                 models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
             say("loading", 1.0, f"Loading {choice.short_name}…")
             try:
-                self._engine = engines.load(choice)
+                self._engine = engines.load(choice, self.language)
             except Exception:
                 # A broken or partial download: fetch it fresh once.
                 models.discard(choice)
                 models.install(choice, lambda p: say("downloading", p, f"Downloading {choice.short_name}… {int(p * 100)}%"))
-                self._engine = engines.load(choice)
+                self._engine = engines.load(choice, self.language)
             say("ready", 1.0, choice.short_name)
         except Exception as e:
             traceback.print_exc()

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
-from . import SAMPLE_RATE, guard, models
+from . import SAMPLE_RATE, dictionary, guard, models
 from .chunks import LONGEST_PAUSES, UTTERANCES
 
 
@@ -35,8 +35,11 @@ _KANA = re.compile(r"[぀-ヿ]")
 class SherpaEngine:
     """One sherpa-onnx model. Not thread-safe; callers serialise access."""
 
-    def __init__(self, choice: models.EngineChoice, model_dir: Path):
+    def __init__(self, choice: models.EngineChoice, model_dir: Path, language: str = ""):
         self.choice = choice
+        # What the model is told to listen for. "" lets it decide; Parakeet has
+        # no language parameter and ignores it.
+        self.language = language.strip().lower()
         self.grouping = LONGEST_PAUSES if choice.kind == models.WHISPER else UTTERANCES
         files = list(model_dir.iterdir())
 
@@ -60,12 +63,12 @@ class SherpaEngine:
         elif choice.kind == models.SENSE_VOICE:
             self._rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=find(""), tokens=tokens, num_threads=threads, sample_rate=SAMPLE_RATE,
-                feature_dim=80, language="auto", use_itn=True,
+                feature_dim=80, language=self.language or "auto", use_itn=True,
             )
         elif choice.kind == models.WHISPER:
             self._rec = sherpa_onnx.OfflineRecognizer.from_whisper(
                 encoder=find("encoder"), decoder=find("decoder"), tokens=tokens,
-                num_threads=threads, language="", task="transcribe",
+                num_threads=threads, language=self.language, task="transcribe",
             )
         else:
             raise ValueError("Auto combines two engines; see AutoEngine.")
@@ -82,6 +85,8 @@ class SherpaEngine:
         # A decoder loop is cut here, before it reaches a note or a pasted word;
         # every engine (Auto included) passes through this one call.
         text = guard.clean(raw, samples.size / SAMPLE_RATE)
+        # The user's dictionary has the last word on spelling.
+        text = dictionary.apply(text)
         if text != raw:
             print(f"transcript guard: {len(raw)} chars -> {len(text)} for "
                   f"{samples.size // SAMPLE_RATE}s of audio", file=sys.stderr)
@@ -116,10 +121,12 @@ class AutoEngine:
         return first
 
 
-def load(choice: models.EngineChoice):
+def load(choice: models.EngineChoice, language: str = ""):
     if choice.kind == models.AUTO:
+        # Auto decides the language per utterance, so its SenseVoice stays on
+        # "auto" whatever the default says.
         return AutoEngine(
-            SherpaEngine(models.PARAKEET_V3, models.directory(models.PARAKEET_V3)),
+            SherpaEngine(models.PARAKEET_V3, models.directory(models.PARAKEET_V3), language),
             SherpaEngine(models.SENSE_VOICE_MODEL, models.directory(models.SENSE_VOICE_MODEL)),
         )
-    return SherpaEngine(choice, models.directory(choice))
+    return SherpaEngine(choice, models.directory(choice), language)

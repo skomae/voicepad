@@ -1,0 +1,92 @@
+"""The dictionary spells a transcript the way the user wants it.
+
+    python linux/tests/dictionary_test.py
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "linux"))
+
+from voicepad import dictionary  # noqa: E402
+
+
+def check(name: str, ok: bool, detail: str = ""):
+    print(("ok   " if ok else "FAIL ") + name + (f"  — {detail}" if detail and not ok else ""))
+    if not ok:
+        sys.exit(1)
+
+
+tmp = Path(tempfile.mkdtemp(prefix="vp-dict-"))
+os.environ["VOICEPAD_DATA"] = str(tmp)
+dictionary._cache = None
+
+# No file at all: every transcript comes through untouched.
+check("no dictionary is a no-op", dictionary.path() == tmp / "dictionary.txt"
+      and dictionary.apply("anything at all") == "anything at all")
+check("an absent file loads as no rules", dictionary.load() == [])
+
+dictionary.path().write_text(
+    "# names and products\n"
+    "\n"
+    "voice pad => VoicePad\n"
+    "home brew => Homebrew\n"
+    "VoicePad\n"
+    "kandra => Kandra\n"
+)
+dictionary._cache = None
+rules = dictionary.load()
+check("comments and blanks are skipped", len(rules) == 4, str([r.spoken for r in rules]))
+check("rules keep their order", [r.canonical for r in rules] == ["VoicePad", "Homebrew", "VoicePad", "Kandra"])
+
+# A spoken form becomes the canonical spelling, in any case it was heard in.
+check("a phrase is replaced", dictionary.apply("open voice pad now") == "open VoicePad now")
+check("replacement ignores the case heard", dictionary.apply("VOICE PAD and Voice Pad") == "VoicePad and VoicePad")
+check("a bare word fixes only its casing", dictionary.apply("voicepad everywhere") == "VoicePad everywhere")
+check("the canonical spelling is left alone", dictionary.apply("VoicePad stays") == "VoicePad stays")
+
+# Word boundaries: a rule for a short word must not eat a longer one.
+dictionary.path().write_text("App => Apple\n")
+dictionary._cache = None
+check("a rule does not match inside a longer word",
+      dictionary.apply("the App and Apple and application") == "the Apple and Apple and application")
+
+# A canonical form containing the spoken form must not loop.
+dictionary.path().write_text("cat => category\n")
+dictionary._cache = None
+once = dictionary.apply("a cat sat")
+check("a self-containing rule terminates", once == "a category sat", once)
+check("applying it twice changes nothing", dictionary.apply(once) == once)
+
+# Order matters: the first rule that matches wins.
+dictionary.path().write_text("foo => bar\nfoo => baz\n")
+dictionary._cache = None
+check("the first matching rule wins", dictionary.apply("foo") == "bar")
+
+# A bare word means "spell it exactly like this", so it only fixes casing when
+# the word as written is the spelling wanted.
+dictionary.path().write_text("alpha => beta\ngamma\n")
+dictionary._cache = None
+check("an edit is read", dictionary.apply("alpha gamma") == "beta gamma",
+      dictionary.apply("alpha gamma"))
+check("an unchanged file is served from cache", dictionary.load() is dictionary.load())
+
+# An edit of the same size is still picked up: the cache keys on mtime too.
+import time
+time.sleep(0.01)
+dictionary.path().write_text("alpha => beta\nGamma\n")
+check("a same-length edit refreshes", dictionary.apply("alpha gamma") == "beta Gamma",
+      dictionary.apply("alpha gamma"))
+
+# Parsing keeps the hard cases out of the way.
+check("an empty rule is skipped", dictionary.parse("=> VoicePad\nvoice pad =>\n# only a comment\n") == [])
+check("a rule with no arrow is a casing rule",
+      [(r.spoken, r.canonical) for r in dictionary.parse("VoicePad\n")] == [("VoicePad", "VoicePad")])
+check("extra spaces around a rule are trimmed",
+      [(r.spoken, r.canonical) for r in dictionary.parse("  voice   pad  =>  VoicePad  ")] ==
+      [("voice   pad", "VoicePad")])
+
+print("dictionary test passed")

@@ -76,6 +76,35 @@ Models download from GitHub Releases on first use: Whisper tiny ~120 MB,
 Parakeet v3 ~490 MB, the CAM++ voice model ~28 MB. The Silero VAD (~2 MB) ships
 inside the Homebrew install, so it is never downloaded.
 
+## Dictionary
+
+Recognisers spell what they hear; they do not know your product names. A
+`dictionary.txt` next to the notes fixes that after the fact — one rule per
+line, `#` for comments:
+
+```
+voice pad => VoicePad     replace what was heard with the spelling you want
+VoicePad                  fix the casing of a word that is already right
+```
+
+Rules apply in order, ignoring case, on word boundaries, so a rule for `App`
+leaves `Apple` alone, and applying them twice changes nothing. Editing the file
+takes effect on the next note; no restart.
+
+This is a text pass rather than hotword biasing on purpose: sherpa-onnx can
+bias a transducer with hotwords, but only when the model ships a BPE vocabulary
+to encode them into, and none of the downloadable archives do. Parakeet's
+`tokens.txt` rejects every word, and the zipformer exports skip hotwords
+outright. A dictionary costs nothing and works the same for every engine.
+
+## Language
+
+The language to listen for defaults to English. `settings.json` keeps it under
+`language`; `--language CODE` overrides it for one run (`en`, `zh`, `ja`, `ko`,
+`yue`, or empty to let the model decide). Whisper and SenseVoice are told it;
+Parakeet has no language parameter and ignores it, and *Auto: Asian + English*
+still detects the language per utterance so its routing keeps working.
+
 ## Blocked networks
 
 A corporate proxy can block the release host while `github.com` itself works,

@@ -200,7 +200,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
                              lambda token: GLib.idle_add(setattr, self.settings, "paste_token", token))
 
         self._build()
-        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()), _UiListener(self))
+        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
+                               _UiListener(self), language=self.settings.language)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so
