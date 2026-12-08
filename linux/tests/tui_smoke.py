@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
 from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
-from voicepad import autosplit  # noqa: E402
+from voicepad import autosplit, dictionary  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
@@ -297,6 +297,52 @@ async def scenario_copy_while_listening() -> None:
             app.session.stop()
 
 
+async def scenario_edit_note() -> None:
+    """e edits a note in $EDITOR and offers the words the edit brought in."""
+    import stat
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-edit-"))
+    tool = Path(tempfile.mkdtemp(prefix="vp-tui-editor-")) / "fake-editor"
+    tool.write_text('#!/bin/sh\nprintf "the corrected VoicePad note\\n" > "$1"\n')
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    saved_editor = os.environ.get("EDITOR")
+    os.environ["EDITOR"] = str(tool)
+    app = make_app("speech.wav", data)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.store is not None
+            app.store.add({"id": "seed", "createdAt": int(time.time() * 1000), "status": "DONE",
+                           "revisions": [{"id": "r0", "text": "the spoken voice pad note",
+                                          "timestamp": 1, "source": "TRANSCRIPTION"}]})
+            app.picked = "seed"
+            await pilot.press("e")
+            await pilot.pause(0.5)
+            note = app.store.get("seed")
+            texts = [r["text"] for r in (note or {}).get("revisions", [])]
+            check("the edit is saved as a revision",
+                  len(texts) == 2 and texts[-1] == "the corrected VoicePad note\n", str(texts))
+            revisions = (note or {}).get("revisions", [{}])
+            check("the revision says it was an edit", revisions[-1].get("source") == "EDIT",
+                  str(revisions[-1].get("source")))
+            check("the words the edit brought in are offered",
+                  app.screen.__class__.__name__ == "_SaveWordsScreen", app.screen.__class__.__name__)
+            await pilot.press("y")
+            await pilot.pause(0.4)
+            rules = (data / "dictionary.txt").read_text() if (data / "dictionary.txt").exists() else ""
+            check("yes adds them to dictionary.txt",
+                  "VoicePad" in rules and "corrected" in rules, rules)
+            # A word rule fixes the casing of that word, not a phrase around it.
+            check("the dictionary applies them now",
+                  dictionary.apply("the Voicepad note") == "the VoicePad note",
+                  dictionary.apply("the Voicepad note"))
+    finally:
+        if saved_editor is None:
+            os.environ.pop("EDITOR", None)
+        else:
+            os.environ["EDITOR"] = saved_editor
+
+
 async def scenario_split_timing() -> None:
     """t asks for the pause that starts a new note, and remembers the answer."""
     from voicepad.settings import Settings
@@ -376,6 +422,7 @@ async def main():
     await scenario_split()
     await scenario_speakers()
     await scenario_copy_while_listening()
+    await scenario_edit_note()
     await scenario_split_timing()
     await scenario_search_and_help()
     print("tui smoke test passed")

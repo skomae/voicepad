@@ -37,8 +37,18 @@ class Rule:
     pattern: re.Pattern[str]
 
 
+#: Where the dictionary lives. The terminal app sets this when it is handed a
+#: data directory of its own, so a note's words land beside those notes.
+_base: Path | None = None
+
+
+def use_base(base: Path | None):
+    global _base
+    _base = base
+
+
 def path() -> Path:
-    return paths.data_dir() / NAME
+    return (_base or paths.data_dir()) / NAME
 
 
 def parse(text: str) -> list[Rule]:
@@ -76,6 +86,74 @@ def load() -> list[Rule]:
         return []
     _cache = (stat.st_mtime, stat.st_size, rules)
     return rules
+
+
+WORD = re.compile(r"[\w][\w'’\-]*", re.UNICODE)
+
+
+def words(text: str) -> list[str]:
+    """The words of `text` as written, without surrounding punctuation."""
+    out = []
+    for match in WORD.finditer(text):
+        word = match.group(0).rstrip("'’-")
+        if word:
+            out.append(word)
+    return out
+
+
+def _strip_possessive(word: str) -> str:
+    for suffix in ("'s", "’s"):
+        if word.endswith(suffix) and len(word) > len(suffix):
+            return word[: -len(suffix)]
+    return word
+
+
+def new_words(before: str, after: str, known=()) -> list[str]:
+    """The words an edit brought in: in `after` but not in `before`.
+
+    In the order they first appear, each once. Case matters — "iphone" corrected
+    to "iPhone" is a new word — plain numbers do not count, a possessive offers
+    its word ("Kubernetes's" offers "Kubernetes"), and anything the dictionary
+    already knows is left out.
+    """
+    old = {_strip_possessive(w) for w in words(before)}
+    skip = set(known)
+    out: list[str] = []
+    for word in words(after):
+        word = _strip_possessive(word)
+        if word in old or word in skip or not any(c.isalpha() for c in word):
+            continue
+        if word not in out:
+            out.append(word)
+    return out
+
+
+def known() -> set[str]:
+    """Every spelling the dictionary already holds, as written."""
+    rules = load()
+    return {r.canonical for r in rules} | {r.spoken for r in rules}
+
+
+def add(spoken) -> list[str]:
+    """Appends a rule for each of `spoken` the file does not have yet.
+
+    A bare word means "always spell it like this", which is what an edit that
+    corrects a name is asking for. Returns what was actually added.
+    """
+    have = known()
+    fresh: list[str] = []
+    for word in spoken:
+        word = word.strip()
+        if word and word not in have:
+            fresh.append(word)
+            have.add(word)
+    if not fresh:
+        return []
+    with open(path(), "a", encoding="utf-8") as handle:
+        handle.write("".join(f"{word}\n" for word in fresh))
+    global _cache
+    _cache = None
+    return fresh
 
 
 def apply(text: str, rules: list[Rule] | None = None) -> str:

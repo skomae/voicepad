@@ -91,6 +91,10 @@ Rules apply in order, ignoring case, on word boundaries, so a rule for `App`
 leaves `Apple` alone, and applying them twice changes nothing. Editing the file
 takes effect on the next note; no restart.
 
+The terminal app fills it in for you: edit a note with `e` and the words the
+edit introduced are offered for saving, exactly as the phone app offers them
+after an edit.
+
 This is a text pass rather than hotword biasing on purpose: sherpa-onnx can
 bias a transducer with hotwords, but only when the model ships a BPE vocabulary
 to encode them into, and none of the downloadable archives do. Parakeet's

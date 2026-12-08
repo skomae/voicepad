@@ -89,4 +89,41 @@ check("extra spaces around a rule are trimmed",
       [(r.spoken, r.canonical) for r in dictionary.parse("  voice   pad  =>  VoicePad  ")] ==
       [("voice   pad", "VoicePad")])
 
+# The words an edit brought in: the same diff the phone app offers.
+check("an edit's new words are the ones added",
+      dictionary.new_words("my voice pad", "my VoicePad") == ["VoicePad"],
+      str(dictionary.new_words("my voice pad", "my VoicePad")))
+check("case alone makes a new word", dictionary.new_words("iphone", "iPhone") == ["iPhone"])
+check("words that were already there are not new",
+      dictionary.new_words("the note is here", "the note is here") == [],
+      str(dictionary.new_words("the note is here", "the note is here")))
+check("a changed word is new, an unchanged one is not",
+      dictionary.new_words("the note is here", "the note is there") == ["there"],
+      str(dictionary.new_words("the note is here", "the note is there")))
+check("order follows first appearance, each once",
+      dictionary.new_words("", "zeta alpha zeta beta") == ["zeta", "alpha", "beta"])
+check("a possessive offers its word",
+      dictionary.new_words("", "Kubernetes's setup") == ["Kubernetes", "setup"],
+      str(dictionary.new_words("", "Kubernetes's setup")))
+check("numbers are not dictionary words", dictionary.new_words("", "room 42 was quiet") == ["room", "was", "quiet"],
+      str(dictionary.new_words("", "room 42 was quiet")))
+check("words the dictionary knows are left out",
+      dictionary.new_words("voice pad", "VoicePad", known=["VoicePad"]) == [])
+check("punctuation is not part of a word",
+      dictionary.new_words("", "hello, world!") == ["hello", "world"],
+      str(dictionary.new_words("", "hello, world!")))
+
+# Adding writes rules the next transcript picks up without a restart.
+dictionary.path().write_text("Voicepad => VoicePad\n")
+dictionary._cache = None
+added = dictionary.add(["Kandra", "VoicePad", "  nuuksio  "])
+check("only the new words are added", added == ["Kandra", "nuuksio"], str(added))
+check("the file gained them", dictionary.path().read_text().splitlines() ==
+      ["Voicepad => VoicePad", "Kandra", "nuuksio"], dictionary.path().read_text())
+check("they apply at once", dictionary.apply("kandra and nuuksio") == "Kandra and nuuksio",
+      dictionary.apply("kandra and nuuksio"))
+check("adding the same words again adds nothing", dictionary.add(["Kandra"]) == [])
+check("known() lists every spelling", {"VoicePad", "Kandra", "nuuksio", "Voicepad"} <= dictionary.known(),
+      str(sorted(dictionary.known())))
+
 print("dictionary test passed")

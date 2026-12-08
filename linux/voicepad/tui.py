@@ -26,7 +26,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
-from . import SAMPLE_RATE, autosplit, clipboard, dates, models, paths
+from . import SAMPLE_RATE, autosplit, clipboard, dates, dictionary, editor, models, paths
 from .mic import open_source
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text, now_ms
 from .session import PREVIEW_SECONDS, Listener, Session
@@ -98,6 +98,36 @@ class _SplitScreen(ModalScreen[str | None]):
         self.dismiss(event.value)
 
     def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _SaveWordsScreen(ModalScreen[list[str] | None]):
+    """Offers the words an edit brought in, the way the phone app does.
+
+    Returns them to be added to the dictionary, or None to leave it alone.
+    """
+
+    BINDINGS = [Binding("escape", "skip", "Skip", show=False),
+                Binding("n", "skip", "Skip", show=False),
+                Binding("y", "save", "Add", show=False),
+                Binding("enter", "save", "Add", show=False)]
+
+    def __init__(self, words: list[str]):
+        super().__init__()
+        self.words = words
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("Your edit brought in words the dictionary does not know:"),
+            Static(", ".join(self.words)),
+            Static("[bold]y[/] adds them to dictionary.txt · [bold]n[/] leaves it alone"),
+            id="save-words",
+        )
+
+    def action_save(self) -> None:
+        self.dismiss(self.words)
+
+    def action_skip(self) -> None:
         self.dismiss(None)
 
 
@@ -224,6 +254,7 @@ class VoicepadApp(App):
         Binding("c", "copy_note", "Copy"),
         Binding("a", "toggle_autocopy", "Auto-copy"),
         Binding("t", "split_timing", "Split after…"),
+        Binding("e", "edit_note", "Edit"),
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
         Binding("r", "retranscribe", "Again"),
@@ -281,6 +312,8 @@ class VoicepadApp(App):
     def on_mount(self):
         self.store = NoteStore(base=self.data_root)
         self.settings = Settings(base=self.data_root)
+        if self.data_root is not None:
+            dictionary.use_base(self.data_root)
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
                                self.listener, language=self.settings.language)
         self.session.auto_split = self.settings.auto_split
@@ -688,6 +721,42 @@ class VoicepadApp(App):
             self.say("Auto-copy off · press c to copy one")
         self._refresh_header()
         self._refresh_status()
+
+    def action_edit_note(self):
+        """Edits the shown note in $EDITOR, then offers the new words for the dictionary."""
+        note = self._shown_note()
+        if note is None or self.store is None:
+            self.say("Nothing to edit")
+            return
+        before = current_text(note) or note.get("partialText") or ""
+        # Hand the terminal to the editor when it can be handed over; a driver
+        # that cannot suspend (the headless tests) runs the editor inline.
+        driver = getattr(self, "_driver", None)
+        if driver is not None and getattr(driver, "can_suspend", False):
+            with self.suspend():
+                after = editor.run(before)
+        else:
+            after = editor.run(before)
+        if after is None:
+            self.say("Edit cancelled")
+            return
+        if after == before:
+            self.say("No changes")
+            return
+        self.store.add_revision(note["id"], after, "EDIT")
+        self._refresh_list()
+        self._refresh_note()
+        self.say("Edited")
+        words = dictionary.new_words(before, after, known=dictionary.known())
+        if words:
+            self.push_screen(_SaveWordsScreen(words), self._add_words)
+
+    def _add_words(self, words: list[str] | None):
+        if not words:
+            return
+        added = dictionary.add(words)
+        self.say(f"Added {len(added)} word{'s' if len(added) != 1 else ''} to dictionary.txt"
+                 if added else "Nothing new to add")
 
     def action_split_timing(self):
         """Asks for the pause that starts a new note, any number of seconds."""

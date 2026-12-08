@@ -53,6 +53,7 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `c` | copy the selected note (system clipboard); while listening in the conversation view it copies the note that finished |
 | `a` | auto-copy finished notes on / off (the top bar says which) |
 | `t` | how long a pause has to be before a new note starts (any number of seconds) |
+| `e` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -97,6 +98,16 @@ for anyone who wants the exact figure.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.
+
+`e` opens the shown note in `$EDITOR` (then `$VISUAL`, then `vi`) and saves what
+comes back as a revision marked `EDIT`; an editor that exits non-zero counts as a
+cancel and changes nothing. If the edit brought in words the dictionary does not
+already know, it lists them and `y` adds them to `dictionary.txt` — the same
+offer the phone app makes after an edit, down to the details: case matters
+("iphone" → "iPhone" is a new word), plain numbers do not count, a possessive
+offers its word, and words the dictionary already has are left out. An added
+word is a bare-word rule, so it fixes the casing of that word from the next
+note on; a phrase still needs a `spoken => canonical` rule of its own.
 
 ## Audio
 
