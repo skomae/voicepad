@@ -96,6 +96,15 @@ The file names are unchanged (`<archive>.tar.bz2`, `silero_vad.onnx`,
 just a folder with those files in it. Put the variable in your shell profile to
 make it permanent.
 
+A TLS-intercepting proxy is the other way this fails: Python's OpenSSL refuses a
+CA certificate whose `basicConstraints` is not marked critical — common on
+corporate proxies — while `curl` accepts it, so the download dies in Python and
+would succeed in curl. VoicePad notices the certificate error and retries the
+same URL through `curl` automatically, so those downloads work untouched. The
+mirror variable is still the better answer when you can use it: it avoids the
+network entirely, and a `curl` fallback has no way to report progress on a
+487 MB archive.
+
 Copying a model in by hand works too, with no variable at all: the models are
 plain folders under `models/<archive>/`, and an installed one is marked by a
 `.complete` file. `scp -r` a folder from a machine that already has it into

@@ -4,12 +4,11 @@ import os
 import shutil
 import tarfile
 import threading
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import paths
+from . import fetch, paths
 
 TRANSDUCER, WHISPER, SENSE_VOICE, AUTO = "transducer", "whisper", "sense_voice", "auto"
 
@@ -132,12 +131,8 @@ def _install_one(choice: EngineChoice, progress, cancel):
     target = directory(choice)
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
-    req = urllib.request.Request(choice.download_url, headers={"User-Agent": "VoicePad-Linux"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        # A file:// mirror has no headers, so progress has nothing to divide by.
-        headers = getattr(resp, "headers", None)
-        total = int(headers.get("Content-Length") or 0) if headers else 0
-        counted = _Counting(resp, total, progress)
+    with fetch.open_stream(choice.download_url) as resp:
+        counted = _Counting(resp, resp.total, progress)
         with tarfile.open(fileobj=counted, mode="r|bz2") as tar:
             for entry in tar:
                 if cancel is not None and cancel.is_set():
@@ -161,6 +156,6 @@ def ensure_vad() -> Path:
         return found
     target = paths.models_dir() / "silero_vad.onnx"
     tmp = target.with_suffix(".part")
-    urllib.request.urlretrieve(mirrored(paths.VAD_URL), tmp)
+    fetch.download(mirrored(paths.VAD_URL), tmp)
     tmp.rename(target)
     return target
