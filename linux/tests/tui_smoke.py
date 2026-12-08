@@ -243,12 +243,52 @@ async def scenario_autocopy() -> None:
                 pilot, lambda: out.exists() and "After early nightfall" in out.read_text(), timeout=10)
             check("a finished note is copied when auto-copy is on", done and copied,
                   out.read_text()[:60] if out.exists() else "(no clipboard)")
-            check("auto-copy raises no toast", not app._notifications._notifications,
-                  str(len(app._notifications._notifications)))
+            # Auto-copy shows the same toast as a manual copy: a note that lands
+            # in the clipboard with no sign of it looks like nothing happened.
+            toasts = list(app._notifications._notifications.values())
+            check("auto-copy raises the same toast as a manual copy",
+                  len(toasts) == 1 and "After early nightfall" in str(toasts[0].message),
+                  str([str(t.message) for t in toasts]))
+            check("the top bar says auto-copy is on", app.sub_title == "auto-copy on", app.sub_title)
             strip = str(app.query_one("#log", Static).content)
             check("auto-copy says so in the strip", "Copied" in strip, strip)
     finally:
         restore()
+
+
+async def scenario_split_timing() -> None:
+    """t asks for the pause that starts a new note, and remembers the answer."""
+    from voicepad.settings import Settings
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-timing-"))
+    app = make_app("speech.wav", data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("t")
+        await pilot.pause(0.2)
+        check("t opens the split-timing prompt",
+              app.screen.__class__.__name__ == "_SplitScreen", app.screen.__class__.__name__)
+        await pilot.press("7")
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("the split length is applied", app.session.auto_split.silence_seconds == 7,
+              str(app.session.auto_split))
+        check("the split length is remembered",
+              Settings(base=data).auto_split.silence_seconds == 7,
+              str(Settings(base=data).auto_split))
+        # The countdown only runs while listening; what is on screen now is the rule.
+        check("the rule is the custom one", app.session.auto_split.key == autosplit.CUSTOM
+              and app.session.auto_split.badge == "7s", str(app.session.auto_split))
+        # A typo says so and leaves the rule alone.
+        await pilot.press("t")
+        await pilot.pause(0.2)
+        await pilot.press("x")
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("a non-number leaves the rule alone", app.session.auto_split.silence_seconds == 7,
+              str(app.session.auto_split))
+        strip = str(app.query_one("#log", Static).content)
+        check("a non-number says why", "whole number" in strip, strip)
 
 
 async def scenario_search_and_help() -> None:
@@ -294,6 +334,7 @@ async def main():
     await scenario_autocopy()
     await scenario_split()
     await scenario_speakers()
+    await scenario_split_timing()
     await scenario_search_and_help()
     print("tui smoke test passed")
 

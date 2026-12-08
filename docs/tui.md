@@ -51,7 +51,8 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
 | `c` | copy the selected note (system clipboard) |
-| `a` | auto-copy finished notes on / off (`⧉` in the status line when on) |
+| `a` | auto-copy finished notes on / off (the top bar says which) |
+| `t` | how long a pause has to be before a new note starts (any number of seconds) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -78,9 +79,15 @@ doubt which note went to the clipboard. It is the one toast the terminal app
 uses; everything else goes to the status strip.
 
 Auto-copy follows the desktop app's "copy when done" setting: `a` toggles it,
-and while it is on a `⧉` sits in the status line and every note goes to the
-clipboard as soon as its text is ready. Those copies only stream a line into
-the strip; the toast is for a copy you asked for.
+the top bar reads `auto-copy on` or `auto-copy off`, and every finished note
+goes to the clipboard as soon as its text is ready. Those copies raise the same
+toast as one you asked for — a note that lands in the clipboard with no sign of
+it looks like nothing happened.
+
+`t` asks how long a pause has to be before a new note starts. Any whole number
+of seconds, 1 to 3600, not just the presets; it is remembered in
+`settings.json` and the countdown to the next split appears in the status line
+while listening. A typo says so and leaves the current rule alone.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.
