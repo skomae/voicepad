@@ -6,13 +6,26 @@ split, notes — over the same pipeline as Android and the GTK window:
     voicepad --tui
 
     ┌ VoicePad ──────────────────────────────────────────────── 12:58 ┐
-    │ Today                                    │  ● Listening 0:06    │
-    │ ●   Just now  God, as a direct conseque… │  ▮▮▮▯▯▯▯▯▯▯▯▯        │
-    │  2 min ago  God, as a direct conseque…   │  Parakeet v3         │
-    │ 48 min ago  Speaker 1: After early nig…  │  Today 12:57 · 0:06  │
-    │                                          │  God, as a direct…   │
-    │                                          │  had given her a…    │
+    │ Today                         │  ● Listening 0:06  ⣿⣿⣿⣤  ⧉   │
+    │ ●   Just now  God, as a di…   │  → 3s  Parakeet v3              │
+    │  2 min ago  After early ni…   │  ── Today ────────────────      │
+    │ 48 min ago  Speaker 1: Aft…   │  09:12  After early nightfall…  │
+    │                               │  12:57  Speaker 1: After early… │
+    │                               │  ▸ 12:58  God, as a direct      │
+    │                               │           consequence of the…   │
+    │                               │           had given her a…      │
     └ space Listen n Split c Copy p Pin … ─────────────────────────────┘
+
+The main pane is the same feed as the GNOME window, not a form: day dividers,
+pinned notes first, then every note with its clock, oldest at the top and the
+live one streaming in place at the bottom. It stays at the bottom like a chat;
+scroll up to read back and it stops following. `enter` opens the highlighted
+note on its own; `escape` goes back to the feed.
+
+The meter is braille: the level right now, as a bar of full cells with a
+partial one at the edge, so loudness reads at a glance without a moving trace.
+When an auto-split rule is armed, `→ 3s` counts down beside it: the remaining
+pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
 ## Install
 
@@ -36,21 +49,36 @@ uv tool install './linux[tui]'     # textual + sounddevice (PortAudio in the whe
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
 | `c` | copy the selected note (system clipboard) |
+| `a` | auto-copy finished notes on / off (`⧉` in the status line when on) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
+| `enter` | open the highlighted note (detail view) |
+| `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
 | `↑` `↓` | browse notes (the live note stops following until you start another) |
 | `q` | quit (a note still transcribing stays on disk and finishes next launch) |
 
-Enter on a note copies it, like clicking a note in the GTK app.
+Enter opens a note; `c` copies it, like clicking a note in the GTK app.
 
-Copying goes through the system clipboard, not just a terminal escape: `pbcopy`
-on macOS, `wl-copy` / `xclip` / `xsel` on Linux, GDK inside the Flatpak (host
-tools are invisible from the sandbox), and OSC 52 only as the last resort. A
-note that is still recording copies its partial text. If none of them work you
-get a warning and the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend
-(`pbcopy`, `wl-copy`, `xclip`, `xsel`, `gdk`, `osc52`, `none`).
+Copying goes through the real clipboard, not a terminal escape: `pbcopy` on
+macOS; `wl-copy` on Wayland (bundled in the Flatpak, so the sandbox talks to
+the compositor directly); `xclip` / `xsel` on X11. OSC 52 is only the last
+resort, and it is the terminal's call: kitty allows writes unless
+`clipboard_control` says otherwise, and inside tmux it needs `allow-passthrough
+on` (or the multiplexer's own `set-clipboard on`). A note that is still
+recording copies its partial text. If none of them work you get a warning and
+the app keeps running; `VOICEPAD_CLIPBOARD` forces one backend (`pbcopy`,
+`wl-copy`, `xclip`, `xsel`, `osc52`, `none`).
+
+Copying also shows a small toast with the beginning of the text, so there is no
+doubt which note went to the clipboard. It is the one toast the terminal app
+uses; everything else goes to the status strip.
+
+Auto-copy follows the desktop app's "copy when done" setting: `a` toggles it,
+and while it is on a `⧉` sits in the status line and every note goes to the
+clipboard as soon as its text is ready. Those copies only stream a line into
+the strip; the toast is for a copy you asked for.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.

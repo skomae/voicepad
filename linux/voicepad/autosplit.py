@@ -31,6 +31,25 @@ class AutoSplit:
                 now - last_voice_at >= PAUSE_SECONDS * rate
         return False
 
+    def seconds_until_split(self, note_start: int, now: int, speaking: bool, last_voice_at: int | None,
+                            rate: int) -> float | None:
+        """How long until the rule fires, or None when it is not counting.
+
+        A silence rule counts down the pause (and stops while a voice is
+        heard); an every-N-minutes rule counts down the interval, and the
+        grace period while someone is still talking."""
+        if last_voice_at is None:
+            return None
+        if speaking:
+            if self.every_minutes is None:
+                return None
+            return max(0.0, (self.every_minutes * 60 + GRACE_SECONDS) - (now - note_start) / rate)
+        if self.silence_seconds is not None:
+            return max(0.0, self.silence_seconds - (now - last_voice_at) / rate)
+        if self.every_minutes is not None:
+            return max(0.0, self.every_minutes * 60 - (now - note_start) / rate)
+        return None
+
 
 OFF = AutoSplit("OFF", "Off", None, None, None)
 #: Key the "any number of seconds" choice is stored under; the value lives in

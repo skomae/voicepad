@@ -33,14 +33,12 @@ def main():
     any_tool = lambda name: "/usr/bin/" + name  # noqa: E731
 
     check("macOS tries pbcopy first",
-          clipboard.order("darwin", False, which=none) == ["pbcopy", "osc52"])
-    check("a Flatpak uses GDK, not host tools",
-          clipboard.order("linux", True, which=any_tool) == ["gdk", "osc52"])
+          clipboard.order("darwin", which=none) == ["pbcopy", "osc52"])
     check("Linux prefers Wayland's wl-copy",
-          clipboard.order("linux", False, which=lambda n: "/x" if n == "wl-copy" else None)
+          clipboard.order("linux", which=lambda n: "/x" if n == "wl-copy" else None)
           == ["wl-copy", "osc52"])
     check("Linux falls back to xclip then xsel",
-          clipboard.order("linux", False, which=any_tool) == ["wl-copy", "xclip", "xsel", "osc52"])
+          clipboard.order("linux", which=any_tool) == ["wl-copy", "xclip", "xsel", "osc52"])
 
     work = Path(tempfile.mkdtemp(prefix="vp-clip-"))
     out = work / "copied.txt"

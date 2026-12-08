@@ -20,7 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp  # noqa: E402
+from voicepad.tui import VoicepadApp, braille_meter, copy_preview  # noqa: E402
+from voicepad import autosplit  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
@@ -74,9 +75,16 @@ def fake_clipboard():
     return out, restore
 
 
+def make_app(fixture: str, data: Path, realtime: bool = False, copy: bool = False) -> VoicepadApp:
+    """A test app with auto-copy off unless the test is about auto-copy."""
+    app = VoicepadApp(feed=str(FIXTURES / fixture), realtime=realtime, record=False, data_dir=data)
+    app.settings.copy_when_done = copy  # persisted to data/settings.json; on_mount re-reads it
+    return app
+
+
 async def scenario_basic() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-basic-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -90,6 +98,23 @@ async def scenario_basic() -> None:
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the notes list shows a Today divider", any("Today" in l for l in labels), str(labels[:6]))
         check("the notes list shows the note", any("After early nightfall" in l for l in labels), str(labels[:6]))
+        chat = app.query_one("#chat-body", Static)
+        check("the main pane is the chat, not a detail view",
+              app.query_one("#chat").styles.display != "none"
+              and app.query_one("#detail").styles.display == "none")
+        chat_text = str(chat.content)
+        check("the chat shows the note under its day",
+              "Today" in chat_text and "After early nightfall" in chat_text, chat_text[:140])
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("enter opens the selected note",
+              app.query_one("#detail").styles.display != "none"
+              and "Today" in str(app.query_one("#title", Static).content))
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        check("escape returns to the chat",
+              app.query_one("#chat").styles.display != "none"
+              and app.query_one("#detail").styles.display == "none")
         gone = await wait_for(
             pilot,
             lambda: not (NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName"),
@@ -109,11 +134,24 @@ async def scenario_basic() -> None:
         strip = str(app.query_one("#log", Static).content)
         check("the copy streams into the status strip",
               "Copied" in strip and app.query_one("#log", Static).styles.display != "none", strip)
+        toasts = list(app._notifications._notifications.values())
+        check("the copy shows a toast with the copied text",
+              any("After early nightfall" in str(getattr(t, "message", "")) for t in toasts),
+              str([(getattr(t, "title", ""), getattr(t, "message", "")) for t in toasts])[:140])
         os.environ["VOICEPAD_CLIPBOARD"] = "none"
         await pilot.press("c")
         await pilot.pause(0.2)
         check("a clipboard that cannot work does not crash the app", app.is_running)
         restore()
+        await pilot.press("a")
+        await pilot.pause(0.2)
+        strip = str(app.query_one("#log", Static).content)
+        check("a turns auto-copy on", app.settings.copy_when_done is True and "Auto-copy on" in strip, strip)
+        await pilot.press("a")
+        await pilot.pause(0.2)
+        strip = str(app.query_one("#log", Static).content)
+        check("a turns auto-copy off again",
+              app.settings.copy_when_done is False and "Auto-copy off" in strip, strip)
         await pilot.press("p")
         await pilot.pause(0.5)
         pinned = NoteStore(base=data).get(notes[0]["id"])["pinned"]
@@ -130,10 +168,11 @@ async def scenario_basic() -> None:
 
 async def scenario_split() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-split-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=True, record=False, data_dir=data)
+    app = make_app("speech2.wav", data, realtime=True)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
+        app.session.auto_split = autosplit.BY_KEY["EVERY_5_MIN"]  # type: ignore[union-attr]  # a countdown that does not fire here
         await pilot.pause(0.3)
         status = str(app.query_one("#status", Static).content)
         check("the status line says Listening, never REC", "Listening" in status and "REC" not in status, status)
@@ -148,6 +187,10 @@ async def scenario_split() -> None:
             timeout=30,
         )
         before = len(notes_of(data))
+        status = str(app.query_one("#status", Static).content)
+        check("the meter is a braille bar",
+              any(0x2800 <= ord(c) <= 0x28FF for c in status), status)
+        check("a countdown to the auto-split is on screen", "→" in status, status)
         out, restore = fake_clipboard()
         await pilot.press("c")
         await pilot.pause(0.3)
@@ -161,13 +204,14 @@ async def scenario_split() -> None:
         check("n splits the recording into a second note", split and len(notes) >= 2, f"{len(notes)} done")
         check("both halves carry text", all(current_text(n) for n in notes),
               str([current_text(n)[:30] for n in notes]))
-        check("split notes discard their audio too", all(not n.get("audioFileName") for n in notes),
+        gone = await wait_for(pilot, lambda: all(not n.get("audioFileName") for n in done_notes(data)), timeout=10)
+        check("split notes discard their audio too", gone,
               str([n.get("audioFileName") for n in notes]))
 
 
 async def scenario_speakers() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech2.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech2.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -177,7 +221,7 @@ async def scenario_speakers() -> None:
         await pilot.press("q")
     # Two speakers, separation switched on before recording.
     data = Path(tempfile.mkdtemp(prefix="vp-tui-speakers2-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("s")
@@ -186,9 +230,30 @@ async def scenario_speakers() -> None:
         check("s switches speaker separation on", app.session.separate_speakers)
 
 
+async def scenario_autocopy() -> None:
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-auto-"))
+    out, restore = fake_clipboard()
+    try:
+        app = make_app("speech.wav", data, copy=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.2)
+            await pilot.press("space")
+            done = await wait_for(pilot, lambda: done_notes(data), timeout=90)
+            copied = await wait_for(
+                pilot, lambda: out.exists() and "After early nightfall" in out.read_text(), timeout=10)
+            check("a finished note is copied when auto-copy is on", done and copied,
+                  out.read_text()[:60] if out.exists() else "(no clipboard)")
+            check("auto-copy raises no toast", not app._notifications._notifications,
+                  str(len(app._notifications._notifications)))
+            strip = str(app.query_one("#log", Static).content)
+            check("auto-copy says so in the strip", "Copied" in strip, strip)
+    finally:
+        restore()
+
+
 async def scenario_search_and_help() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-ui-"))
-    app = VoicepadApp(feed=str(FIXTURES / "speech.wav"), realtime=False, record=False, data_dir=data)
+    app = make_app("speech.wav", data)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause(0.2)
         await pilot.press("space")
@@ -211,7 +276,22 @@ async def scenario_search_and_help() -> None:
 
 
 async def main():
+    check("a full level fills the meter", braille_meter(1.0) == "⣿" * 12, braille_meter(1.0))
+    check("silence leaves it blank", braille_meter(0.0).strip() == "", repr(braille_meter(0.0)))
+    check("half a level fills half", braille_meter(0.5).count("⣿") == 6, braille_meter(0.5))
+    check("the copy preview is one short line",
+          copy_preview("a\nb  c") == "a b c" and len(copy_preview("x" * 400)) == 140,
+          copy_preview("a\nb  c"))
+    rule = autosplit.BY_KEY["SILENCE_3S"]
+    rate = 16000
+    remaining = rule.seconds_until_split(0, 3 * rate, False, rate, rate) or 0.0
+    check("a silence rule counts down the pause", abs(remaining - 1.0) < 0.01, str(remaining))
+    check("the countdown stops while a voice is heard",
+          rule.seconds_until_split(0, 3 * rate, True, rate, rate) is None)
+    check("nothing said yet, no countdown",
+          rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
     await scenario_basic()
+    await scenario_autocopy()
     await scenario_split()
     await scenario_speakers()
     await scenario_search_and_help()

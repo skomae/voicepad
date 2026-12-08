@@ -22,9 +22,11 @@ Flathub automatically.
 ## What it does
 
 - **Recording starts when the window opens.** You can turn that off in the menu
-  under *Record when opened*. A red frame, `● REC 0:12` in the title and a level
-  scrolling waveform show that it is recording: bars turn red while the voice
-  detector hears speech, so you can see the mic is picking you up.
+  under *Record when opened*. A red frame, `● REC 0:12` in the title and a
+  Winamp-style braille spectrum show that it is recording: each column is a
+  frequency band, its dots are that band's level in dB, green through amber to
+  red, with peak dots that fall back — so you can see the mic is picking you up
+  and what the voice sounds like.
 - **Silence trimming and pause splitting** use the Android app's Silero VAD
   file and its settings: a 0.25 s pause ends an utterance, anything shorter
   than 0.25 s is dropped, and speech running past 20 s is cut. Each utterance
@@ -173,8 +175,11 @@ install; outside the Flatpak use `uv tool install './linux[tui]'`.
 | `space` | listen / stop |
 | `n` | split into the next note |
 | `c` `p` | copy / pin the selected note |
+| `a` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
 | `s` | separate speakers from the next note |
 | `r` | transcribe again |
+| `enter` | open the highlighted note |
+| `escape` | close the search / back to the feed |
 | `/` | search (`escape` closes it) |
 | `↑` `↓` | browse notes; the live note stops following |
 | `q` | quit |

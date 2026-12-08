@@ -89,3 +89,16 @@ modules:
         commands:
           - export PYTHONPATH=/app/lib/voicepad${PYTHONPATH:+:$PYTHONPATH}
           - exec python3 -m voicepad.main "$@"
+
+  # The terminal app has no window, so GDK cannot own a Wayland selection for
+  # it; wl-copy talks to the compositor directly through the sandbox's Wayland
+  # socket, which is what a TUI needs for `c` to reach the real clipboard.
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      - -Dzshcompletiondir=no
+      - -Dfishcompletiondir=no
+    sources:
+      - type: archive
+        url: https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz
+        sha256: b4dc560973f0cd74e02f817ffa2fd44ba645a4f1ea94b7b9614dacc9f895f402
