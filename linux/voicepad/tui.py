@@ -54,6 +54,22 @@ def braille_meter(level: float, cells: int = METER_CELLS) -> str:
     return "".join(out)
 
 
+SPLIT_CELLS = 10
+
+
+def split_meter(remaining: float, total: float, cells: int = SPLIT_CELLS) -> str:
+    """The pause accumulating: blocks that fill until the note splits.
+
+    Blocks, not braille, because the level meter beside it is braille and two
+    bars of the same shape read as one. Silence fills this; speech empties it.
+    """
+    if total <= 0:
+        return ""
+    done = max(0.0, min(1.0, 1.0 - remaining / total))
+    filled = int(round(done * cells))
+    return "█" * filled + "░" * (cells - filled)
+
+
 def copy_preview(text: str, limit: int = 140) -> str:
     """One line of the copied text, short enough for a toast."""
     flat = " ".join(text.split())
@@ -424,7 +440,12 @@ class VoicepadApp(App):
         if remaining is not None:
             secs = max(0, int(remaining + 0.5))
             when = f"{secs // 60}:{secs % 60:02d}" if secs >= 60 else f"{secs}s"
-            text += f"  [dim]→ {when}[/]"
+            # The bar empties as the split approaches, and the last moments turn
+            # red so the split is coming without anyone reading a number.
+            total = self.session.split_total()
+            colour = ("bold red" if remaining <= 1.0 else
+                      "yellow" if total and remaining <= total * 0.34 else "dim")
+            text += f"  [{colour}]{split_meter(remaining, total)} {when}[/]"
         text += f"  [dim]{escape(model)}[/]"
         if extra:
             text += f"  [yellow]{escape(extra)}[/]"

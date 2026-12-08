@@ -176,6 +176,19 @@ class Session:
             if rec:
                 self._finish(rec)
 
+    def split_total(self) -> float:
+        """The length of the window the countdown is running in, in seconds.
+
+        A silence rule counts its pause; an interval rule counts its interval,
+        plus the grace period while someone is still talking."""
+        rule = self.auto_split
+        speaking = self._detector.in_speech
+        if rule.silence_seconds is not None and not speaking:
+            return float(rule.silence_seconds)
+        if rule.every_minutes is not None:
+            return float(rule.every_minutes * 60 + (autosplit.GRACE_SECONDS if speaking else 0))
+        return 0.0
+
     def seconds_to_split(self) -> float | None:
         """How long until the auto-split fires, for the status line."""
         with self._lock:

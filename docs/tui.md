@@ -86,8 +86,14 @@ it looks like nothing happened.
 
 `t` asks how long a pause has to be before a new note starts. Any whole number
 of seconds, 1 to 3600, not just the presets; it is remembered in
-`settings.json` and the countdown to the next split appears in the status line
-while listening. A typo says so and leaves the current rule alone.
+`settings.json`. A typo says so and leaves the current rule alone.
+
+While listening, that pause is a bar in the status line: `█████░░░░░` filling as
+the silence accumulates, empty when you start speaking, full when the note is
+about to split. It is blocks rather than the braille of the level meter beside
+it, so the two never read as one bar, and the last moments turn red — the split
+is coming without anyone having to read a number. The seconds stay next to it
+for anyone who wants the exact figure.
 
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.

@@ -11,6 +11,7 @@ Needs textual, numpy and sherpa-onnx (the venv from `uv pip install -e linux[tui
 
 import asyncio
 import os
+import re
 import sys
 import tempfile
 import time
@@ -20,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp, braille_meter, copy_preview  # noqa: E402
+from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
 from voicepad import autosplit  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
@@ -190,7 +191,17 @@ async def scenario_split() -> None:
         status = str(app.query_one("#status", Static).content)
         check("the meter is a braille bar",
               any(0x2800 <= ord(c) <= 0x28FF for c in status), status)
-        check("a countdown to the auto-split is on screen", "→" in status, status)
+        # The countdown is a bar that empties, not only a number to read.
+        check("the auto-split countdown is a bar", re.search(r"[█░]\s*\d", status) is not None, status)
+        check("a fresh pause starts empty", split_meter(5, 5) == "░" * 10, split_meter(5, 5))
+        check("a split that is due starts full", split_meter(0, 5) == "█" * 10, split_meter(0, 5))
+        check("half a window is half full", split_meter(2.5, 5) == "█" * 5 + "░" * 5, split_meter(2.5, 5))
+        check("a window that is not counting draws nothing", split_meter(3, 0) == "")
+        check("the bar fills as the split nears",
+              split_meter(1, 5).count("█") > split_meter(4, 5).count("█"),
+              f"{split_meter(4, 5)} vs {split_meter(1, 5)}")
+        check("the bar is not the level meter's braille",
+              not any(0x2800 <= ord(c) <= 0x28FF for c in split_meter(2, 5)), split_meter(2, 5))
         out, restore = fake_clipboard()
         await pilot.press("c")
         await pilot.pause(0.3)
