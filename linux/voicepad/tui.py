@@ -7,9 +7,10 @@ pipeline lands here too. Only the UI and the microphone source are different:
     voicepad --tui                 # listen from the microphone
     voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
 
-Keys: space listen/stop, n split, c copy, p pin, s speakers, r transcribe again,
-/ search, q quit. Callbacks arrive on the ASR and microphone threads, so they
-only write to `_State`; a timer paints it on the UI thread.
+Keys: space listen/stop, n split, c copy, a auto-copy, p pin, s speakers, v type
+into the app, r transcribe again, / search, q quit. Callbacks arrive on the ASR
+and microphone threads, so they only write to `_State`; a timer paints it on the
+UI thread.
 """
 
 import textwrap
@@ -28,6 +29,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
 from . import SAMPLE_RATE, autosplit, clipboard, dates, dictionary, editor, models, paths
+from . import typing as typing_text
 from .mic import open_source
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text, now_ms
 from .session import PREVIEW_SECONDS, Listener, Session
@@ -254,6 +256,7 @@ class VoicepadApp(App):
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
         Binding("a", "toggle_autocopy", "Auto-copy"),
+        Binding("v", "toggle_type", "Into app"),
         Binding("t", "split_timing", "Split after…"),
         Binding("e", "edit_note", "Edit"),
         Binding("p", "pin_note", "Pin"),
@@ -287,6 +290,7 @@ class VoicepadApp(App):
         self._last_note_id: str | None = None
         self._log: list[tuple[float, str]] = []
         self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
+        self._typed: set[str] = set()         # notes this run has sent to the focused app
         self._last_live: bool | None = None   # the screen border: black idle, red listening
         self.picked: str | None = None        # a note opened from the list (detail view)
         self.following = True   # the live note owns the selection until you browse
@@ -451,6 +455,13 @@ class VoicepadApp(App):
         assert self.session is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
+        try:
+            self._paint_status(snapshot)
+        except NoMatches:
+            pass  # the screen is going away; nothing left to paint
+
+    def _paint_status(self, snapshot: dict):
+        assert self.session is not None
         live = self.session.recording
         if live != self._last_live:
             self._last_live = live
@@ -498,6 +509,12 @@ class VoicepadApp(App):
 
     def _refresh_list(self):
         assert self.store is not None
+        try:
+            self._fill_list()
+        except NoMatches:
+            pass  # the screen is going away; nothing left to list
+
+    def _fill_list(self):
         notes = self._notes_for_list()
         ids = [n["id"] for n in notes]
         if self._selected not in ids:
@@ -700,14 +717,33 @@ class VoicepadApp(App):
         return self.store.get(note_id) if note_id and self.store else None
 
     def _drain_finished(self):
-        """Notes that just got their text: copy them when auto-copy is on."""
+        """Notes that just got their text: copy them when auto-copy is on, type
+        them into the focused app when that is on."""
         while True:
             item = self.state.take_finished()
             if item is None:
                 return
-            _, text = item
-            if text and self.settings.copy_when_done:
+            note_id, text = item
+            if not text:
+                continue
+            if self.settings.copy_when_done:
                 self._copy_text(text)
+            # Only what this run recorded, and only once: a note transcribed
+            # again, or recovered at startup, is not dictation into another app.
+            if (self.settings.paste_when_done and note_id in self._fresh_audio
+                    and note_id not in self._typed):
+                self._typed.add(note_id)  # marked before the worker: never twice
+                self.run_worker(lambda text=text: self._type_note(text),
+                                thread=True, exit_on_error=False)
+
+    def _type_note(self, text: str):
+        """Runs on a worker thread: sending keys must not stop the UI or the mic."""
+        ok, how = typing_text.type_text(text)
+        message = f"Typed into the app · {how}" if ok else f"Couldn't type: {how}"
+        try:
+            self.call_from_thread(self.say, message)
+        except RuntimeError:
+            pass  # the app was closed while the keys were going out
 
     def _copy_text(self, text: str):
         ok, how = clipboard.copy(text)
@@ -728,6 +764,18 @@ class VoicepadApp(App):
             self.say("Auto-copy off · press c to copy one")
         self._refresh_header()
         self._refresh_status()
+
+    def action_toggle_type(self):
+        """The same setting the desktop window's paste toggle uses."""
+        on = not self.settings.paste_when_done
+        self.settings.paste_when_done = on
+        if not on:
+            self.say("Type into app: off")
+            return
+        # Turning it on must not dump a note that already finished into another app.
+        self._typed.update(self._fresh_audio)
+        self.say("Type into app: on · click into the app you're dictating into; "
+                 "the mic keeps recording and the finished note is typed there")
 
     def action_edit_note(self):
         """Edits the shown note in $EDITOR, then offers the new words for the dictionary."""
