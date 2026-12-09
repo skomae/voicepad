@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
 from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
-from voicepad import autosplit, dictionary  # noqa: E402
+from voicepad import autosplit, dictionary, typing as typing_module  # noqa: E402
 from textual.widgets import Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
@@ -265,6 +265,38 @@ async def scenario_autocopy() -> None:
             check("auto-copy says so in the strip", "Copied" in strip, strip)
     finally:
         restore()
+
+
+async def scenario_typing() -> None:
+    """`v` types a finished note into the focused app — once, with the note's text."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-type-"))
+    calls: list[str] = []
+    real_type = typing_module.type_text
+    # The keys are never sent: the backend is replaced at the module the TUI calls.
+    typing_module.type_text = lambda text, *args, **kwargs: (calls.append(text) or True, "macos")
+    try:
+        app = make_app("speech.wav", data)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.2)
+            await pilot.press("v")
+            await pilot.pause(0.1)
+            check("v turns typing-into-the-app on", app.settings.paste_when_done)
+            strip = str(app.query_one("#log", Static).content)
+            check("v says where the text will go", "click into the app" in strip, strip)
+            await pilot.press("space")
+            done = await wait_for(pilot, lambda: done_notes(data), timeout=90)
+            typed = await wait_for(pilot, lambda: bool(calls), timeout=15)
+            await pilot.pause(1.0)  # several more ticks must not type it again
+            check("the finished note is typed into the app exactly once",
+                  done and typed and len(calls) == 1, f"{len(calls)} calls: {calls}")
+            notes = done_notes(data)
+            check("the typed text is the note's text",
+                  bool(notes and calls) and calls[0] == current_text(notes[0]),
+                  repr(calls[0][:60]) if calls else "(no call)")
+            strip = str(app.query_one("#log", Static).content)
+            check("the strip says it was typed", "Typed into the app" in strip, strip)
+    finally:
+        typing_module.type_text = real_type
 
 
 async def scenario_copy_while_listening() -> None:
@@ -518,6 +550,7 @@ async def main():
           rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
     await scenario_basic()
     await scenario_autocopy()
+    await scenario_typing()
     await scenario_split()
     await scenario_speakers()
     await scenario_copy_while_listening()

@@ -40,3 +40,6 @@ jobs:
           flatpak install --user --noninteractive -y voicepad.flatpak
           flatpak run --command=voicepad cc.x0t.VoicePad --version
           flatpak run --command=python3 --filesystem="$PWD" cc.x0t.VoicePad "$PWD/linux/tests/smoke.py"
+          # typing.py is the one TUI module that talks to the desktop; inside the
+          # sandbox it must still import without gi and report honestly.
+          flatpak run --command=python3 --filesystem="$PWD" cc.x0t.VoicePad "$PWD/linux/tests/typing_test.py"

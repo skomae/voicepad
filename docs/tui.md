@@ -52,6 +52,7 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `n` | split: end this note, start the next without stopping |
 | `c` | copy the selected note (system clipboard); while listening in the conversation view it copies the note that finished |
 | `a` | auto-copy finished notes on / off (the top bar says which) |
+| `v` | type each finished note into the focused app |
 | `t` | how long a pause has to be before a new note starts (any number of seconds) |
 | `e` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
 | `p` | pin / unpin the selected note |
@@ -84,6 +85,18 @@ the top bar reads `auto-copy on` or `auto-copy off`, and every finished note
 goes to the clipboard as soon as its text is ready. Those copies raise the same
 toast as one you asked for — a note that lands in the clipboard with no sign of
 it looks like nothing happened.
+
+Typing (`v`) puts the words where you are looking instead of on the clipboard:
+click into the app you are dictating into, the microphone keeps recording, and
+each finished note is typed there. It is the same `pasteWhenDone` setting the
+window's paste toggle uses. macOS sends the keys through System Events and
+needs Accessibility for the terminal (System Settings > Privacy & Security);
+X11 uses `xdotool type`; a Wayland session refuses synthetic keys from other
+apps, so there the desktop app's portal toggle is the way and `c` is the
+fallback. `VOICEPAD_TYPE` forces `macos`, `quartz`, `xdotool` or `none`. If the
+terminal still has focus nothing is typed — those keys would land in the app
+itself, where `q` quits — and the strip says to click into the window. Notes
+transcribed again, or recovered at startup, are never typed.
 
 `t` asks how long a pause has to be before a new note starts. Any whole number
 of seconds, 1 to 3600, not just the presets; it is remembered in
