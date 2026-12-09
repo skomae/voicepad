@@ -126,6 +126,19 @@ fun KeyboardMenu(
             Text("Floating widget", style = MaterialTheme.typography.titleSmall)
             WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pinyin with characters")
+                    Text(
+                        "In the widget, as 汉hàn.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.widgetPinyin, onCheckedChange = controller::setWidgetPinyin)
+            }
+
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {

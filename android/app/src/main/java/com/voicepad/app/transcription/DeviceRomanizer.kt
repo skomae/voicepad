@@ -30,4 +30,7 @@ object DeviceRomanizer {
 
     /** The most common reading of one character, with tone marks ("le" for 了). */
     fun usualReading(char: String): String? = transliterate("Han-Latin", char)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** The text with inline pinyin for its Chinese characters — "汉hàn" — or null when there is nothing to annotate. */
+    fun inlinePinyin(text: String?): String? = text?.takeIf { it.isNotBlank() }?.let { romanizer.pinyinInline(it) }
 }

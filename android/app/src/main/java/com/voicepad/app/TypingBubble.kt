@@ -65,6 +65,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.voicepad.app.transcription.DeviceRomanizer
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
 import kotlinx.coroutines.delay
@@ -102,6 +103,8 @@ object TypingBubble {
          * auto-translate is on and it differs from [text].
          */
         val translation: String? = null,
+        /** Annotate the text's Chinese characters with inline pinyin, e.g. 汉hàn. */
+        val pinyin: Boolean = false,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
@@ -183,6 +186,7 @@ object TypingBubble {
         recording: Boolean,
         text: String,
         translation: String? = null,
+        pinyin: Boolean = false,
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
@@ -196,6 +200,7 @@ object TypingBubble {
             recording = recording,
             text = text,
             translation = translation,
+            pinyin = pinyin,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
@@ -376,6 +381,11 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             // the end, so a longer window would show its older part instead.
             // Under it, when there is one, the translation: a second, smaller line.
             val translation = ui.translation?.takeIf { it.isNotBlank() }
+            // The tail with inline pinyin when the setting is on; Chinese-free text is unchanged.
+            val shown = remember(text, ui.pinyin) {
+                val tail = text.takeLast(90)
+                if (ui.pinyin) DeviceRomanizer.inlinePinyin(tail) ?: tail else tail
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -383,7 +393,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                     .padding(vertical = 4.dp),
             ) {
                 Text(
-                    text.takeLast(90),
+                    shown,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White,
                     maxLines = 3,

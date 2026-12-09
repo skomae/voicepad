@@ -895,6 +895,15 @@ fun SettingsSheet(
                         WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
                     }
                 }
+                if (shown(SettingsTab.SENDING, "pinyin", "Pinyin with characters", "romanization", "hanyu")) {
+                    SwitchSetting(
+                        "Pinyin with characters", state.widgetPinyin, controller::setWidgetPinyin,
+                        summary = "In the widget, as 汉hàn.",
+                        info = "Annotates the widget's Chinese characters with their readings inline — each " +
+                            "character followed by its reading, word readings grouped (“银行yín háng”). " +
+                            "Everything else passes through untouched; the translation line stays plain.",
+                    )
+                }
                 if (shown(SettingsTab.SENDING, "Auto send", "auto send", "send", "keyboard")) {
                     Column {
                         Text("Auto send")

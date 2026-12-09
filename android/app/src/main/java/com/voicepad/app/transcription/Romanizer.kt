@@ -65,6 +65,41 @@ class Romanizer(private val transliterate: (id: String, text: String) -> String?
         return tidy(out.toString()).ifBlank { null }
     }
 
+    /**
+     * The text with pinyin annotated inline: each Chinese character — or a
+     * PINYIN_WORDS entry, whose reading covers the whole word — followed by
+     * its reading, e.g. "汉hàn语yǔ", word-grouped as "银行yín háng". Tone
+     * marks as usual. Every other character passes through untouched; null
+     * when there is no Chinese to annotate (or nothing could be read, e.g.
+     * ICU unavailable).
+     */
+    fun pinyinInline(text: String): String? {
+        if (text.isBlank() || !LanguageTags.containsHan(text) || LanguageTags.containsKana(text)) return null
+        val out = StringBuilder()
+        var annotated = false
+        var i = 0
+        while (i < text.length) {
+            val word = (MAX_WORD downTo 2).firstNotNullOfOrNull { len ->
+                if (i + len <= text.length) text.substring(i, i + len).takeIf { it in PINYIN_WORDS } else null
+            }
+            val unit = word ?: text[i].toString().takeIf { LanguageTags.containsHan(it) }
+            val reading = when {
+                word != null -> PINYIN_WORDS.getValue(word)
+                unit != null -> transliterate("Han-Latin", unit)?.trim()?.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+            if (unit == null || reading == null) {
+                // Not Chinese, or a character ICU can't read: pass through untouched.
+                out.append(text[i]); i++
+                continue
+            }
+            i += unit.length
+            out.append(unit).append(reading)
+            annotated = true
+        }
+        return if (annotated) out.toString() else null
+    }
+
     /** Collapses spacing and turns full-width CJK punctuation into plain punctuation. */
     private fun tidy(text: String): String = text
         .replace('，', ',').replace('。', '.').replace('？', '?').replace('！', '!')
