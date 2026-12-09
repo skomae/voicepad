@@ -625,6 +625,12 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             onCopy = ::copy,
             onDismiss = { showPinned = false },
             noteContent = { Bubble(it) },
+            tasks = TaskActions(
+                find = controller::findTasks,
+                setDone = controller::setTaskDone,
+                dismiss = controller::dismissTask,
+                setReminder = controller::setTaskReminder,
+            ),
         )
     }
     if (showArchive) {

@@ -142,16 +142,32 @@ llama_context * new_context(const llama_model * model, int32_t threads) {
     return llama_init_from_model(const_cast<llama_model *>(model), cp);
 }
 
+// Greedy sampling, constrained to [grammar] (GBNF, start symbol "root") when one is
+// given: small models drift out of any format they are only asked for, and a grammar
+// makes every reply parse. Null when the grammar doesn't parse.
+llama_sampler * new_sampler(const llama_vocab * vocab, const std::string * grammar) {
+    if (!grammar || grammar->empty()) return llama_sampler_init_greedy();
+    llama_sampler * g = llama_sampler_init_grammar(vocab, grammar->c_str(), "root");
+    if (!g) {
+        __android_log_print(ANDROID_LOG_ERROR, "VoicePadLLM", "grammar did not parse");
+        return nullptr;
+    }
+    llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(chain, g);
+    llama_sampler_chain_add(chain, llama_sampler_init_greedy());
+    return chain;
+}
+
 bool generate(
     JNIEnv * env, LlmHandle * h, const std::string & prompt, int32_t max_tokens,
-    StreamSink * sink, std::string & out) {
+    StreamSink * sink, std::string & out, const std::string * grammar = nullptr) {
     const llama_vocab * vocab = llama_model_get_vocab(h->model);
 
     std::vector<llama_token> tokens;
     if (!tokenize(vocab, prompt, tokens) || tokens.empty()) return false;
 
     llama_context * ctx = new_context(h->model, h->threads);
-    llama_sampler * sampler = llama_sampler_init_greedy();
+    llama_sampler * sampler = new_sampler(vocab, grammar);
     if (!ctx || !sampler) {
         if (ctx) llama_free(ctx);
         if (sampler) llama_sampler_free(sampler);
@@ -162,7 +178,11 @@ bool generate(
     const auto n_ctx = static_cast<int32_t>(llama_n_ctx(ctx));
     // Leave room for at least a short reply; longer prompts are refused so
     // the caller types the original text instead.
-    if (n_prompt + 16 > n_ctx) return false;
+    if (n_prompt + 16 > n_ctx) {
+        llama_sampler_free(sampler);
+        llama_free(ctx);
+        return false;
+    }
     const int32_t budget = std::min<int32_t>(max_tokens, n_ctx - n_prompt);
 
     // Feed the prompt in n_batch-sized chunks (llama_decode rejects more).
@@ -321,6 +341,28 @@ Java_com_voicepad_app_llm_LlamaJni_completeStreaming(
         no_thinking == JNI_TRUE);
     std::string out;
     return generate(env, h, prompt, max_tokens, &sink, out) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Same as complete(), with every token constrained to the GBNF [grammar] (start
+// symbol "root"). Null on failure, including a grammar that doesn't parse.
+JNIEXPORT jbyteArray JNICALL
+Java_com_voicepad_app_llm_LlamaJni_completeWithGrammar(
+    JNIEnv * env, jclass, jlong handle, jstring system, jstring example_in, jstring example_out,
+    jstring user, jint max_tokens, jstring grammar, jboolean no_thinking) {
+    auto * h = reinterpret_cast<LlmHandle *>(handle);
+    if (!h || !h->model || !h->ctx || max_tokens <= 0) return nullptr;
+
+    const std::string prompt = format_prompt(
+        h->model, to_std(env, system), to_std(env, example_in), to_std(env, example_out), to_std(env, user),
+        no_thinking == JNI_TRUE);
+    const std::string rules = to_std(env, grammar);
+    std::string out;
+    if (!generate(env, h, prompt, max_tokens, nullptr, out, &rules)) return nullptr;
+
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(out.size()));
+    if (!result) return nullptr;
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), reinterpret_cast<const jbyte *>(out.data()));
+    return result;
 }
 
 

@@ -26,6 +26,12 @@ import com.voicepad.app.data.DictionaryStore
 import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteCleanup
+import com.voicepad.app.data.ExtractionStatus
+import com.voicepad.app.data.NoteExtraction
+import com.voicepad.app.data.NoteTask
+import com.voicepad.app.data.NoteTasks
+import com.voicepad.app.llm.TaskPrompt
+import com.voicepad.app.tasks.TaskReminders
 import com.voicepad.app.data.NoteRewrite
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoSpeechText
@@ -563,6 +569,9 @@ class RecordingController(
     /** Notes already attempted since the app was last opened; failures wait for the next open. */
     private val translationTried = mutableSetOf<String>()
     private val translator by lazy { EnglishTranslator(context) }
+    private var extractJob: Job? = null
+    /** Pinned notes already read for tasks since the app was last opened (id:revision). */
+    private val extractionTried = mutableSetOf<String>()
     private var llm: LlmEngine? = null
     private var llmLoadJob: Job? = null
     private var typingJob: Job? = null
@@ -711,7 +720,7 @@ class RecordingController(
         }
 
         // Translate whenever a note gets new text (transcription, edit, restore).
-        scope.launch { store.notes.collect { processTranslations() } }
+        scope.launch { store.notes.collect { processTranslations(); processExtractions() } }
 
         // Automatic clean-up: now, then every so often while the app is alive.
         scope.launch {
@@ -1050,6 +1059,8 @@ class RecordingController(
         if (s.autoRecordOnOpen && !s.isRecording && !conversationActive && canRecord) start()
         translationTried.clear()
         processTranslations()
+        extractionTried.clear()
+        processExtractions()
         if (engine == null && loadJob?.isActive != true) loadEngine() else processQueue()
         finalPass.prepare()
     }
@@ -3294,6 +3305,7 @@ class RecordingController(
         prefs.edit { putBoolean("llmEnabled", enabled) }
         _state.update { it.copy(llmEnabled = enabled) }
         if (enabled) loadLlm() else releaseLlm()
+        if (enabled) processExtractions()
     }
 
     fun setLlmChoice(choice: LlmChoice) {
@@ -3611,6 +3623,106 @@ class RecordingController(
         DebugLog.i(TAG, "reply was the worked example; asking again without it")
         onReset()
         current.transformStream(text, ask, withExample = false, onChunk = onChunk)
+    }
+
+    // Tasks in pinned notes
+
+    /**
+     * Reads pinned notes for to-dos, reminders and events, one at a time, when the
+     * on-device model is on. Never while recording or in a conversation: the model
+     * and the speech model share the phone's memory, and the microphone comes first.
+     * The next change to the notes (a recording saved) starts it again.
+     */
+    private fun processExtractions() {
+        if (!_state.value.llmEnabled || extractJob?.isActive == true) return
+        extractJob = scope.launch {
+            while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
+                val next = store.notes.value.firstOrNull {
+                    (it.id + ":" + it.revisions.lastOrNull()?.id) !in extractionTried &&
+                        it.needsExtraction(MAX_AUTO_ATTEMPTS)
+                } ?: break
+                extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
+                extractTasks(next.id)
+            }
+        }
+    }
+
+    /**
+     * Reads [noteId] for tasks now (a pinned card's "Find tasks"), loading the model
+     * if it isn't loaded. Reports why not when the model is off.
+     */
+    fun findTasks(noteId: String) {
+        if (!_state.value.llmEnabled) {
+            showError("Turn on the on-device model in Settings to find tasks in notes.")
+            return
+        }
+        scope.launch { extractTasks(noteId, force = true) }
+    }
+
+    private suspend fun extractTasks(noteId: String, force: Boolean = false) {
+        val note = store.note(noteId) ?: return
+        val revision = note.revisions.lastOrNull()?.takeIf { it.text.isNotBlank() } ?: return
+        val previous = note.extraction
+        val attempts = previous?.takeIf { it.revisionId == revision.id && !force }?.attempts ?: 0
+        store.update(noteId) {
+            it.copy(extraction = NoteExtraction(revision.id, ExtractionStatus.PENDING, previous?.items.orEmpty(), attempts + 1))
+        }
+        val outcome = try {
+            if (awaitLlm() == null) throw IllegalStateException("The model couldn't load.")
+            val reply = llmMutex.withLock {
+                val engine = llm ?: throw IllegalStateException("The model isn't loaded.")
+                engine.complete(
+                    TaskPrompt.SYSTEM,
+                    TaskPrompt.EXAMPLE_IN,
+                    TaskPrompt.EXAMPLE_OUT,
+                    TaskPrompt.user(revision.text),
+                    TaskPrompt.maxTokens(revision.text),
+                    TaskPrompt.GRAMMAR,
+                )
+            }
+            val found = NoteTasks.fromReply(reply, revision.text, note.createdAt)
+            DebugLog.i(TAG, "tasks: ${found.size} kept of ${TaskPrompt.parse(reply).size} found")
+            NoteExtraction(
+                revision.id, ExtractionStatus.DONE,
+                NoteTasks.merge(previous?.items.orEmpty(), found),
+                attempts + 1,
+                model = _state.value.llmChoice.shortName,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            NoteExtraction(
+                revision.id, ExtractionStatus.FAILED, previous?.items.orEmpty(), attempts + 1,
+                error = e.message ?: "Couldn't read this note for tasks.",
+            )
+        }
+        // Only store it if the text didn't change while the model read it.
+        store.update(noteId) { if (it.revisions.lastOrNull()?.id == revision.id) it.copy(extraction = outcome) else it }
+    }
+
+    private fun updateTask(noteId: String, taskId: String, change: (NoteTask) -> NoteTask) = store.update(noteId) { note ->
+        val e = note.extraction ?: return@update note
+        note.copy(extraction = e.copy(items = e.items.map { if (it.id == taskId) change(it) else it }))
+    }
+
+    fun setTaskDone(noteId: String, taskId: String, done: Boolean) {
+        if (done) TaskReminders.cancel(context, noteId, taskId)
+        updateTask(noteId, taskId) { it.copy(done = done, reminderAt = if (done) null else it.reminderAt) }
+    }
+
+    fun dismissTask(noteId: String, taskId: String) {
+        TaskReminders.cancel(context, noteId, taskId)
+        updateTask(noteId, taskId) { it.copy(dismissed = true, reminderAt = null) }
+    }
+
+    /** Sets (or with null, clears) a reminder notification for a task at [at]. */
+    fun setTaskReminder(noteId: String, task: NoteTask, at: Long?) {
+        if (at == null) {
+            TaskReminders.cancel(context, noteId, task.id)
+        } else {
+            TaskReminders.schedule(context, noteId, task.id, task.text, at)
+        }
+        updateTask(noteId, task.id) { it.copy(reminderAt = at) }
     }
 
     /**

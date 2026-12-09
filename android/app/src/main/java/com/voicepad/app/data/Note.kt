@@ -111,6 +111,8 @@ data class Note(
     val archivedAt: Long? = null,
     /** The LLM rewrite of the current text (from "type as keyboard"), when there is one. */
     val rewrite: NoteRewrite? = null,
+    /** To-dos, reminders and events the on-device model found (pinned notes only). */
+    val extraction: NoteExtraction? = null,
 ) {
     val currentText: String get() = revisions.lastOrNull()?.text ?: ""
 
@@ -133,6 +135,24 @@ data class Note(
         return t == null || t.revisionId != current.id ||
             (t.status == TranslationStatus.PENDING) ||
             (t.status == TranslationStatus.FAILED && t.attempts < maxAttempts)
+    }
+
+    /** What the model found, if it was read from the current text. */
+    val currentExtraction: NoteExtraction?
+        get() = extraction?.takeIf { it.revisionId == revisions.lastOrNull()?.id }
+
+    /**
+     * True when this pinned note's current text hasn't been read for tasks yet.
+     * Stops retrying a note the model keeps failing on after [maxAttempts].
+     */
+    fun needsExtraction(maxAttempts: Int): Boolean {
+        if (!pinned || archived || status != TranscriptionStatus.DONE) return false
+        val current = revisions.lastOrNull() ?: return false
+        if (current.text.isBlank()) return false
+        val e = extraction
+        // PENDING too: a run the app died during never finished.
+        return e == null || e.revisionId != current.id || e.status == ExtractionStatus.PENDING ||
+            (e.status == ExtractionStatus.FAILED && e.attempts < maxAttempts)
     }
 
     /** True when this note's audio still needs a successful model run. */

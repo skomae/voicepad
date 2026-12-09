@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
@@ -100,6 +101,8 @@ fun PinnedScreen(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
     noteContent: @Composable (Note) -> Unit,
+    /** To-dos, reminders and events found by the on-device model; null hides them. */
+    tasks: TaskActions? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -280,6 +283,7 @@ fun PinnedScreen(
                                 onMove = { move(note.id, it) },
                                 onCopy = { onCopy(note.currentText) },
                                 onUnpin = { store.setPinned(note.id, false) },
+                                tasks = tasks,
                             )
                         }
                         if (grid) {
@@ -371,6 +375,7 @@ private fun PinCard(
     onMove: (Int) -> Unit,
     onCopy: () -> Unit,
     onUnpin: () -> Unit,
+    tasks: TaskActions? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
@@ -406,6 +411,11 @@ private fun PinCard(
                         if (canMoveUp) DropdownMenuItem(text = { Text("Move up") }, leadingIcon = { Icon(Icons.Default.ArrowUpward, null) }, onClick = { menu = false; onMove(-1) })
                         if (canMoveDown) DropdownMenuItem(text = { Text("Move down") }, leadingIcon = { Icon(Icons.Default.ArrowDownward, null) }, onClick = { menu = false; onMove(1) })
                         DropdownMenuItem(text = { Text("Copy") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) }, onClick = { menu = false; onCopy() })
+                        if (tasks != null) DropdownMenuItem(
+                            text = { Text(if (note.extraction == null) "Find tasks" else "Find tasks again") },
+                            leadingIcon = { Icon(Icons.Default.Checklist, null) },
+                            onClick = { menu = false; tasks.find(note.id) },
+                        )
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Unpin") }, leadingIcon = { Icon(Icons.Default.PushPin, null) }, onClick = { menu = false; onUnpin() })
                     }
@@ -423,6 +433,7 @@ private fun PinCard(
                     modifier = Modifier.padding(top = 4.dp, end = 10.dp),
                 )
             }
+            if (tasks != null && !selecting) PinnedTaskList(note, tasks)
             Row(Modifier.padding(top = 8.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     DateUtils.getRelativeTimeSpanString(note.createdAt).toString(),
