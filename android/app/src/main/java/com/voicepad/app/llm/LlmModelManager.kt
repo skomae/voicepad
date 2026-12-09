@@ -37,7 +37,11 @@ class LlmModelManager(private val context: Context) {
      * Streams the GGUF to disk; [progress] reports 0..1 at most once per
      * percent. A failed or cancelled download leaves nothing behind.
      */
-    suspend fun install(choice: LlmChoice, progress: (Double) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun install(
+        choice: LlmChoice,
+        beforeNetwork: suspend () -> Unit = {},
+        progress: (Double) -> Unit,
+    ) = withContext(Dispatchers.IO) {
         if (isInstalled(choice)) return@withContext
         val target = file(choice)
         target.parentFile?.mkdirs()
@@ -48,6 +52,8 @@ class LlmModelManager(private val context: Context) {
             progress(1.0)
             return@withContext
         }
+        // Only now does it need the network: the user may want to wait for Wi-Fi.
+        beforeNetwork()
         discard(choice)
 
         val tmp = File(target.path + ".part")

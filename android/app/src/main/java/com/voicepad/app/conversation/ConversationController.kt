@@ -339,6 +339,7 @@ class ConversationController(
     fun clearTurns() {
         heldTurnId = null
         _state.update { it.copy(turns = emptyList(), live = null, hold = null) }
+        notes.setConversationLive("", null)
     }
 
     // endregion
@@ -370,6 +371,7 @@ class ConversationController(
         pausedInBackground = false
         stopListening()
         _state.update { it.copy(visible = false, live = null, message = null) }
+        notes.setConversationLive("", null)
         speech.stop()
         releaseHeld()
         glasses.stop()
@@ -502,6 +504,7 @@ class ConversationController(
             CrashGuard.Risky.OUTER_SCREEN -> changeSettings { it.copy(coverScreen = false) }
             CrashGuard.Risky.LOCAL_VOICE -> speech.setUseLocalVoices(false)
             CrashGuard.Risky.LOCAL_LLM -> Unit // the LLM lives in RecordingController; MainActivity turns it off
+            CrashGuard.Risky.HEAVY_ASR -> Unit // the speech model lives in RecordingController; MainActivity switches it
         }
         if (!_state.value.visible) return
         if (risky == CrashGuard.Risky.VOICE_ID && settings.identifyVoices) ensureVoiceModel()
@@ -601,6 +604,7 @@ class ConversationController(
         muted.clear()
         mutedFrom = if (speech.state.value.playing) 0 else null
         _state.update { it.copy(recordingChannels = got, channelsIdentical = false, live = null) }
+        notes.setConversationLive("", null)
         loopJob = scope.launch {
             while (isActive) {
                 delay(TICK_MS)
@@ -623,6 +627,7 @@ class ConversationController(
     fun stopListening() {
         if (!_state.value.listening) return
         _state.update { it.copy(listening = false, live = null, hearing = false, working = false) }
+        notes.setConversationLive("", null)
         stopBackgroundService()
         liveTranslateJob?.cancel()
         val s = session
@@ -770,26 +775,76 @@ class ConversationController(
         // A channel's speaker usually keeps to one language; otherwise people take turns.
         val fallback = channelSpeaker?.let { ref -> _state.value.turns.lastOrNull { it.speaker == ref }?.language }
             ?: previous?.let { ConversationLanguages.target(pair, it.language) }
-        val language = ConversationLanguages.spoken(pair, transcript.language, translator.languageCandidates(text), text, fallback)
+        var language = ConversationLanguages.spoken(pair, transcript.language, translator.languageCandidates(text), text, fallback)
         val speaker = channelSpeaker ?: voiceSpeaker(audio, language, pair)
+
+        // The letters say for certain this is the other language, so the clip before may have
+        // been cut on the wrong side of the switch: its last words were the start of this
+        // phrase, heard as the old language. Join the two, cut at the quietest moment near
+        // where the switch should be, and keep each half in its own language.
+        var turnText = text
+        var turnStart = span.start
+        var wasSplit = false
+        val certain = ConversationLanguages.scriptCandidates(text).filter { it == pair.first || it == pair.second } == listOf(language)
+        if (previous != null && certain && previous === _state.value.turns.lastOrNull() &&
+            previous.language != language && previous.id !in spokenTurns && !previous.held &&
+            span.start - previous.end in 0..(SR * 5 / 2) && previous.text.length <= 40
+        ) {
+            val unionStart = maxOf(0, previous.start - PAD)
+            val unionAudio = recorder.channelSamples(channel, unionStart, span.end + PAD)
+            val recut = SwitchRecut(pair) { half ->
+                runCatching { notes.transcribeForConversation(half) }.getOrNull()?.let { t ->
+                    SwitchRecut.Hearing(t.text, t.language?.let { ConversationLanguages.spoken(pair, it, emptyList(), t.text) })
+                }
+            }
+            val split = recut.split(
+                unionAudio,
+                join = previous.end - unionStart,
+                previousLanguage = previous.language,
+                newLanguage = language,
+                syllables = LanguageCut.syllables(text),
+                newDurationSeconds = (span.end - span.start) / SR.toFloat(),
+            )
+            if (split != null) {
+                val left = previous.copy(
+                    language = split.leftLanguage,
+                    target = ConversationLanguages.target(pair, split.leftLanguage),
+                    text = split.leftText,
+                    end = unionStart + split.cut,
+                    romanization = translator.romanize(split.leftLanguage, split.leftText),
+                    translation = null,
+                    translationFailed = false,
+                    pending = true,
+                    held = false,
+                )
+                _state.update { st -> st.copy(turns = st.turns.map { if (it.id == left.id) left else it }, live = null) }
+                notes.setConversationLive("", null)
+                translate(left.id)
+                language = split.rightLanguage
+                turnText = split.rightText
+                turnStart = unionStart + split.cut
+                wasSplit = true
+            }
+        }
 
         val window = settings.thinkingPause
         // A turn held open for a thinking pause can be picked up again for as long as it's held.
         val maxGap = if (previous?.held == true) maxOf(window.toDouble(), Turns.MAX_GAP_SECONDS) else Turns.MAX_GAP_SECONDS
         val joinedTurn = if (
-            Turns.continues(previous, s.number, speaker, language, span.start, SR, maxGap) && previous === _state.value.turns.lastOrNull() &&
+            !wasSplit &&
+            Turns.continues(previous, s.number, speaker, language, turnStart, SR, maxGap) && previous === _state.value.turns.lastOrNull() &&
             previous?.id !in spokenTurns // already read aloud: what follows is read as its own turn
         ) {
-            val joined = Turns.join(previous!!.text, text)
+            val joined = Turns.join(previous!!.text, turnText)
             previous.copy(text = joined, end = span.end, romanization = translator.romanize(language, joined), pending = true)
         } else {
             Turn(
-                id = nextTurnId++, session = s.number, speaker = speaker, language = language, text = text,
+                id = nextTurnId++, session = s.number, speaker = speaker, language = language, text = turnText,
                 target = ConversationLanguages.target(pair, language),
                 // Until the real translation lands, the preview's is better than nothing.
                 translation = _state.value.live?.takeIf { it.language == language }?.translation,
                 pending = true,
-                romanization = translator.romanize(language, text), start = span.start, end = span.end,
+                romanization = translator.romanize(language, turnText), start = turnStart, end = span.end,
             )
         }
         // Sounds unfinished: hold it open rather than translate a fragment.
@@ -803,6 +858,7 @@ class ConversationController(
             val turns = if (st.turns.lastOrNull()?.id == turn.id) st.turns.dropLast(1) + turn else st.turns + turn
             st.copy(turns = turns, live = null, hold = if (hold) Hold(turn.id, SystemClock.uptimeMillis() + leftMs, totalMs) else null)
         }
+        notes.setConversationLive("", null)
         liveTranslateJob?.cancel()
         if (hold) translationJobs.remove(turn.id)?.cancel() else translate(turn.id)
         // Keep the transcript on disk in case the app dies.
@@ -861,7 +917,10 @@ class ConversationController(
         val levels = recorder.channelLevels
         val lane = s.lanes.filter { it.detector?.inSpeech == true }.maxByOrNull { levels.getOrElse(it.channel) { 0f } }
         if (lane == null) {
-            if (_state.value.live != null) _state.update { it.copy(live = null) }
+            if (_state.value.live != null) {
+                _state.update { it.copy(live = null) }
+                notes.setConversationLive("", null)
+            }
             return
         }
         // The detector confirms speech ~0.25 s after it starts; back up a second.
@@ -886,6 +945,7 @@ class ConversationController(
             romanization = translator.romanize(language, text), start = from, end = now,
         )
         _state.update { it.copy(live = live) }
+        notes.setConversationLive(live.text, live.translation)
         if (old?.text != text) {
             liveTranslateJob?.cancel()
             liveTranslateJob = scope.launch {
@@ -895,6 +955,7 @@ class ConversationController(
                     val current = st.live
                     if (current?.text == text) st.copy(live = current.copy(translation = translated)) else st
                 }
+                if (_state.value.live?.text == text) notes.setConversationLive(text, translated)
             }
         }
     }

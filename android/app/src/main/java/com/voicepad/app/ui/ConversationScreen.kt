@@ -251,7 +251,7 @@ fun ConversationScreen(conversation: ConversationController, notes: RecordingCon
 
     breakdown?.let { WordBreakdownSheet(it, onDismiss = { breakdown = null }) }
     picking?.let { side ->
-        LanguagePickerDialog(
+        SideLanguageDialog(
             title = if (side == Side.MINE) "You speak" else "They speak",
             selected = if (side == Side.MINE) settings.myLanguage else settings.theirLanguage,
             onPick = { code ->
@@ -497,11 +497,11 @@ internal fun ControlStrip(
             StatusLines(state, notesState, onDismissMessage, onRetryModels, onUseEngine, glasses, onLookForGlasses)
             val languages = @Composable { modifier: Modifier ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier, horizontalArrangement = Arrangement.Center) {
-                    LanguageButton(settings.myLanguage) { onPick(Side.MINE) }
+                    LanguageButton(settings.myLanguage, caption = "You speak") { onPick(Side.MINE) }
                     IconButton(onClick = onSwap, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.SwapHoriz, contentDescription = "Swap languages")
                     }
-                    LanguageButton(settings.theirLanguage) { onPick(Side.THEIRS) }
+                    LanguageButton(settings.theirLanguage, caption = "They speak") { onPick(Side.THEIRS) }
                 }
             }
             // On a phone-width screen the languages get a row of their own above the buttons.
@@ -583,18 +583,29 @@ private fun layoutIcon(layout: ConversationLayout): ImageVector = when (layout) 
 }
 
 @Composable
-private fun LanguageButton(code: String, onClick: () -> Unit) {
-    Text(
-        LanguageNames.native(code),
-        style = MaterialTheme.typography.titleMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+private fun LanguageButton(code: String, caption: String, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .widthIn(max = 140.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-    )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        // Whose side this is: the near half is yours, the far half theirs.
+        Text(
+            caption,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            LanguageNames.native(code),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
@@ -783,6 +794,92 @@ private fun StatusText(text: String, error: Boolean = false, action: String? = n
         )
         if (action != null) TextButton(onClick = onAction) { Text(action) }
     }
+}
+
+/** A language a side can pick, with the speech model that transcribes it. */
+private data class SideModel(val code: String, val model: String)
+
+/** Chinese runs on SenseVoice and English on Parakeet: both live in the automatic
+ * engine, which already routes each language to the right model, so picking the
+ * language here is the whole choice — nothing about engine selection changes. */
+private val SIDE_MODELS = listOf(SideModel("zh", "SenseVoice"), SideModel("en", "Parakeet"))
+
+/** A side's picker: the two conversation languages up front with their models,
+ * the full ML Kit list behind "More languages…". */
+@Composable
+private fun SideLanguageDialog(title: String, selected: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    var showAllLanguages by remember { mutableStateOf(false) }
+    if (showAllLanguages) {
+        LanguagePickerDialog(title = title, selected = selected, onPick = onPick, onDismiss = onDismiss)
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Pick what this side speaks. The speech model follows the language.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SIDE_MODELS.forEach { choice ->
+                    val isSelected = choice.code == selected
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onPick(choice.code) }
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                LanguageNames.native(choice.code),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                            val english = LanguageNames.english(choice.code)
+                            if (english != LanguageNames.native(choice.code)) {
+                                Text(
+                                    english,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "Speech model",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(choice.model, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAllLanguages = true }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        "More languages…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Every language on-device translation offers, common ones first. */

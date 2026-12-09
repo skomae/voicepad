@@ -65,8 +65,57 @@ class NoteStore(baseDir: File) {
             this
         }
 
-    fun setPinned(id: String, pinned: Boolean) = update(id) {
-        it.copy(pinned = pinned, pinnedAt = if (pinned) System.currentTimeMillis() else null)
+    fun setPinned(id: String, pinned: Boolean) = setPinned(listOf(id), pinned)
+
+    /** Pins or unpins several notes in one save. Unpinning drops a note's place in your order. */
+    fun setPinned(ids: Collection<String>, pinned: Boolean) {
+        val set = ids.toSet()
+        val now = System.currentTimeMillis()
+        mutate { list ->
+            list.map {
+                when {
+                    it.id !in set || it.pinned == pinned -> it
+                    pinned -> it.copy(pinned = true, pinnedAt = now, pinOrder = null)
+                    else -> it.copy(pinned = false, pinnedAt = null, pinOrder = null)
+                }
+            }
+        }
+    }
+
+    /** Sets or clears (blank) a note's own title. */
+    fun setTitle(id: String, title: String?) = update(id) {
+        it.copy(title = title?.trim()?.takeIf(String::isNotEmpty))
+    }
+
+    /** Adds [collection] to (or removes it from) every note in [ids]. */
+    fun setInCollection(ids: Collection<String>, collection: String, member: Boolean) {
+        val name = collection.trim()
+        if (name.isEmpty()) return
+        val set = ids.toSet()
+        mutate { list -> list.map { if (it.id in set) it.copy(collections = PinBoard.withCollection(it.collections, name, member)) else it } }
+    }
+
+    /** Renames a collection on every note; renaming onto an existing name merges the two. */
+    fun renameCollection(from: String, to: String) {
+        val name = to.trim()
+        if (name.isEmpty() || name == from) return
+        mutate { list ->
+            list.map { note ->
+                if (from !in note.collections) note
+                else note.copy(collections = PinBoard.withCollection(note.collections - from, name, true))
+            }
+        }
+    }
+
+    /** Removes a collection from every note. The notes stay pinned. */
+    fun deleteCollection(name: String) = mutate { list ->
+        list.map { if (name in it.collections) it.copy(collections = it.collections - name) else it }
+    }
+
+    /** Saves [orderedIds] as your order of pinned notes. */
+    fun setPinOrder(orderedIds: List<String>) {
+        val order = orderedIds.withIndex().associate { (i, id) -> id to i.toLong() }
+        mutate { list -> list.map { n -> order[n.id]?.let { n.copy(pinOrder = it) } ?: n } }
     }
 
     /** Deletes several notes and their audio in one save. */

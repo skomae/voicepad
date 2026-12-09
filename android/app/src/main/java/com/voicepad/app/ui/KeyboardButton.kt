@@ -110,79 +110,8 @@ fun KeyboardButton(
     fun toast(text: String, long: Boolean = false) =
         Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 
-    val discoverable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
-    var showHosts by remember { mutableStateOf(false) }
+    val connection = rememberKeyboardConnection(controller, state)
     var showMenu by remember { mutableStateOf(false) }
-    // Open the host picker once registration finishes after a tap to start.
-    var pickAfterStart by remember { mutableStateOf(false) }
-    // Turned on from here: say so once it connects.
-    var announceConnect by remember { mutableStateOf(false) }
-
-    fun start() {
-        pickAfterStart = true
-        announceConnect = true
-        controller.toggleKeyboard()
-    }
-
-    /** Tap on an idle keyboard: turn it on, saying where it will reconnect. */
-    fun turnOn() {
-        // The computer the sink reconnects to on registration: the most recent remembered one that's still paired.
-        val last = controller.keyboardHosts().firstOrNull { it.isKnown && it.isBonded }
-        start()
-        toast(if (last != null) "Keyboard on \u2014 reconnecting to ${last.name}\u2026" else "Keyboard on \u2014 pick a computer to type on.")
-    }
-
-    LaunchedEffect(state.transmitStatus) {
-        when (state.transmitStatus) {
-            SinkStatus.ADVERTISING -> {
-                if (pickAfterStart) {
-                    pickAfterStart = false
-                    // A remembered host is being reconnected automatically;
-                    // only ask when there's nothing to reconnect to.
-                    if (controller.keyboardHosts().none { it.isKnown && it.isBonded }) showHosts = true
-                }
-            }
-            SinkStatus.CONNECTED -> {
-                // The host sheet closes itself once the computer picked in it connects.
-                if (announceConnect) {
-                    announceConnect = false
-                    toast(state.transmitHost?.let { "Keyboard connected to $it." } ?: "Keyboard connected.")
-                }
-            }
-            SinkStatus.REGISTERING -> {}
-            else -> {
-                pickAfterStart = false
-                announceConnect = false
-            }
-        }
-    }
-
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) turnOn() else toast("VoicePad needs Nearby devices permission to act as a keyboard.", long = true)
-    }
-
-    if (showHosts) {
-        HostSheet(
-            controller = controller,
-            state = state,
-            onMakeDiscoverable = {
-                showHosts = false
-                // Fallback: let the computer find the phone (some phones ignore this prompt).
-                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-                    .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
-                runCatching { discoverable.launch(intent) }
-                toast("On your computer, open Bluetooth settings and connect VoicePad.", long = true)
-            },
-            onOpenSettings = {
-                showHosts = false
-                // Pairing from the phone side: the computer only needs its own
-                // Bluetooth settings open, and no discoverable prompt is needed.
-                runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                toast("Pair your computer here, then come back and pick it from the list.", long = true)
-            },
-            onDismiss = { showHosts = false },
-        )
-    }
 
     LaunchedEffect(state.transmitError) {
         state.transmitError?.let { toast(it, long = true) }
@@ -196,14 +125,12 @@ fun KeyboardButton(
                 controller.stopTyping()
                 toast("Stopped typing.")
             } else {
-                showHosts = false
-                announceConnect = false
-                controller.stopKeyboard()
+                connection.turnOff()
                 toast("Keyboard off.")
             }
             SinkStatus.UNAVAILABLE -> toast("This phone can't act as a Bluetooth keyboard.", long = true)
             SinkStatus.IDLE, SinkStatus.FAILED ->
-                if (context.hasBluetoothPermissions()) turnOn() else permissions.launch(bluetoothPermissions)
+                connection.turnOn()
         }
     }
 
@@ -217,8 +144,8 @@ fun KeyboardButton(
         KeyboardMenu(
             controller = controller,
             state = state,
-            onTurnOn = { if (context.hasBluetoothPermissions()) start() else permissions.launch(bluetoothPermissions) },
-            onPickHost = { showHosts = true },
+            onTurnOn = connection.turnOn,
+            onPickHost = connection.pickHost,
             onTypeLatest = onTypeLatest,
             onDismiss = { showMenu = false },
         )
@@ -246,8 +173,8 @@ fun KeyboardButton(
     fun pick(item: QuickItem) {
         when (item) {
             is QuickItem.Host -> {
-                if (!context.hasBluetoothPermissions()) {
-                    permissions.launch(bluetoothPermissions)
+                if (!connection.hasPermission()) {
+                    connection.askPermission()
                 } else if (item.host.name == state.transmitHost && state.transmitStatus == SinkStatus.CONNECTED) {
                     toast("Already typing on ${item.host.name}.")
                 } else if (controller.connectKeyboard(item.host.address)) {
@@ -258,9 +185,9 @@ fun KeyboardButton(
             }
             QuickItem.More -> {
                 if (state.transmitStatus == SinkStatus.IDLE || state.transmitStatus == SinkStatus.FAILED) {
-                    if (context.hasBluetoothPermissions()) start() else permissions.launch(bluetoothPermissions)
+                    connection.startQuietly()
                 }
-                showHosts = true
+                connection.pickHost()
             }
             QuickItem.Menu -> showMenu = true
         }
@@ -464,3 +391,114 @@ private fun quickItems(controller: RecordingController): List<QuickItem> =
         .filter { it.isBonded && (it.isKnown || it.isComputer) }
         .take(6)
         .map { QuickItem.Host(it) } + QuickItem.More + QuickItem.Menu
+
+/** Turning the Bluetooth keyboard on and off and picking a computer: shared by the top-bar button and Settings. */
+class KeyboardConnection(
+    /** Asks for Bluetooth permission if needed, turns the keyboard on, and says where it will reconnect. */
+    val turnOn: () -> Unit,
+    /** The same without the toast. */
+    val startQuietly: () -> Unit,
+    /** Opens the list of computers to type on. */
+    val pickHost: () -> Unit,
+    val turnOff: () -> Unit,
+    val hasPermission: () -> Boolean,
+    val askPermission: () -> Unit,
+)
+
+/**
+ * The keyboard's connection flow: permission, registering, then the computer
+ * picker when there's no remembered one to reconnect. Draws the picker sheet
+ * itself while it's open.
+ */
+@Composable
+fun rememberKeyboardConnection(controller: RecordingController, state: RecordingController.UiState): KeyboardConnection {
+    val context = LocalContext.current
+    fun toast(text: String, long: Boolean = false) =
+        Toast.makeText(context, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+
+    val discoverable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    var showHosts by remember { mutableStateOf(false) }
+    // Open the host picker once registration finishes after a tap to start.
+    var pickAfterStart by remember { mutableStateOf(false) }
+    // Turned on from here: say so once it connects.
+    var announceConnect by remember { mutableStateOf(false) }
+
+    fun start() {
+        pickAfterStart = true
+        announceConnect = true
+        controller.toggleKeyboard()
+    }
+
+    /** Tap on an idle keyboard: turn it on, saying where it will reconnect. */
+    fun turnOn() {
+        // The computer the sink reconnects to on registration: the most recent remembered one that's still paired.
+        val last = controller.keyboardHosts().firstOrNull { it.isKnown && it.isBonded }
+        start()
+        toast(if (last != null) "Keyboard on \u2014 reconnecting to ${last.name}\u2026" else "Keyboard on \u2014 pick a computer to type on.")
+    }
+
+    LaunchedEffect(state.transmitStatus) {
+        when (state.transmitStatus) {
+            SinkStatus.ADVERTISING -> {
+                if (pickAfterStart) {
+                    pickAfterStart = false
+                    // A remembered host is being reconnected automatically;
+                    // only ask when there's nothing to reconnect to.
+                    if (controller.keyboardHosts().none { it.isKnown && it.isBonded }) showHosts = true
+                }
+            }
+            SinkStatus.CONNECTED -> {
+                // The host sheet closes itself once the computer picked in it connects.
+                if (announceConnect) {
+                    announceConnect = false
+                    toast(state.transmitHost?.let { "Keyboard connected to $it." } ?: "Keyboard connected.")
+                }
+            }
+            SinkStatus.REGISTERING -> {}
+            else -> {
+                pickAfterStart = false
+                announceConnect = false
+            }
+        }
+    }
+
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.all { it }) turnOn() else toast("VoicePad needs Nearby devices permission to act as a keyboard.", long = true)
+    }
+
+    if (showHosts) {
+        HostSheet(
+            controller = controller,
+            state = state,
+            onMakeDiscoverable = {
+                showHosts = false
+                // Fallback: let the computer find the phone (some phones ignore this prompt).
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                    .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                runCatching { discoverable.launch(intent) }
+                toast("On your computer, open Bluetooth settings and connect VoicePad.", long = true)
+            },
+            onOpenSettings = {
+                showHosts = false
+                // Pairing from the phone side: the computer only needs its own
+                // Bluetooth settings open, and no discoverable prompt is needed.
+                runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                toast("Pair your computer here, then come back and pick it from the list.", long = true)
+            },
+            onDismiss = { showHosts = false },
+        )
+    }
+
+    return KeyboardConnection(
+        turnOn = { if (context.hasBluetoothPermissions()) turnOn() else permissions.launch(bluetoothPermissions) },
+        startQuietly = { if (context.hasBluetoothPermissions()) start() else permissions.launch(bluetoothPermissions) },
+        pickHost = { showHosts = true },
+        turnOff = {
+            showHosts = false
+            announceConnect = false
+            controller.stopKeyboard()
+        },
+        hasPermission = { context.hasBluetoothPermissions() },
+        askPermission = { permissions.launch(bluetoothPermissions) },
+    )
+}

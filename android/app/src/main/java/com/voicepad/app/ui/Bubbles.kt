@@ -1,11 +1,16 @@
 package com.voicepad.app.ui
 
 import android.text.format.DateUtils
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ModalBottomSheet
@@ -41,6 +46,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -58,12 +64,17 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -71,8 +82,11 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.voicepad.app.conversation.CaptionLines
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.transcription.Qwen3AsrEngine
@@ -86,9 +100,11 @@ import com.voicepad.app.data.NoteTranslation
 import com.voicepad.app.data.TextDiff
 import com.voicepad.app.data.TextSimilarity
 import com.voicepad.app.data.TranslationStatus
+import com.voicepad.app.data.TranslationFocus
 import com.voicepad.app.transcription.DeviceRomanizer
 import com.voicepad.app.zh.BreakdownRequest
 import com.voicepad.app.transcription.LanguageTags
+import kotlinx.coroutines.launch
 
 private val BubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
 
@@ -126,6 +142,8 @@ fun NoteBubble(
     compact: Boolean = false,
     /** What a single tap does (Settings > "Tap a note to"). */
     tapAction: NoteTapAction = NoteTapAction.EDIT,
+    /** What a swipe to the left does (Settings > "Swipe left on a note"); a right swipe pins. */
+    swipeLeftAction: SwipeLeftAction = SwipeLeftAction.ARCHIVE,
     /**
      * Keyboard mode: a tap types the note on the computer (overriding [tapAction]),
      * and the long-press menu leads with the rewrites in [typePrompts].
@@ -192,22 +210,68 @@ fun NoteBubble(
         )
     }
 
+    // Swipe: horizontal only, so the list still scrolls vertically and a tap
+    // still reaches the bubble. The row is a trigger-and-return gesture: it
+    // slides with the finger, fires on release past the threshold, and springs
+    // back; the action itself updates the list.
+    val scope = rememberCoroutineScope()
+    val swipeOffset = remember { Animatable(0f) }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 72.dp.toPx() }
+    val swipeMax = with(density) { 128.dp.toPx() }
+    // Set while a swipe is in flight (and while it springs back), so the
+    // release that ends a swipe can't also count as a tap.
+    var swiping by remember { mutableStateOf(false) }
+    var dragTarget by remember { mutableFloatStateOf(0f) }
+    val swipeDrag = rememberDraggableState { delta ->
+        dragTarget = (dragTarget + delta).coerceIn(-swipeMax, swipeMax)
+        scope.launch { swipeOffset.snapTo(dragTarget) }
+    }
+    val swipeModifier = Modifier
+        .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
+        .draggable(
+            state = swipeDrag,
+            orientation = Orientation.Horizontal,
+            onDragStarted = {
+                swiping = true
+                dragTarget = swipeOffset.value
+            },
+            onDragStopped = {
+                val dragged = dragTarget
+                dragTarget = 0f
+                if (abs(dragged) >= swipeThreshold) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (dragged > 0f) {
+                        onTogglePin()
+                    } else when (swipeLeftAction) {
+                        SwipeLeftAction.ARCHIVE -> onArchive()
+                        SwipeLeftAction.DELETE -> onDelete()
+                        SwipeLeftAction.EDIT -> onEdit()
+                    }
+                }
+                swipeOffset.animateTo(0f, tween(durationMillis = 180))
+                swiping = false
+            },
+        )
+
     breakdown?.let { WordBreakdownSheet(it, onDismiss = { breakdown = null }) }
     Column(BubbleStartInset, horizontalAlignment = Alignment.End) {
         Box {
             Column(
                 Modifier
+                    .then(swipeModifier)
                     .background(if (solid) colors.primary else colors.surfaceVariant, BubbleShape)
                     .then(if (failed) Modifier.border(1.5.dp, colors.error, BubbleShape) else Modifier)
                     .combinedClickable(
                         onClickLabel = (if (keyboardMode) "Type on the computer" else tapAction.label).takeIf { onTap != null },
-                        onClick = { onTap?.invoke() },
+                        onClick = { if (!swiping) onTap?.invoke() },
                         onLongClickLabel = if (keyboardMode) "Type with a rewrite" else null,
-                        onLongClick = { menuOpen = true },
+                        onLongClick = { if (!swiping) menuOpen = true },
                         // Only while a keyboard is connected, so a single tap
                         // otherwise edits without waiting out a double-tap.
                         // Keyboard mode already types on a single tap.
-                        onDoubleClick = onType?.takeIf { hasText && !keyboardMode },
+                        onDoubleClick = (onType?.takeIf { hasText && !keyboardMode })?.let { type -> { if (!swiping) type() } },
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
@@ -310,6 +374,45 @@ fun NoteBubble(
                     menuOpen = false; onArchive()
                 }
                 MenuItem("Delete", Icons.Default.Delete, tint = colors.error) { menuOpen = false; onDelete() }
+            }
+            // Swipe feedback: a pill on the side being dragged toward, fading in
+            // with the drag. Left = the chosen action, right = pin.
+            val dx = swipeOffset.value
+            if (dx != 0f) {
+                val frac = (abs(dx) / swipeThreshold).coerceIn(0f, 1f)
+                val toLeft = dx < 0f
+                val deleting = toLeft && swipeLeftAction == SwipeLeftAction.DELETE
+                val tint = if (deleting) colors.error else colors.primary
+                val onTint = if (deleting) colors.onError else colors.onPrimary
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(if (toLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 8.dp)
+                        .background(tint.copy(alpha = 0.92f * frac), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Icon(
+                        if (toLeft) {
+                            when (swipeLeftAction) {
+                                SwipeLeftAction.ARCHIVE -> Icons.Default.Archive
+                                SwipeLeftAction.DELETE -> Icons.Default.Delete
+                                SwipeLeftAction.EDIT -> Icons.Default.Edit
+                            }
+                        } else {
+                            Icons.Default.PushPin
+                        },
+                        contentDescription = null,
+                        tint = onTint.copy(alpha = frac),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (toLeft) swipeLeftAction.label else "Pin",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onTint.copy(alpha = frac),
+                    )
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -436,7 +539,17 @@ internal fun TextWithTranslation(
         Column {
             LanguageLabel("English", color)
             when (translation.status) {
-                TranslationStatus.DONE -> Text(highlighted(translation.english.orEmpty(), highlightTerms), color = color)
+                TranslationStatus.DONE -> {
+                    // A long, nearly all-English transcript: only the words that changed.
+                    val spots = remember(text, translation.english) {
+                        TranslationFocus.spots(text, translation.english.orEmpty())
+                    }
+                    if (spots == null) {
+                        Text(highlighted(translation.english.orEmpty(), highlightTerms), color = color)
+                    } else {
+                        TranslationSpots(spots, text, translation, color)
+                    }
+                }
                 TranslationStatus.PENDING -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(12.dp), color = color, strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
@@ -474,6 +587,57 @@ internal fun TextWithTranslation(
             }
         }
     }
+}
+
+/**
+ * Each changed place as "…the 市场 to buy…" over "…the market to buy…", the
+ * changed words in bold, and a link to the full translation.
+ */
+@Composable
+private fun TranslationSpots(
+    spots: List<TranslationFocus.Spot>,
+    text: String,
+    translation: NoteTranslation,
+    color: Color,
+) {
+    var showFull by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        spots.forEach { spot ->
+            Column {
+                Text(
+                    focused(spot.original, spot.originalFocus),
+                    color = color.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(focused(spot.english, spot.englishFocus), color = color)
+            }
+        }
+        TextButton(onClick = { showFull = true }, contentPadding = PaddingValues(0.dp)) {
+            Text("Full translation", color = color)
+        }
+    }
+    if (showFull) {
+        AlertDialog(
+            onDismissRequest = { showFull = false },
+            confirmButton = { TextButton(onClick = { showFull = false }) { Text("Close") } },
+            title = { Text("Full translation") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val onSurface = MaterialTheme.colorScheme.onSurface
+                    translation.language?.let { LanguageLabel(LanguageTags.displayName(it), onSurface) }
+                    Text(text)
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    LanguageLabel("English", onSurface)
+                    Text(translation.english.orEmpty())
+                }
+            },
+        )
+    }
+}
+
+private fun focused(text: String, focus: IntRange): AnnotatedString = buildAnnotatedString {
+    append(text)
+    if (!focus.isEmpty()) addStyle(SpanStyle(fontWeight = FontWeight.Bold), focus.first, focus.last + 1)
 }
 
 @Composable

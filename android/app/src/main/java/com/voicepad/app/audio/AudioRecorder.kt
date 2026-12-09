@@ -173,6 +173,7 @@ class AudioRecorder {
         wavDataBytes = 0
 
         isRunning = true
+        isPaused = false
         captureError = null
         try {
             startCapture(recorder)
@@ -196,9 +197,57 @@ class AudioRecorder {
     fun switchSource(audioSource: Int) {
         if (audioSource == source) return
         source = audioSource
-        if (!isRunning) return
+        if (!isRunning || isPaused) return
         stopCapture()
         startCapture(openRecord())
+    }
+
+    /** The microphone is closed for now; the recording, its file and its positions carry on. */
+    @Volatile var isPaused = false
+        private set
+
+    /**
+     * Closes the microphone without ending the recording (the system's mic
+     * indicator goes off), after [silenceSeconds] of silence so whatever was
+     * being said is heard as finished. [resume] opens it again.
+     */
+    fun pause(silenceSeconds: Double = 1.0) {
+        if (!isRunning || isPaused) return
+        isPaused = true
+        stopCapture()
+        level = 0f
+        channelLevels = FloatArray(channelCount)
+        appendSilence((silenceSeconds * SAMPLE_RATE).toInt())
+    }
+
+    /** Opens the microphone again after [pause]: new audio follows on in the same recording. */
+    fun resume() {
+        if (!isRunning || !isPaused) return
+        startCapture(openRecord())
+        isPaused = false
+    }
+
+    private fun appendSilence(frames: Int) {
+        if (frames <= 0) return
+        synchronized(wavLock) {
+            synchronized(lock) {
+                if (count + frames > samples.size) {
+                    val size = max(samples.size * 2, count + frames)
+                    samples = samples.copyOf(size)
+                    perChannel = perChannel?.map { it.copyOf(size) }?.toTypedArray()
+                }
+                // copyOf pads with zeros, but a reused buffer may not be zero: clear it.
+                samples.fill(0f, count, count + frames)
+                perChannel?.forEach { it.fill(0f, count, count + frames) }
+                count += frames
+            }
+            if (writeError == null) wav?.let { file ->
+                runCatching {
+                    file.write(ByteArray(frames * 2))
+                    wavDataBytes += frames * 2
+                }.onFailure { writeError = it.message ?: "Could not save audio." }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission") // Checked by the caller.
@@ -251,6 +300,40 @@ class AudioRecorder {
         return recorder
     }
 
+    /** What the open capture is actually doing, for the microphone panel; null while nothing is open. */
+    data class CaptureDetails(
+        val source: Int,
+        val sampleRate: Int,
+        val channels: Int,
+        /** AudioRecord's own buffer, in frames. */
+        val bufferFrames: Int,
+        /** How much is read at a time (and so the meters' granularity). */
+        val readBlockFrames: Int,
+        val device: AudioDeviceInfo?,
+        /** Null when no noise suppressor is attached at all. */
+        val noiseSuppressorOn: Boolean?,
+        /** The physical microphones in use, as the phone describes them (Android 9+, often empty). */
+        val microphones: List<android.media.MicrophoneInfo>,
+        val sessionId: Int,
+    )
+
+    fun details(): CaptureDetails? {
+        val r = record ?: return null
+        return runCatching {
+            CaptureDetails(
+                source = source,
+                sampleRate = r.sampleRate,
+                channels = r.channelCount,
+                bufferFrames = r.bufferSizeInFrames,
+                readBlockFrames = SAMPLE_RATE / 10,
+                device = r.routedDevice,
+                noiseSuppressorOn = noiseSuppressor?.let { runCatching { it.enabled }.getOrNull() },
+                microphones = if (android.os.Build.VERSION.SDK_INT >= 28) runCatching { r.activeMicrophones }.getOrDefault(emptyList()) else emptyList(),
+                sessionId = r.audioSessionId,
+            )
+        }.getOrNull()
+    }
+
     private fun startCapture(recorder: AudioRecord) {
         recorder.startRecording()
         record = recorder
@@ -277,6 +360,7 @@ class AudioRecorder {
     fun stop() {
         if (!isRunning) return
         isRunning = false
+        isPaused = false
         stopCapture()
         routedDeviceName = null
         level = 0f

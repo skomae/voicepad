@@ -21,3 +21,13 @@ enum class NoteTapAction(val label: String) {
     DELETE("Delete (asks first)"),
     NOTHING("Nothing"),
 }
+
+/**
+ * What a swipe to the left on a note bubble does. A swipe to the right always
+ * pins or unpins; this is the other direction, picked in Settings.
+ */
+enum class SwipeLeftAction(val label: String) {
+    ARCHIVE("Archive"),
+    DELETE("Delete"),
+    EDIT("Edit"),
+}

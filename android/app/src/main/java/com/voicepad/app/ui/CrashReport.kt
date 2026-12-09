@@ -70,7 +70,7 @@ fun CrashReportDialog() {
  * [CrashGuard]): offer to turn that feature off before it runs again.
  */
 @Composable
-fun CrashGuardDialog(risky: CrashGuard.Risky, onAnswer: (turnOff: Boolean) -> Unit) {
+fun CrashGuardDialog(risky: CrashGuard.Risky, offer: String? = null, onAnswer: (turnOff: Boolean) -> Unit) {
     val context = LocalContext.current
     val report = remember { CrashLog.pending(context) }
     AlertDialog(
@@ -79,8 +79,13 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, onAnswer: (turnOff: Boolean) -> Un
         text = {
             Column {
                 Text(
-                    "That most likely made the app crash. Turn it off? You can turn it back on in " +
-                        "conversation settings.",
+                    when (risky) {
+                        CrashGuard.Risky.HEAVY_ASR, CrashGuard.Risky.LOCAL_LLM ->
+                            "That most likely made the app crash, or ran this phone out of memory. " +
+                                "A lighter model is less likely to. You can change models in Settings."
+                        else -> "That most likely made the app crash. Turn it off? You can turn it back on in " +
+                            "conversation settings."
+                    },
                 )
                 if (report != null) {
                     Text(
@@ -97,7 +102,7 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, onAnswer: (turnOff: Boolean) -> Un
             TextButton(onClick = {
                 CrashLog.clear(context)
                 onAnswer(true)
-            }) { Text(risky.offer) }
+            }) { Text(offer ?: risky.offer) }
         },
         dismissButton = {
             TextButton(onClick = {
@@ -105,5 +110,22 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, onAnswer: (turnOff: Boolean) -> Un
                 onAnswer(false)
             }) { Text(risky.keep) }
         },
+    )
+}
+
+/** A model download about to start on mobile data: go ahead, or wait for Wi-Fi. */
+@Composable
+fun CellularDownloadDialog(request: com.voicepad.app.transcription.DownloadGate.Request, onAnswer: (downloadNow: Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text("Download on mobile data?") },
+        text = {
+            Text(
+                "${request.name} is about ${request.sizeMb} MB and you're not on Wi-Fi. Download it now, or wait and " +
+                    "download it automatically once you're on Wi-Fi? You can change this in Settings → Transcription model.",
+            )
+        },
+        confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text("Download now") } },
+        dismissButton = { TextButton(onClick = { onAnswer(false) }) { Text("Wait for Wi-Fi") } },
     )
 }
