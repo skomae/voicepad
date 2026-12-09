@@ -328,8 +328,13 @@ class RecordingController(
         val capabilityTier: CapabilityTier = CapabilityTier.FULL,
         /** What the hardware check said, shown next to an override. */
         val detectedTier: CapabilityTier = CapabilityTier.FULL,
-        /** Whether the optional LLM transform runs before typing. */
+        /** Whether the on-device model runs at all: finding tasks in notes and,
+         *  with [rewriteEnabled], rewriting text. */
         val llmEnabled: Boolean = false,
+        /** Whether the model rewrites text; off, the model is used only for finding tasks. */
+        val rewriteEnabled: Boolean = false,
+        /** Whether task extraction reads every finished note, not just pinned ones. */
+        val scanAllNotes: Boolean = false,
         val llmStatus: LlmStatus = LlmStatus.Idle,
         val llmChoice: LlmChoice = LlmChoice.LFM2_5_1_2B,
         /** Instruction the LLM follows before typing (a preset or the user's own). */
@@ -499,6 +504,8 @@ class RecordingController(
             capabilityTier = prefs.getString("capabilityTier", null)
                 ?.let { runCatching { CapabilityTier.valueOf(it) }.getOrNull() } ?: detectedTier,
             llmEnabled = prefs.getBoolean("llmEnabled", false),
+            rewriteEnabled = prefs.getBoolean("rewriteEnabled", false),
+            scanAllNotes = prefs.getBoolean("scanAllNotes", false),
             llmChoice = prefs.getString("llmChoice", null)
                 ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
             typePrompt = prefs.getString("typePrompt", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
@@ -1534,11 +1541,11 @@ class RecordingController(
     /**
      * Gives a finished note the model's version of its text, in the background: the
      * note is saved and shown straight away, and the rewrite appears under it when
-     * it is ready. Skipped when the note already has one, when the transform is off,
+     * it is ready. Skipped when the note already has one, when rewriting is off,
      * and for notes too long for a small model to hold.
      */
     private fun rewriteNote(noteId: String) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         scope.launch {
             val note = store.notes.value.firstOrNull { it.id == noteId } ?: return@launch
             val revision = note.revisions.lastOrNull() ?: return@launch
@@ -2808,7 +2815,7 @@ class RecordingController(
         beginKeyboardSend(
             text,
             noteId = null,
-            prompt = if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null,
+            prompt = if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null,
         )
     }
 
@@ -2821,13 +2828,16 @@ class RecordingController(
 
     private fun send(text: String, prompt: String?, copyIfDisconnected: Boolean, noteId: String? = null): Boolean {
         if (text.isBlank()) return false
+        // Rewriting off, the model is only used for finding tasks: a prompt
+        // here sends the note as dictated instead of rewriting it.
+        val ask = prompt?.takeIf { _state.value.rewriteEnabled }
         val connected = _state.value.transmitStatus == SinkStatus.CONNECTED
         if (!connected && !copyIfDisconnected) return false
         if (typingJob?.isActive == true) {
             toast("Still typing the previous text.")
             return false
         }
-        if (prompt != null && interpretationCache[prompt to text] == null && llm == null) {
+        if (ask != null && interpretationCache[ask to text] == null && llm == null) {
             ensureLlm()
             toast("Loading the LLM model; try again when it's ready.")
             return false
@@ -2835,13 +2845,13 @@ class RecordingController(
         typingJob = scope.launch {
             _state.update { it.copy(isTyping = true) }
             try {
-                val final = if (prompt != null) interpret(text, prompt) ?: text else text
-                if (noteId != null && prompt != null && final != text) saveRewrite(noteId, final, prompt)
+                val final = if (ask != null) interpret(text, ask) ?: text else text
+                if (noteId != null && ask != null && final != text) saveRewrite(noteId, final, ask)
                 if (connected) {
                     typeOnKeyboard(final, noteId)
                 } else {
                     copyToClipboard(final)
-                    toast(if (prompt != null) "Rewritten and copied (no keyboard connected)" else "Copied (no keyboard connected)")
+                    toast(if (ask != null) "Rewritten and copied (no keyboard connected)" else "Copied (no keyboard connected)")
                 }
             } finally {
                 _state.update { it.copy(isTyping = false) }
@@ -2930,9 +2940,9 @@ class RecordingController(
         return true
     }
 
-    /** Keyboard mode's tap on a note: types it the way the toggle prefers (prompt 1 with "Transformed"). */
+    /** Keyboard mode's tap on a note: types it the way the toggle prefers (prompt 1 with "Transformed", while rewriting is on). */
     fun retypeNote(noteId: String): Boolean =
-        typeNoteWith(noteId, if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null)
+        typeNoteWith(noteId, if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null)
 
     /** Types the newest note that has text on the connected computer; says so when there's none. */
     fun typeLatestNote() {
@@ -2957,7 +2967,7 @@ class RecordingController(
         beginKeyboardSend(
             note.currentText,
             noteId,
-            if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null,
+            if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null,
         )
         return true
     }
@@ -3179,7 +3189,8 @@ class RecordingController(
         // Compute the rewrite eagerly (in parallel with the countdown) so it is ready
         // to show. It is its own job, not a child of the countdown: choosing a version
         // cancels the countdown, and a "Transformed" choice must still get the rewrite.
-        if (prompt != null) {
+        // With rewriting off there is nothing to prepare: the send goes as dictated.
+        if (prompt != null && _state.value.rewriteEnabled) {
             pendingRewriteJob = scope.async {
                 val rewrite = interpretationCache[prompt to text] ?: run {
                     // Load the model if it isn't loaded yet rather than giving up at once.
@@ -3306,6 +3317,33 @@ class RecordingController(
         _state.update { it.copy(llmEnabled = enabled) }
         if (enabled) loadLlm() else releaseLlm()
         if (enabled) processExtractions()
+    }
+
+    /**
+     * Turns the rewrite on or off; the model itself stays governed by [setLlmEnabled].
+     * Turning it off stops the live rewrite mid-recording and clears the strip, the
+     * same way ending a recording does, so no half-written rewrite lingers on screen.
+     */
+    fun setRewriteEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean("rewriteEnabled", enabled) }
+        if (!enabled) {
+            // Stop the live rewrite and clear its strip, the way ending a recording does.
+            rewriteJob?.cancel()
+            _state.update { it.copy(rewriteEnabled = false, liveTransform = null) }
+        } else {
+            _state.update { it.copy(rewriteEnabled = true) }
+        }
+    }
+
+    /**
+     * Turns the wider task scan on or off. On, every finished note is read for tasks,
+     * not just pinned ones; turning it on with the model already on starts the scan
+     * at once.
+     */
+    fun setScanAllNotes(enabled: Boolean) {
+        prefs.edit { putBoolean("scanAllNotes", enabled) }
+        _state.update { it.copy(scanAllNotes = enabled) }
+        if (enabled && _state.value.llmEnabled) processExtractions()
     }
 
     fun setLlmChoice(choice: LlmChoice) {
@@ -3503,13 +3541,15 @@ class RecordingController(
      * shown as it arrives.
      */
     private fun rewriteLive(s: LiveSession) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         // One run at a time: a newer request is picked up by the loop when the run in
         // hand finishes, rather than cancelling it and starting over.
         if (rewriteJob?.isActive == true) return
         rewriteJob = scope.launch {
             while (true) {
                 delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+                // Rewriting was turned off mid-recording: stop where we are.
+                if (!_state.value.rewriteEnabled) return@launch
                 if (awaitLlm() == null) return@launch
                 val instruction = rewriteInstruction()
                 // One quiet pass for each finished utterance that doesn't have one yet.
@@ -3587,7 +3627,7 @@ class RecordingController(
 
     /** Pushes [s]'s rewrite to the UI: finished utterances, then the one being spoken. */
     private fun publishLiveRewrite(s: LiveSession, status: LiveTransform.Status = LiveTransform.Status.WAITING) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         val settled = settledRewrite(s)
         val tail = s.tail.rewritten.orEmpty()
         if (settled.isEmpty() && tail.isEmpty()) return
@@ -3598,7 +3638,7 @@ class RecordingController(
 
     /** The rewrite of every live segment, when there is one for all of them. */
     private fun liveRewriteFor(segments: List<LiveSegment>, revisionId: String): NoteRewrite? {
-        if (!_state.value.llmEnabled || segments.isEmpty() || segments.any { it.rewritten == null }) return null
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled || segments.isEmpty() || segments.any { it.rewritten == null }) return null
         val text = segments.mapNotNull { it.rewritten }.joinToString(" ")
         if (text.isBlank()) return null
         return NoteRewrite(revisionId = revisionId, text = text, prompt = rewriteLabel())
@@ -3625,13 +3665,15 @@ class RecordingController(
         current.transformStream(text, ask, withExample = false, onChunk = onChunk)
     }
 
-    // Tasks in pinned notes
+    // Tasks in notes
 
     /**
-     * Reads pinned notes for to-dos, reminders and events, one at a time, when the
-     * on-device model is on. Never while recording or in a conversation: the model
-     * and the speech model share the phone's memory, and the microphone comes first.
-     * The next change to the notes (a recording saved) starts it again.
+     * Reads notes for to-dos, reminders and events, one at a time, when the
+     * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
+     * on, every finished note. Never while recording or in a conversation: the
+     * model and the speech model share the phone's memory, and the microphone
+     * comes first. The next change to the notes (a recording saved) starts it
+     * again.
      */
     private fun processExtractions() {
         if (!_state.value.llmEnabled || extractJob?.isActive == true) return
@@ -3639,7 +3681,7 @@ class RecordingController(
             while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
                 val next = store.notes.value.firstOrNull {
                     (it.id + ":" + it.revisions.lastOrNull()?.id) !in extractionTried &&
-                        it.needsExtraction(MAX_AUTO_ATTEMPTS)
+                        it.needsExtraction(MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes)
                 } ?: break
                 extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
                 extractTasks(next.id)
@@ -3648,7 +3690,7 @@ class RecordingController(
     }
 
     /**
-     * Reads [noteId] for tasks now (a pinned card's "Find tasks"), loading the model
+     * Reads [noteId] for tasks now (a card's "Find tasks"), loading the model
      * if it isn't loaded. Reports why not when the model is off.
      */
     fun findTasks(noteId: String) {

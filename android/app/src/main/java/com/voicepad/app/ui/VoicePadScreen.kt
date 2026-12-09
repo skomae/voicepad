@@ -292,7 +292,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 null
             },
             keyboardMode = state.keyboardMode,
-            typePrompts = typePrompts,
+            // The hold-a-note rewrite menu is a rewrite affordance: no prompts
+            // while rewriting is off (the note still types as dictated).
+            typePrompts = if (state.rewriteEnabled) typePrompts else emptyList(),
             onTypeWith = { prompt -> controller.typeNoteWith(note.id, prompt) },
             onKeyboardTap = { controller.retypeNote(note.id) },
         )
@@ -625,6 +627,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             onCopy = ::copy,
             onDismiss = { showPinned = false },
             noteContent = { Bubble(it) },
+            scanAllNotes = state.scanAllNotes,
             tasks = TaskActions(
                 find = controller::findTasks,
                 setDone = controller::setTaskDone,

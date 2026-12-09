@@ -85,7 +85,9 @@ private val StopRed = Color(0xFFFF1744)
  * Laptop (tabletop) mode: the upper half shows what's being said next to the
  * LLM's interpretation of it, the lower half is a control pad: browse notes,
  * send the original or either prompt's rewrite (typed on the connected
- * computer, else copied), auto send mode, split and record / stop. While not
+ * computer, else copied), auto send mode, split and record / stop. The
+ * interpretation and the prompt sends need the Rewrite setting; with it off
+ * the pane shows the note as it was said. While not
  * recording the upper half turns amber: stopped is "paused" here.
  */
 @Composable
@@ -130,10 +132,11 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
     var interpretation by remember { mutableStateOf<String?>(null) }
     var interpreting by remember { mutableStateOf(false) }
     val llmReady = state.llmStatus is LlmStatus.Ready
-    LaunchedEffect(text, viewPrompt, llmReady, staleNote) {
+    LaunchedEffect(text, viewPrompt, llmReady, staleNote, state.rewriteEnabled) {
         interpretation = null
         // Nothing said yet in this take: `text` is the previous note, so no LLM call for it.
-        if (staleNote || text.isBlank() || !llmReady) return@LaunchedEffect
+        // Rewriting off: the interpretation prompt stays silent too.
+        if (staleNote || text.isBlank() || !llmReady || !state.rewriteEnabled) return@LaunchedEffect
         // Live text changes with every word: wait for a pause in speech first.
         if (showLive) delay(1500)
         interpreting = true
@@ -276,8 +279,9 @@ private fun TopPane(
                     modifier = Modifier.weight(1f),
                 )
             }
-            // Right: the model's interpretation with the chosen prompt.
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+            // Right: the model's interpretation with the chosen prompt. Hidden
+            // while rewriting is off — the transcript alone, as it was said.
+            if (state.rewriteEnabled) Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     prompts.forEachIndexed { i, prompt ->
                         FilterChip(
@@ -425,9 +429,12 @@ private fun ControlPad(
                 PadButton(Icons.Default.KeyboardReturn, "$verb original", enabled = canSend) {
                     controller.sendText(text, prompt = null)
                 }
-                prompts.forEachIndexed { i, prompt ->
-                    PadButton(Icons.Default.AutoAwesome, "$verb ✨${i + 1} ${promptLabel(prompt)}", enabled = canSend) {
-                        controller.sendText(text, prompt)
+                // The rewrite sends are offered only while rewriting is on.
+                if (state.rewriteEnabled) {
+                    prompts.forEachIndexed { i, prompt ->
+                        PadButton(Icons.Default.AutoAwesome, "$verb ✨${i + 1} ${promptLabel(prompt)}", enabled = canSend) {
+                            controller.sendText(text, prompt)
+                        }
                     }
                 }
             }

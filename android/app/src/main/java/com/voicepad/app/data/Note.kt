@@ -111,7 +111,8 @@ data class Note(
     val archivedAt: Long? = null,
     /** The LLM rewrite of the current text (from "type as keyboard"), when there is one. */
     val rewrite: NoteRewrite? = null,
-    /** To-dos, reminders and events the on-device model found (pinned notes only). */
+    /** To-dos, reminders and events the on-device model found (pinned notes,
+     *  or any note with the scan-all-notes setting on). */
     val extraction: NoteExtraction? = null,
 ) {
     val currentText: String get() = revisions.lastOrNull()?.text ?: ""
@@ -142,11 +143,14 @@ data class Note(
         get() = extraction?.takeIf { it.revisionId == revisions.lastOrNull()?.id }
 
     /**
-     * True when this pinned note's current text hasn't been read for tasks yet.
-     * Stops retrying a note the model keeps failing on after [maxAttempts].
+     * True when this note's current text hasn't been read for tasks yet. Pinned
+     * notes are read by default; with [includeUnpinned] (the "scan all notes"
+     * setting), unpinned notes count too. Stops retrying a note the model keeps
+     * failing on after [maxAttempts].
      */
-    fun needsExtraction(maxAttempts: Int): Boolean {
-        if (!pinned || archived || status != TranscriptionStatus.DONE) return false
+    fun needsExtraction(maxAttempts: Int, includeUnpinned: Boolean = false): Boolean {
+        if (archived || status != TranscriptionStatus.DONE) return false
+        if (!pinned && !includeUnpinned) return false
         val current = revisions.lastOrNull() ?: return false
         if (current.text.isBlank()) return false
         val e = extraction

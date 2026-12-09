@@ -103,6 +103,9 @@ fun PinnedScreen(
     noteContent: @Composable (Note) -> Unit,
     /** To-dos, reminders and events found by the on-device model; null hides them. */
     tasks: TaskActions? = null,
+    /** With the scan-all-notes setting on, unpinned notes the model found open
+     *  tasks in join the board too. */
+    scanAllNotes: Boolean = false,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -125,16 +128,20 @@ fun PinnedScreen(
         LaunchedEffect(collections, collection) {
             if (collection != null && collections.none { it.first == collection }) collection = null
         }
-        val shown = remember(notes, sort, collection, query) { PinBoard.pinned(notes, sort, collection, query) }
-        val allPinned = notes.count { it.pinned && !it.archived }
+        val shown = remember(notes, sort, collection, query, scanAllNotes) { PinBoard.pinned(notes, sort, collection, query, scanAllNotes) }
+        // The board's whole candidate list, in your own order: pinned notes,
+        // plus with the scan-all setting the unpinned ones the model found open
+        // tasks in. The "All" chip counts it, the empty state keys off it, and
+        // moving reorders against it — one list so the indices never mismatch.
+        val everyone = remember(notes, scanAllNotes) { PinBoard.pinned(notes, PinBoard.Sort.MINE, includeUnpinnedWithTasks = scanAllNotes) }
+        val boardCount = everyone.size
         val selecting = selected.isNotEmpty()
         // Moving only makes sense in your own order, and on the whole list or one collection.
         val canMove = sort == PinBoard.Sort.MINE && query.isBlank()
 
         fun move(id: String, delta: Int) {
-            val everyone = PinBoard.pinned(notes, PinBoard.Sort.MINE).map { it.id }
             val visible = shown.map { it.id }
-            store.setPinOrder(PinBoard.mergeOrder(everyone, visible, PinBoard.move(shown, id, delta)))
+            store.setPinOrder(PinBoard.mergeOrder(everyone.map { it.id }, visible, PinBoard.move(shown, id, delta)))
         }
 
         BackHandler(enabled = selecting || searchOpen) {
@@ -237,7 +244,7 @@ fun PinnedScreen(
                             FilterChip(
                                 selected = collection == null,
                                 onClick = { collection = null },
-                                label = { Text("All $allPinned") },
+                                label = { Text("All $boardCount") },
                             )
                         }
                         items(collections, key = { it.first }) { (name, count) ->
@@ -260,7 +267,7 @@ fun PinnedScreen(
                     }
                 }
                 when {
-                    allPinned == 0 -> EmptyPinned(
+                    boardCount == 0 -> EmptyPinned(
                         "Nothing pinned yet",
                         "Pin a note from its menu, or tap its pin, and it lands here. Pinned notes are never cleaned up or archived.",
                     )
@@ -416,8 +423,12 @@ private fun PinCard(
                             leadingIcon = { Icon(Icons.Default.Checklist, null) },
                             onClick = { menu = false; tasks.find(note.id) },
                         )
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Unpin") }, leadingIcon = { Icon(Icons.Default.PushPin, null) }, onClick = { menu = false; onUnpin() })
+                        // An unpinned note that joined the board through the
+                        // scan-all setting has nothing to unpin.
+                        if (note.pinned) {
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Unpin") }, leadingIcon = { Icon(Icons.Default.PushPin, null) }, onClick = { menu = false; onUnpin() })
+                        }
                     }
                 }
             }
