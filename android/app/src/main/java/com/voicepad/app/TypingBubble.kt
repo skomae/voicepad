@@ -77,15 +77,27 @@ import kotlin.math.roundToInt
  * it shows the live text, a bar draining toward the next auto-split, and two
  * actions — cut now (split) and stop; holding the cut and dragging picks the
  * split-silence seconds. When recording stops it collapses to a small "tap to
- * record" pill instead of disappearing. Tap the text to return to the app;
- * drag the grip to move it. Needs "Display over other apps".
+ * record" pill instead of disappearing. Tap the text to return to the app in
+ * its live editor; drag the grip to move it. Needs "Display over other apps".
  */
 object TypingBubble {
+
+    /**
+     * Intent extra that asks VoicePad to open straight into the live editor for
+     * the note being recorded (see [openApp]). MainActivity consumes it; when
+     * nothing is recording it's a no-op and the app just opens as usual.
+     */
+    const val EXTRA_OPEN_LIVE_EDIT = "com.voicepad.app.extra.OPEN_LIVE_EDIT"
 
     /** What the bubble shows, pushed by the controller a few times a second. */
     data class Ui(
         val recording: Boolean = false,
         val text: String = "",
+        /**
+         * Conversation mode's translation of [text], shown as a second, smaller
+         * line under it; null/blank in note recording, which shows [text] alone.
+         */
+        val translation: String? = null,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
@@ -166,6 +178,7 @@ object TypingBubble {
     fun update(
         recording: Boolean,
         text: String,
+        translation: String? = null,
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
@@ -178,6 +191,7 @@ object TypingBubble {
         _ui.value = Ui(
             recording = recording,
             text = text,
+            translation = translation,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
@@ -212,11 +226,17 @@ object TypingBubble {
         runCatching { m.updateViewLayout(v, p) }
     }
 
-    /** Brings VoicePad back to the front. */
-    fun openApp() {
+    /**
+     * Brings VoicePad back to the front. With [intoLiveEdit] the app opens
+     * straight into the live editor of the note being recorded; MainActivity
+     * only acts on it while a recording runs (`beginLiveEdit` decides), so the
+     * bubble can set it without knowing the controller's state.
+     */
+    fun openApp(intoLiveEdit: Boolean = false) {
         val ctx = view?.context ?: return
         val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intoLiveEdit) putExtra(EXTRA_OPEN_LIVE_EDIT, true)
         }
         if (intent != null) runCatching { ctx.startActivity(intent) }
     }
@@ -345,20 +365,39 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             )
         } else {
-            // The live text; tapping it (not the grip or the buttons) opens the app.
+            // The live text; tapping it (not the grip or the buttons) opens the
+            // app in the live editor for this recording, so the newest words can
+            // be edited while the mic keeps running.
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
-            Text(
-                text.takeLast(90),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
+            // In conversation mode a second, smaller line carries the translation.
+            val translation = ui.translation?.takeIf { it.isNotBlank() }
+            Column(
+                Modifier
                     .fillMaxWidth()
-                    .clickable { TypingBubble.openApp() }
+                    .clickable { TypingBubble.openApp(intoLiveEdit = true) }
                     .padding(vertical = 4.dp),
-            )
+            ) {
+                Text(
+                    text.takeLast(90),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (translation != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        translation.takeLast(90),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.66f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
 
         TimerBar(ui.splitWait)

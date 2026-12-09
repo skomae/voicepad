@@ -1,6 +1,5 @@
 package com.voicepad.app.ui
 
-import android.text.format.DateUtils
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,10 +34,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,7 +68,13 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material3.IconButton
 
 @Composable
-fun RecordBar(controller: RecordingController, state: RecordingController.UiState, compact: Boolean = false) {
+fun RecordBar(
+    controller: RecordingController,
+    state: RecordingController.UiState,
+    compact: Boolean = false,
+    pinnedCount: Int = 0,
+    onPinned: () -> Unit = {},
+) {
     // Wider than tall (a handheld on its side, a tablet on a stand): there is room across,
     // not up and down, so the bar becomes one strip instead of three stacked rows.
     val configuration = LocalConfiguration.current
@@ -79,14 +91,12 @@ fun RecordBar(controller: RecordingController, state: RecordingController.UiStat
         else -> 64.dp
     }
     var level by remember { mutableFloatStateOf(0f) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // How much of the auto-split wait is left (null: no timer running).
     var splitWait by remember { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(state.isRecording) {
         while (state.isRecording) {
             level = controller.level
-            now = System.currentTimeMillis()
             splitWait = controller.autoSplitWait
             delay(50)
         }
@@ -106,10 +116,7 @@ fun RecordBar(controller: RecordingController, state: RecordingController.UiStat
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     RecordButtonWithMarker(controller, state, level, button, inner, splitWait)
-                    Column(Modifier.width(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        ElapsedText(state, now)
-                        LevelMeter(if (state.isRecording) level else 0f, Modifier.padding(top = 2.dp))
-                    }
+                    PinnedButton(pinnedCount, onPinned)
                     Text(
                         statusText(state, terse = true),
                         style = MaterialTheme.typography.labelLarge,
@@ -140,10 +147,9 @@ fun RecordBar(controller: RecordingController, state: RecordingController.UiStat
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
                 ) {
-                    Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        ElapsedText(state, now)
-                        LevelMeter(if (state.isRecording) level else 0f, Modifier.padding(top = 4.dp))
-                    }
+                    // Pinned notes on the left, mirroring the scissors on the right. (The time
+                    // is in the top bar, and the button itself now moves with the voice.)
+                    PinnedButton(pinnedCount, onPinned)
                     RecordButtonWithMarker(controller, state, level, button, inner, splitWait)
                     // Split: tap for a new note now; drag up or long-press for auto-split.
                     // Centred on the same line as the button and the level meter, so the
@@ -216,18 +222,24 @@ private fun KeyboardSendToggle(
     }
 }
 
+/** Opens the pinned notes, with how many there are; laid out like the scissors opposite. */
 @Composable
-private fun ElapsedText(state: RecordingController.UiState, now: Long) {
-    val started = state.startedAt
-    Text(
-        if (state.isRecording && started != null) {
-            DateUtils.formatElapsedTime(((now - started) / 1000).coerceAtLeast(0))
-        } else {
-            "--:--"
-        },
-        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-        color = if (state.isRecording) recordingColor(state) else MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun PinnedButton(count: Int, onClick: () -> Unit) {
+    val tint = MaterialTheme.colorScheme.onSurface
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        // Same top padding as the scissors' word, so both icons sit on the bar's centre line.
+        modifier = Modifier
+            .width(72.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = "Open pinned notes", onClick = onClick)
+            .padding(top = 14.dp),
+    ) {
+        BadgedBox(badge = { if (count > 0) Badge { Text("$count") } }) {
+            Icon(Icons.Default.PushPin, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+        }
+        Text("Pinned", style = MaterialTheme.typography.labelMedium, color = tint)
+    }
 }
 
 @Composable
@@ -303,22 +315,43 @@ private fun RecordButton(
     button: Dp,
     inner: Dp,
 ) {
+    // The button breathes with the voice: a quick rise and a slower fall, so it pulses
+    // with speech rather than flickering with every sample.
+    val target = if (state.isRecording) level.coerceIn(0f, 1f) else 0f
+    val pulse by animateFloatAsState(
+        target,
+        animationSpec = if (target > 0f) spring(dampingRatio = 0.6f, stiffness = 900f) else tween(250),
+        label = "record-pulse",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(button)
             .semantics { contentDescription = if (state.isRecording) "Stop recording" else "Start recording" }
-            .clip(CircleShape)
-            .clickable { controller.toggle() },
+            // Not clipped: the halo grows past the button's edge.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false, radius = button / 2),
+            ) { controller.toggle() },
     ) {
         if (state.isRecording) {
+            val color = recordingColor(state)
             Box(
                 Modifier
                     .size(button)
-                    .scale(1f + level * 0.3f)
-                    .background(recordingColor(state).copy(alpha = 0.22f), CircleShape)
+                    .graphicsLayer {
+                        val k = 1f + pulse * 0.45f
+                        scaleX = k; scaleY = k
+                        alpha = 0.18f + pulse * 0.3f
+                    }
+                    .background(color, CircleShape)
             )
-            Box(Modifier.size(inner).background(recordingColor(state), CircleShape))
+            Box(
+                Modifier
+                    .size(inner)
+                    .graphicsLayer { val k = 1f + pulse * 0.1f; scaleX = k; scaleY = k }
+                    .background(color, CircleShape)
+            )
             Box(Modifier.size(inner * 0.38f).background(Color.White, RoundedCornerShape(5.dp)))
         } else {
             // Idle looks clearly different: an outlined ring with a red dot, like a camera.
@@ -346,22 +379,4 @@ fun PulsingDot(modifier: Modifier = Modifier, color: Color = RecordingRed, size:
         label = "pulse-alpha",
     )
     Box(modifier.size(size).background(color.copy(alpha = alpha), CircleShape))
-}
-
-@Composable
-private fun LevelMeter(level: Float, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        repeat(7) { i ->
-            val active = level > i / 7f
-            Box(
-                Modifier
-                    .width(4.dp)
-                    .height((8 + minOf(i, 6 - i) * 6).dp)
-                    .background(
-                        if (active) Color(0xFFE53935) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                        RoundedCornerShape(2.dp),
-                    )
-            )
-        }
-    }
 }

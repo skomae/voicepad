@@ -80,6 +80,9 @@ class Qwen3AsrEngine(modelDir: File) {
         /** The archive is ~880 MB; the files kept are about the same. */
         const val APPROXIMATE_SIZE = "~880 MB download"
 
+        /** Files it can't load without (tokenizer_config.json is optional). */
+        val REQUIRED = listOf("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx", "vocab.json", "merges.txt")
+
         /** Files the model needs; the archive's test clips and README are skipped. */
         fun keep(name: String): Boolean =
             name == "conv_frontend.onnx" || name.endsWith(".int8.onnx") ||

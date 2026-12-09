@@ -4,6 +4,7 @@ notes.json (with notes.json.bak) holds the same fields the Android app writes,
 so a notes file moves between the two; audio is 16 kHz mono 16-bit WAV.
 """
 
+import datetime
 import json
 import os
 import struct
@@ -21,6 +22,33 @@ RECORDING, PENDING, IN_PROGRESS, DONE, FAILED = "RECORDING", "PENDING", "IN_PROG
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def timestamp_ms(value) -> int:
+    """A moment in ms. VoicePad's notes store an int; the Mac app stores an ISO
+    8601 string, and a notes.json from either may be opened by the other, so
+    both kinds of value are accepted (anything else counts as the epoch)."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().replace("Z", "+00:00")
+        try:
+            return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _readable(note: dict) -> dict:
+    """One note with the timestamps the UI sorts and formats on."""
+    note["createdAt"] = timestamp_ms(note.get("createdAt") or note.get("date"))
+    for revision in note.get("revisions") or []:
+        revision["timestamp"] = timestamp_ms(revision.get("timestamp") or revision.get("date"))
+    if "durationSeconds" not in note and "duration" in note:
+        note["durationSeconds"] = float(note.get("duration") or 0.0)
+    return note
 
 
 def new_note() -> dict:
@@ -60,7 +88,8 @@ class NoteStore:
     def _load(self) -> list[dict]:
         for f in (self.index, self.index.with_name("notes.json.bak")):
             try:
-                return json.loads(f.read_text())
+                notes = json.loads(f.read_text())
+                return [_readable(n) for n in notes if isinstance(n, dict) and n.get("id")]
             except (OSError, ValueError):
                 continue
         return []

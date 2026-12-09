@@ -4,7 +4,7 @@ Same behaviour as the iOS app: **recording starts the moment the app opens**,
 speech is transcribed on-device into a live bubble, and every bubble can be
 copied, edited, re-transcribed and rolled back through its revision history.
 
-- **Models** (Settings → Transcription model), all run on-device through
+- **Models** (Settings → Speech → Transcription model), all run on-device through
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx):
   - **Auto: Western** (default) — Parakeet TDT v3: English, French, Spanish,
     German and 21 more European languages, switching per sentence.
@@ -33,7 +33,11 @@ copied, edited, re-transcribed and rolled back through its revision history.
   unpacking the archive on the phone. The folder is synced at launch, so
   packs downloaded later are picked up too. (An access token wouldn't speed
   downloads up: GitHub serves public release files from its CDN the same
-  either way.)
+  either way.) The other way round works too, for a phone that can't reach
+  GitHub: copy a speech model's release `.tar.bz2` into the folder's `models`
+  subfolder (Settings → Speech → Model folder, with Advanced on; *Write README* puts the file names
+  and links there), and the app unpacks it in place of the download, then copies
+  the unpacked model into the folder for next time.
 - **Quick model switcher**: tap the model name (top left) to switch between
   models already on the phone, e.g. Auto: Western ↔ Auto: Asian + English.
 - **Background voices** (ear button, top bar; also in Settings and the
@@ -264,7 +268,7 @@ copied, edited, re-transcribed and rolled back through its revision history.
 - **Your edits are final**: editing or restoring a note marks it done, a
   transcription that finishes afterwards goes into the history behind your
   edit, and an empty result never replaces text.
-- **Dictionaries** (Settings → Dictionaries): your own words — names, jargon,
+- **Dictionaries** (Settings → Speech → Dictionaries): your own words — names, jargon,
   product names — kept in as many dictionaries as you like. Each can be
   turned on or off; open one to add, edit or delete words, or tick words and
   *Move to…* another dictionary. Words in enabled dictionaries are spelled

@@ -1,16 +1,35 @@
 """The speech models (EngineChoice.kt) and their download (ModelManager.kt)."""
 
+import os
 import shutil
 import tarfile
 import threading
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import paths
+from . import fetch, paths
 
 TRANSDUCER, WHISPER, SENSE_VOICE, AUTO = "transducer", "whisper", "sense_voice", "auto"
+
+#: Where the archives come from. A corporate network can block the release host
+#: while github.com itself works, so VOICEPAD_MODEL_BASE points the download at a
+#: mirror: an http(s) folder, or a file:// URL for a copy on the local disk. The
+#: file name inside it is the archive name, unchanged.
+DEFAULT_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
+
+
+def download_base() -> str:
+    base = os.environ.get("VOICEPAD_MODEL_BASE", "").strip()
+    return base.rstrip("/") if base else DEFAULT_BASE
+
+
+def mirrored(url: str) -> str:
+    """The same file from the mirror, by name. The speaker model and the VAD live
+    under different release folders than the archives, so a mirror serves all of
+    them flat: `<base>/<file name>`."""
+    base = os.environ.get("VOICEPAD_MODEL_BASE", "").strip().rstrip("/")
+    return f"{base}/{url.rsplit('/', 1)[-1]}" if base else url
 
 
 @dataclass(frozen=True)
@@ -29,7 +48,7 @@ class EngineChoice:
 
     @property
     def download_url(self) -> str:
-        return f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{self.archive}.tar.bz2"
+        return f"{download_base()}/{self.archive}.tar.bz2"
 
 
 PARAKEET_V3 = EngineChoice(
@@ -112,10 +131,8 @@ def _install_one(choice: EngineChoice, progress, cancel):
     target = directory(choice)
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
-    req = urllib.request.Request(choice.download_url, headers={"User-Agent": "VoicePad-Linux"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        total = int(resp.headers.get("Content-Length") or 0)
-        counted = _Counting(resp, total, progress)
+    with fetch.open_stream(choice.download_url) as resp:
+        counted = _Counting(resp, resp.total, progress)
         with tarfile.open(fileobj=counted, mode="r|bz2") as tar:
             for entry in tar:
                 if cancel is not None and cancel.is_set():
@@ -139,6 +156,6 @@ def ensure_vad() -> Path:
         return found
     target = paths.models_dir() / "silero_vad.onnx"
     tmp = target.with_suffix(".part")
-    urllib.request.urlretrieve(paths.VAD_URL, tmp)
+    fetch.download(mirrored(paths.VAD_URL), tmp)
     tmp.rename(target)
     return target

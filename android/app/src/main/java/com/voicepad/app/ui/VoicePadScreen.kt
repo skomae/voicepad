@@ -46,6 +46,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -56,6 +59,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteSearch
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,6 +110,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.voicepad.app.CaptureTuning
+import com.voicepad.app.data.NoteTime
+import com.voicepad.app.data.NoteWindow
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.foundation.lazy.itemsIndexed
 import com.voicepad.app.RecordingController
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.RecordingController.EngineStatus
@@ -123,7 +131,6 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val context = LocalContext.current
 
     var editingId by remember { mutableStateOf<String?>(null) }
-    var writeNoteOpen by remember { mutableStateOf(false) }
     /** Words an edit just introduced, offered for a dictionary. */
     var newWords by remember { mutableStateOf<List<String>?>(null) }
     var historyId by remember { mutableStateOf<String?>(null) }
@@ -168,13 +175,50 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     // a small way out. Everything else in this screen steps aside.
     val immersiveCaptions = state.captionView && state.captionOled && showLive && !searching
     val listState = rememberLazyListState()
+    // Only the last day is in the list at first; scrolling up adds six hours at a time.
+    val noteTimes = remember(visibleNotes) { visibleNotes.map { it.createdAt } }
+    var windowStart by rememberSaveable { mutableLongStateOf(NoteWindow.initialStart(noteTimes, System.currentTimeMillis())) }
+    val shownNotes = remember(visibleNotes, windowStart) { visibleNotes.filter { it.createdAt >= windowStart } }
+    val hasOlder = remember(noteTimes, windowStart) { NoteWindow.hasOlder(noteTimes, windowStart) }
     val needingText = visibleNotes.count { it.needsTranscription }
-    val itemCount = (if (needingText > 0) 1 else 0) +
-        visibleNotes.size + (if (showLive) 1 else 0)
+    val itemCount = (if (hasOlder) 1 else 0) + (if (needingText > 0) 1 else 0) +
+        shownNotes.size + (if (showLive) 1 else 0)
 
-    // Follow new notes and live text to the bottom, except while searching.
-    LaunchedEffect(visibleNotes.size, showLive, state.liveText, searching) {
+    // Follow new notes and live text to the bottom, except while searching. Keyed on the
+    // newest note, so earlier notes appearing above don't send the list to the end.
+    LaunchedEffect(shownNotes.lastOrNull()?.id, showLive, state.liveText, searching) {
         if (!searching && itemCount > 0) listState.animateScrollToItem(itemCount - 1)
+    }
+    // Near the top with more behind: add the next six hours. The note at the top of the
+    // screen keeps its place, so the earlier ones appear above it unnoticed. (Items are
+    // keyed, but when the "Earlier notes" header is the first item the list would anchor on
+    // it and stay at the top, loading everything, so the note is anchored by hand.)
+    var anchor by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(listState, searching, hasOlder, windowStart, noteTimes) {
+        if (searching || !hasOlder) return@LaunchedEffect
+        // Only after scrolling up: the list starts at the top for a moment before it
+        // jumps to the newest note, and that moment must not load anything.
+        snapshotFlow {
+            listState.firstVisibleItemIndex <= 2 && listState.layoutInfo.totalItemsCount > 0 &&
+                listState.lastScrolledBackward
+        }
+            .collect { nearTop ->
+                if (!nearTop || anchor != null) return@collect
+                val shownIds = shownNotes.mapTo(HashSet()) { it.id }
+                val top = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key in shownIds }
+                if (top != null) anchor = top.key as String to top.offset
+                windowStart = NoteWindow.extend(noteTimes, windowStart)
+            }
+    }
+    LaunchedEffect(shownNotes) {
+        val (id, offset) = anchor ?: return@LaunchedEffect
+        anchor = null
+        val index = shownNotes.indexOfFirst { it.id == id }
+        if (index < 0) return@LaunchedEffect
+        val before = (if (hasOlder) 1 else 0) + (if (needingText > 0) 1 else 0)
+        // A note partly off the top has a negative offset; one below the header a positive one.
+        listState.scrollToItem(before + index, maxOf(0, -offset))
+        if (offset > 0) listState.scrollBy(-offset.toFloat())
     }
 
     // Hide the search bar on the first scroll down and bring it back on scroll up.
@@ -223,6 +267,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
         NoteBubble(
             compact = compact,
             tapAction = state.noteTapAction,
+            swipeLeftAction = state.swipeLeftAction,
             note = note,
             engineStatus = state.engineStatus,
             polishing = note.id in finalPassState.polishing,
@@ -324,7 +369,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("New note") },
                                     leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                    onClick = { overflowOpen = false; writeNoteOpen = true },
+                                    onClick = {
+                                        overflowOpen = false
+                                        // Dictated into the live editor, not typed. While a recording
+                                        // is already running (the app records when it opens), lap it
+                                        // so the new note starts empty.
+                                        if (!controller.startLiveNote()) controller.splitLiveNote()
+                                    },
                                 )
                                 HorizontalDivider()
                                 if (compact) {
@@ -344,6 +395,12 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                         val next = CaptureTuning.entries[(state.captureTuning.ordinal + 1) % CaptureTuning.entries.size]
                                         controller.setCaptureTuning(next)
                                     },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy when done") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                    trailingIcon = { Switch(checked = state.copyWhenDone, onCheckedChange = null) },
+                                    onClick = { controller.setCopyWhenDone(!state.copyWhenDone) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Caption view") },
@@ -395,7 +452,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             KeyboardModeStrip(state)
           }
         },
-        bottomBar = { if (!immersiveCaptions) RecordBar(controller, state, compact) },
+        bottomBar = { if (!immersiveCaptions) RecordBar(controller, state, compact, pinnedNotes.size) { showPinned = true } },
     ) { padding ->
         if (immersiveCaptions) {
             CaptionStage(
@@ -449,14 +506,52 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                     }
                     return@LazyColumn
                 }
+                if (hasOlder) {
+                    item(key = "older") {
+                        Text(
+                            "Earlier notes\u2026",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline,
+                            textAlign = TextAlign.Center,
+                            // Tappable too, for a list too short to scroll.
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClickLabel = "Show earlier notes") {
+                                    windowStart = NoteWindow.extend(noteTimes, windowStart)
+                                }
+                                .padding(vertical = 8.dp),
+                        )
+                    }
+                }
                 if (needingText > 0) {
                     item(key = "retry-banner") {
                         RetryBanner(needingText, state.engineStatus, onRetryAll = controller::retryAll)
                     }
                 }
-                items(visibleNotes, key = { it.id }) { Bubble(it) }
+                val now = System.currentTimeMillis()
+                itemsIndexed(shownNotes, key = { _, note -> note.id }) { i, note ->
+                    // Inside the note's own item, so list positions (and scrolling to the end) don't change.
+                    val divider = NoteTime.divider(shownNotes.getOrNull(i - 1)?.createdAt, note.createdAt, now)
+                    if (divider != null) {
+                        Column {
+                            TimeDivider(divider)
+                            Spacer(Modifier.height(10.dp))
+                            Bubble(note)
+                        }
+                    } else {
+                        Bubble(note)
+                    }
+                }
                 if (showLive) {
-                    item(key = "live") { LiveBubble(state) }
+                    item(key = "live") {
+                        // Tap the words being transcribed to edit them while you keep talking.
+                        Box(
+                            Modifier.clickable(
+                                enabled = state.isRecording,
+                                onClickLabel = "Edit while recording",
+                            ) { controller.beginLiveEdit() },
+                        ) { LiveBubble(state) }
+                    }
                 }
             }
         }
@@ -479,18 +574,6 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 },
             )
         }
-    }
-    if (writeNoteOpen) {
-        EditNoteDialog(
-            initialText = "",
-            transformedText = null,
-            onDismiss = { writeNoteOpen = false },
-            onSave = { text ->
-                controller.writeNote(text)
-                writeNoteOpen = false
-            },
-            title = "New note",
-        )
     }
     newWords?.let { words ->
         SaveWordsDialog(words, controller.dictionaries, onDismiss = { newWords = null })
@@ -573,6 +656,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 items(archivedNotes, key = { "archived-" + it.id }) { Bubble(it) }
             }
         }
+    }
+    if (state.liveEditNoteId != null) {
+        LiveEditSheet(controller, state)
     }
     if (showExport) {
         ExportDialog(controller, onDismiss = { showExport = false })
@@ -930,3 +1016,15 @@ fun copyToClipboard(context: Context, text: String) {
 
 /** Used to keep bubbles from spanning the full width. */
 internal val BubbleStartInset = Modifier.fillMaxWidth().padding(start = 40.dp)
+
+/** A chat-style time line between notes ("12 min later", "Yesterday 9:12 AM"). */
+@Composable
+private fun TimeDivider(label: String) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.outline,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}

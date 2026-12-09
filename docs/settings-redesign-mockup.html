@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoicePad — Settings redesign proposal</title>
+<style>
+  :root{
+    --bg:#0B0B0E; --card:#15151A; --card2:#1B1B21; --line:#26262C;
+    --text:#ECECEF; --muted:#8B8B94; --accent:#E2C15A; --on:#3A3F4C;
+    --danger:#D06A6A;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:40px 24px;
+  }
+  h1{font-size:20px; font-weight:600; margin:0 0 6px}
+  .lead{color:var(--muted); max-width:1080px; margin:0 0 30px; font-size:14px}
+  .stage{display:flex; gap:26px; flex-wrap:wrap; align-items:flex-start}
+  .col{flex:1 1 300px; min-width:300px; max-width:340px}
+  .col h2{font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; margin:0 0 10px 4px}
+  .phone{
+    background:var(--bg); border:1px solid var(--line); border-radius:26px;
+    height:760px; display:flex; flex-direction:column; overflow:hidden;
+    box-shadow:0 20px 60px rgba(0,0,0,.5);
+  }
+  .head{padding:18px 18px 12px; border-bottom:1px solid var(--line)}
+  .head .title{font-size:18px; font-weight:600}
+  .search{
+    margin-top:12px; background:var(--card); border:1px solid var(--line);
+    border-radius:11px; padding:9px 12px; color:var(--muted); font-size:14px;
+    display:flex; align-items:center; gap:8px;
+  }
+  .search .mag{color:var(--muted); font-size:13px}
+  .search b{color:var(--text); font-weight:500}
+  .search .cur{color:var(--accent); border-left:1px solid var(--accent); padding-left:1px}
+  .scroll{flex:1; overflow:hidden; padding:10px 14px 20px}
+  .section{margin-top:14px}
+  .section:first-child{margin-top:6px}
+  .sec-title{font-size:11px; text-transform:uppercase; letter-spacing:.09em; color:var(--muted); font-weight:600; margin:0 6px 6px}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden}
+  .row{
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    padding:11px 14px; border-bottom:1px solid var(--line);
+  }
+  .row:last-child{border-bottom:none}
+  .row .t{font-size:14px}
+  .row .s{font-size:12px; color:var(--muted); margin-top:1px}
+  .val{color:var(--muted); font-size:13px; white-space:nowrap}
+  .val b{color:var(--text); font-weight:500}
+  .chev{color:var(--muted); font-size:15px; margin-left:2px}
+  .switch{width:40px; height:24px; border-radius:12px; background:var(--on); position:relative; flex:none}
+  .switch::after{content:""; position:absolute; top:2px; left:2px; width:20px; height:20px; border-radius:50%; background:#fff}
+  .switch.on{background:var(--accent)}
+  .switch.on::after{left:auto; right:2px; background:#1c1a10}
+  .chips{display:flex; flex-wrap:wrap; gap:6px; padding:10px 14px}
+  .chip{font-size:12px; padding:5px 11px; border-radius:999px; border:1px solid var(--line); color:var(--muted)}
+  .chip.on{border-color:var(--accent); color:var(--accent); background:rgba(226,193,90,.08)}
+  .note{padding:10px 14px; font-size:12px; color:var(--muted); border-top:1px solid var(--line)}
+  .note b{color:var(--accent); font-weight:500}
+  .adv{display:flex; align-items:center; justify-content:center; gap:6px; padding:14px; margin-top:14px; border:1px dashed var(--line); border-radius:14px; color:var(--accent); font-size:13px}
+  .hl{color:var(--accent); font-weight:500}
+  .dim .row{opacity:.25}
+  .danger{color:var(--danger)}
+  .legend{margin-top:34px; max-width:1080px}
+  .legend h2{font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 10px}
+  table{width:100%; border-collapse:collapse; font-size:13px}
+  th,td{text-align:left; padding:8px 12px; border-bottom:1px solid var(--line); vertical-align:top}
+  th{color:var(--muted); font-weight:600; text-transform:uppercase; font-size:11px; letter-spacing:.06em}
+  td.simple{color:var(--accent)}
+  td.adv{color:var(--muted)}
+</style>
+</head>
+<body>
+
+<h1>VoicePad · Settings redesign</h1>
+<p class="lead">Today the sheet is one flat scroll of ~26 rows. Proposal: group everything into seven categories, show a <b>Simple</b> default (the ~8 knobs a normal user touches) with everything else behind <b>Advanced</b>, and put a <b>search</b> field at the top of both views. Identical grouping either way, so search and muscle-memory work the same; Simple just hides the rows you don't need yet.</p>
+
+<div class="stage">
+
+  <!-- SIMPLE -->
+  <div class="col">
+    <h2>1 · Simple (default)</h2>
+    <div class="phone">
+      <div class="head">
+        <div class="title">Settings</div>
+        <div class="search"><span class="mag">⌕</span> Search settings</div>
+      </div>
+      <div class="scroll">
+
+        <div class="section">
+          <div class="sec-title">Language</div>
+          <div class="card">
+            <div class="chips">
+              <span class="chip on">Auto</span><span class="chip">English</span><span class="chip">中文</span><span class="chip">粵語</span><span class="chip">日本語</span><span class="chip">한국어</span>
+            </div>
+            <div class="note">Spoken language — pin one to stop a word from flipping the sentence.</div>
+            <div class="row"><div><div class="t">Translate to English automatically</div><div class="s">Plus pinyin for Mandarin</div></div><div class="switch on"></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Recording</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Auto-split</div><div class="s">New note after a pause</div></div><div class="val"><b>3 s of silence</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Record when app opens</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Copy transcript when done</div></div><div class="switch"></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Appearance</div>
+          <div class="card">
+            <div class="chips"><span class="chip on">System</span><span class="chip">Light</span><span class="chip">Dark</span></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Microphone</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Microphone</div><div class="s">Let the phone choose</div></div><div class="val"><b>Automatic</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="adv">⌕ Advanced settings ›</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADVANCED -->
+  <div class="col">
+    <h2>2 · Advanced (everything)</h2>
+    <div class="phone">
+      <div class="head">
+        <div class="title">Settings</div>
+        <div class="search"><span class="mag">⌕</span> Search settings</div>
+        <div style="margin-top:10px"><span class="chip on" style="font-size:11px">Show advanced</span></div>
+      </div>
+      <div class="scroll">
+
+        <div class="section">
+          <div class="sec-title">Language</div>
+          <div class="card">
+            <div class="chips"><span class="chip on">Auto</span><span class="chip">English</span><span class="chip">中文</span><span class="chip">粵語</span><span class="chip">日本語</span><span class="chip">한국어</span></div>
+            <div class="row"><div><div class="t">Translate to English automatically</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Stable language detection</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Fast live preview</div></div><div class="switch"></div></div>
+            <div class="row"><div><div class="t">Dictionaries</div><div class="s">Pinyin &amp; romanisation packs</div></div><div class="val"><b>2</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Recording</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Auto-split</div></div><div class="val"><b>3 s</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Record when app opens</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Copy transcript when done</div></div><div class="switch"></div></div>
+            <div class="row"><div><div class="t">Capture background voices</div></div><div class="switch"></div></div>
+            <div class="row"><div><div class="t">Separate speakers</div></div><div class="switch"></div></div>
+            <div class="row"><div><div class="t">Conversation mode when unfolded</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Tabletop layout when half-folded</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Tap a note to</div></div><div class="val"><b>Edit</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Rewriting · on-device LLM</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Keep the on-device LLM loaded</div></div><div class="switch on"></div></div>
+            <div class="row"><div><div class="t">Auto send</div></div><div class="val"><b>Off</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Prompts</div><div class="s">The two you send with</div></div><div class="val"><b>2</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Model</div></div><div class="val"><b>Recommended</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Models &amp; storage</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Transcription model</div></div><div class="val"><b>Auto: Asian + English</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Model folder</div><div class="s">Keep models across reinstalls</div></div><div class="val"><b>Download</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Model status</div></div><div class="val" style="color:var(--accent)"><b>Ready</b></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Display</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Caption view</div><div class="s">Large live captions</div></div><div class="switch"></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Device &amp; connections</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Type as a keyboard</div><div class="s">Send notes to a computer</div></div><div class="val"><b>Connected</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-title">Clean-up</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Delete “No speech detected” notes</div></div><div class="val"><b>Never</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Delete audio after</div></div><div class="val"><b>Immediately</b> <span class="chev">›</span></div></div>
+            <div class="row"><div><div class="t">Compress audio after</div></div><div class="val"><b>1 week</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- SEARCH -->
+  <div class="col">
+    <h2>3 · Search</h2>
+    <div class="phone">
+      <div class="head">
+        <div class="title">Settings</div>
+        <div class="search"><span class="mag">⌕</span> <b>silence<span class="cur">|</span></b></div>
+      </div>
+      <div class="scroll">
+
+        <div class="section">
+          <div class="sec-title">Recording</div>
+          <div class="card">
+            <div class="row"><div><div class="t">Auto-split</div><div class="s">New note after <span class="hl">silence</span></div></div><div class="val"><b>3 s</b> <span class="chev">›</span></div></div>
+          </div>
+        </div>
+
+        <div class="section dim">
+          <div class="sec-title">Language</div>
+          <div class="card"><div class="row"><div class="t">Spoken language</div><div class="switch on"></div></div></div>
+        </div>
+
+        <div class="note" style="margin-top:14px; background:var(--card); border:1px solid var(--line); border-radius:14px">
+          Live filter: only rows whose title or description contain the query stay; everything else dims away. Tapping a result opens its category — and if it's an advanced setting, flips that view on for you. <b>Search works from Simple too</b>, so a newcomer can find “tabletop” without ever knowing it's called Advanced.
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="legend">
+  <h2>Category map — what goes where</h2>
+  <table>
+    <tr><th>Category</th><th>Simple (default)</th><th>Advanced only</th></tr>
+    <tr><td><b>Language</b></td><td class="simple">Spoken language · Translate to English automatically</td><td class="adv">Stable language detection · Fast live preview · Dictionaries</td></tr>
+    <tr><td><b>Recording</b></td><td class="simple">Auto-split · Record when app opens · Copy transcript when done</td><td class="adv">Capture background voices · Separate speakers · Conversation mode when unfolded · Tabletop layout · Tap a note to</td></tr>
+    <tr><td><b>Appearance</b></td><td class="simple">Theme</td><td class="adv">—</td></tr>
+    <tr><td><b>Microphone</b></td><td class="simple">Microphone</td><td class="adv">—</td></tr>
+    <tr><td><b>Rewriting (LLM)</b></td><td class="simple">—</td><td class="adv">Keep LLM loaded · Auto send · Prompts · Model</td></tr>
+    <tr><td><b>Models &amp; storage</b></td><td class="simple">—</td><td class="adv">Transcription model · Model folder · Model status</td></tr>
+    <tr><td><b>Display</b></td><td class="simple">—</td><td class="adv">Caption view (+ size, refresh)</td></tr>
+    <tr><td><b>Device &amp; connections</b></td><td class="simple">—</td><td class="adv">Type as a keyboard (shown here only when available, or with its explanation when not)</td></tr>
+    <tr><td><b>Clean-up</b></td><td class="simple">—</td><td class="adv">Delete empty notes · Delete audio · Compress audio</td></tr>
+  </table>
+</div>
+
+</body>
+</html>

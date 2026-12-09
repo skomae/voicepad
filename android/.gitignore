@@ -11,3 +11,5 @@ app/.cxx/
 app/src/main/assets/silero_vad.onnx
 .kotlin/
 app/src/main/assets/zh_dict.dat
+# Kotlin Language Server cache
+kls_database.db

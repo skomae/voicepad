@@ -317,7 +317,8 @@ fun CaptionStage(
                     }
                 }
             }
-            GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = false)
+            // One glasses line per view: at the top here, at the bottom in OLED mode.
+            if (!oled) GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (hero == null && !oled) {
                     Text(
@@ -424,7 +425,7 @@ fun CaptionStage(
                     }
                 }
             }
-            GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = true)
+            if (oled) GlassesCaptionControl(state.captionGlasses, glassesStatus, connectGlasses, disconnectGlasses, connectGlasses, oled = true)
         }
     }
 }
