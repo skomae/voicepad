@@ -73,12 +73,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * A floating capsule drawn over other apps for Shizuku typing. While recording
- * it shows the live text, a bar draining toward the next auto-split, and two
- * actions — cut now (split) and stop; holding the cut and dragging picks the
- * split-silence seconds. When recording stops it collapses to a small "tap to
- * record" pill instead of disappearing. Tap the text to return to the app in
- * its live editor; drag the grip to move it. Needs "Display over other apps".
+ * A floating capsule drawn over other apps. Whether it shows is a setting
+ * (Off / While recording / Always); while recording it shows the live text
+ * and, when a translation is active, the translation beneath it, plus a bar
+ * draining toward the next auto-split and two actions — cut now (split) and
+ * stop; holding the cut and dragging picks the split-silence seconds. When
+ * recording stops, Always keeps a small "tap to record" pill; While recording
+ * removes the capsule. Tap the text to return to the app in its live editor;
+ * drag the grip to move it. Needs "Display over other apps".
  */
 object TypingBubble {
 
@@ -94,8 +96,10 @@ object TypingBubble {
         val recording: Boolean = false,
         val text: String = "",
         /**
-         * Conversation mode's translation of [text], shown as a second, smaller
-         * line under it; null/blank in note recording, which shows [text] alone.
+         * The translation of [text], shown as a second, smaller line under it;
+         * null/blank when there is none to show. Conversation mode's translation
+         * of the live turn, and — in note recording — the live translation when
+         * auto-translate is on and it differs from [text].
          */
         val translation: String? = null,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
@@ -370,7 +374,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             // be edited while the mic keeps running.
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
-            // In conversation mode a second, smaller line carries the translation.
+            // Under it, when there is one, the translation: a second, smaller line.
             val translation = ui.translation?.takeIf { it.isNotBlank() }
             Column(
                 Modifier
