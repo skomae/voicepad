@@ -4,9 +4,9 @@ class Voicepad < Formula
 
   desc "On-device voice notes in any terminal (sherpa-onnx, no cloud)"
   homepage "https://github.com/skomae/voicepad"
-  url "https://github.com/skomae/voicepad/archive/b2cf098561cc254e700ce671ac7311c22658a3d6.tar.gz"
-  sha256 "8231107088220562a8083eab37ad962b2947ee9d2549af12c3687607ae7dbfca"
-  version "0.2.0"
+  url "https://github.com/skomae/voicepad/archive/3cf8cae9b28b9f7dad90ec86dffe336343a559a2.tar.gz"
+  sha256 "295877c0dba9c3bce8d55b82a4d8b29ed1f3291e9148fca4cd228396764a364c"
+  version "0.2.1"
   # The app itself is not open source; the formula is.
   license any_of: ["LicenseRef-Proprietary"]
 
@@ -42,8 +42,8 @@ class Voicepad < Formula
     sha256 "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
   end
   resource "platformdirs" do
-    url "https://files.pythonhosted.org/packages/3b/e7/fc53dfd2f9469cce9be9c58385bdcdb5087e790c135c9dadd4cc8401bb3d/platformdirs-4.14.9-py3-none-any.whl"
-    sha256 "d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea"
+    url "https://files.pythonhosted.org/packages/30/d1/e53f93d1c9aa896c5ac3519fe96f159a04b7f2c141ffe44c5791014ea0ac/platformdirs-4.14.10-py3-none-any.whl"
+    sha256 "07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207"
   end
   resource "pluggy" do
     url "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl"
@@ -89,12 +89,12 @@ class Voicepad < Formula
         sha256 "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
       end
       resource "sherpa-onnx" do
-        url "https://files.pythonhosted.org/packages/13/3d/55d347a5c03d011a0da27abdc7387eee1863e8125a3531b8d453683685fd/sherpa_onnx-2.0.3-cp313-cp313-macosx_11_0_arm64.whl"
-        sha256 "5d8794b2ce86b5bc76f7e8a09ed13c174be5241b5f0428de76843c2739799b40"
+        url "https://files.pythonhosted.org/packages/37/65/86a158fb7f9b1b5722d9cc74b88b78a48eaa882c2c2ae8071d71120627a0/sherpa_onnx-2.0.4-cp313-cp313-macosx_11_0_arm64.whl"
+        sha256 "64f2aec8f62cc26ce3c70575325e87fe1ecbfc17d83ba07c3eaa426b7364e812"
       end
       resource "sherpa-onnx-core" do
-        url "https://files.pythonhosted.org/packages/f1/36/0c887684a033f6de0a5e3c0e7a244330fd1fb1a89a9917da70aff4ff6e59/sherpa_onnx_core-2.0.3-py3-none-macosx_11_0_arm64.whl"
-        sha256 "ca19ab0ae8c78b9a0a987ebd1aa69b73e3b7490733646e831db46260dab85316"
+        url "https://files.pythonhosted.org/packages/23/9b/28d6b76762ced68a3f90328b14117edece2e833f276526b4ef24a1d1197e/sherpa_onnx_core-2.0.4-py3-none-macosx_11_0_arm64.whl"
+        sha256 "e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d16b9a4f245244cfe9c18e4a"
       end
       resource "sounddevice" do
         url "https://files.pythonhosted.org/packages/b6/84/85e719d49cf98b2f406d9ac9c338892286c4448eb42ef0b2625ccf159616/sounddevice-0.5.6-py3-none-macosx_10_6_x86_64.macosx_10_6_universal2.whl"
@@ -115,12 +115,12 @@ class Voicepad < Formula
         sha256 "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
       end
       resource "sherpa-onnx" do
-        url "https://files.pythonhosted.org/packages/d2/1f/62e6698e0537dec7d6e8c013fa7a964580b62a92250ed8ecd33754642289/sherpa_onnx-2.0.3-cp313-cp313-macosx_10_15_x86_64.whl"
-        sha256 "08d75133ba566ced86f666a6897ddcd0fc0d3dec306af03002637ae6a6a07499"
+        url "https://files.pythonhosted.org/packages/bf/a3/14e160ce7be68f55d1c308393dea04832ebf97e506686e96be4351010537/sherpa_onnx-2.0.4-cp313-cp313-macosx_10_15_x86_64.whl"
+        sha256 "641a86769ebc0dfd21618952ed4e4d1688f37ea4aa786f8195cab17759d37d9c"
       end
       resource "sherpa-onnx-core" do
-        url "https://files.pythonhosted.org/packages/ac/41/adb2da4fc7c89da4e6dd93a6538a3612aa169af27972db0870e711e68e42/sherpa_onnx_core-2.0.3-py3-none-macosx_10_15_x86_64.whl"
-        sha256 "6a86b5dc271aca8aa69e8311cb6f1c0726cb6c0f94f1547b14e3eb9f9375c9fb"
+        url "https://files.pythonhosted.org/packages/45/a3/2f56430a1ee89285ff7777d340a1ea243cec3344e72d2c57b8987477fdb2/sherpa_onnx_core-2.0.4-py3-none-macosx_10_15_x86_64.whl"
+        sha256 "aa987e6d3bc75b09608cb15b77d6310f5ca68e20c0ed0fd47cf973b1b3f852ca"
       end
       resource "sounddevice" do
         url "https://files.pythonhosted.org/packages/b6/84/85e719d49cf98b2f406d9ac9c338892286c4448eb42ef0b2625ccf159616/sounddevice-0.5.6-py3-none-macosx_10_6_x86_64.macosx_10_6_universal2.whl"
@@ -136,12 +136,12 @@ class Voicepad < Formula
         sha256 "ae2b8285d0b4eed24739c3ca9ec0fa424a0247489c01e1d5fe2815a599e11d33"
       end
       resource "sherpa-onnx" do
-        url "https://files.pythonhosted.org/packages/47/9e/7db81e728ac053ec859844b0afab28b12d7b76ae4bc810d0472cf3736e94/sherpa_onnx-2.0.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
-        sha256 "e41466de65b2bded07f40963cdb53f96010fe04c307b27a4f9c4e538c4666326"
+        url "https://files.pythonhosted.org/packages/1d/98/85fec18177d519e7a78f5dfea45455334785c65a99017c4231559c0aaac4/sherpa_onnx-2.0.4-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
+        sha256 "e6d37cbc0c68f944e22dd920b26dcabf7a83c395ed05d99165c06ab8c1fc83e8"
       end
       resource "sherpa-onnx-core" do
-        url "https://files.pythonhosted.org/packages/c0/20/cff1fd963b27df73e7ebb7c40a5640d6932361b9223df6de72dffa637f44/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_aarch64.whl"
-        sha256 "6db4c9e70d49ba38f4cd54c121a05bb63b6085b42867216086144e445ac603c1"
+        url "https://files.pythonhosted.org/packages/5a/70/2f2e7e829a55e445dd63ab1833e4fdb7853f22eb35d165dff7175356ffec/sherpa_onnx_core-2.0.4-py3-none-manylinux2014_aarch64.whl"
+        sha256 "a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0"
       end
     end
     on_intel do
@@ -150,12 +150,12 @@ class Voicepad < Formula
         sha256 "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4"
       end
       resource "sherpa-onnx" do
-        url "https://files.pythonhosted.org/packages/e6/6c/635eaceef707b5c085d47e2cf86f639a84c7b94935bbf27e4b2666d388de/sherpa_onnx-2.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-        sha256 "fd9ae354b544781399efb3302d5a822627b8be3971ea7671198af490dbb38408"
+        url "https://files.pythonhosted.org/packages/6a/ca/f4ddeaa7ac802ff2097fa5535149ece68765334f6dc707d8e6373fe7a36e/sherpa_onnx-2.0.4-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+        sha256 "95bdde099e4dceb73d8579ee4a3840d0493522434345b80408f12cd1e2137079"
       end
       resource "sherpa-onnx-core" do
-        url "https://files.pythonhosted.org/packages/44/a8/339ae6e5edd700c0e3a5a5dbfa64136d186bf1c1c795295fab0df2b57bf7/sherpa_onnx_core-2.0.3-py3-none-manylinux2014_x86_64.whl"
-        sha256 "3c4e54ed9ac03ef8cc9b7340dc18a1203017bdd0e4ecc9923562560006d881e0"
+        url "https://files.pythonhosted.org/packages/eb/49/72fc824414b42d3f0729f9b6ed7f43c1c506b085b0f927f6217ebcbe6c02/sherpa_onnx_core-2.0.4-py3-none-manylinux2014_x86_64.whl"
+        sha256 "085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698"
       end
     end
   end
@@ -193,7 +193,7 @@ class Voicepad < Formula
   end
 
   test do
-    assert_match "0.2.0", shell_output("#{bin}/voicepad --version")
+    assert_match "0.2.1", shell_output("#{bin}/voicepad --version")
     # The terminal app, the speech engine and the bundled VAD all load.
     system libexec/"bin/python", "-c", <<~PY
       from voicepad import paths
