@@ -33,7 +33,11 @@ jobs:
         with:
           manifest-path: linux/cc.x0t.VoicePad.yml
           bundle: voicepad.flatpak
-          cache-key: flatpak-builder-${{ hashFiles('linux/cc.x0t.VoicePad.yml') }}
+          # Key on the source, not just the manifest: the `dir` source changes
+          # every commit, and a manifest-only key replays a cached Flatpak from
+          # an old commit — the smoke test then runs stale code (it failed on
+          # the typing backend long after that code had been fixed).
+          cache-key: flatpak-builder-${{ hashFiles('linux/**', '.github/workflows/linux-flatpak.yml') }}
 
       - name: Smoke test inside the Flatpak
         run: |
