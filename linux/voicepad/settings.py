@@ -95,6 +95,15 @@ class Settings:
     def paste_token(self, value: str):
         self._set("pasteRestoreToken", value)
 
+    @property
+    def waveform_style(self) -> str:
+        """\"spectrum\" (braille analyser) or \"level\" (simple VU bar)."""
+        return self._data.get("waveformStyle", "level")
+
+    @waveform_style.setter
+    def waveform_style(self, value: str):
+        self._set("waveformStyle", value)
+
     # Automatic clean-up, with the Android app's keys.
     def cleanup_age(self, action: str) -> "cleanup.AutoAge":
         return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), _CLEANUP_DEFAULTS[action])

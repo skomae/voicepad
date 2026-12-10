@@ -44,26 +44,38 @@ def _fmt_duration(seconds: float) -> str:
 
 
 class Waveform(Gtk.DrawingArea):
-    """A braille spectrum, like a Winamp analyser: each column is a frequency
-    band, its height in dots is that band's level in dB, green through amber to
-    red, with peak dots that fall back. The bands come from Session
-    (spectrum.py); this widget only draws them."""
+    """A visual voice level indicator. Two styles:
+    - "spectrum": braille spectrum analyser with frequency bands (the old one)
+    - "level": simple VU bar — height = current level, colour = green→yellow→red
+    """
 
     STEP = 33          # ms between repaints, about 30 fps
     HOLD_FALL = 0.02   # how far the peak dots drop per repaint
 
-    def __init__(self):
-        super().__init__(content_height=60, hexpand=True)
+    def __init__(self, style: str = "level"):
+        super().__init__(content_height=60 if style == "spectrum" else 24, hexpand=True)
+        self._style = style
+        self._level = 0.0
+        self._speech = False
         self._bands: list[float] = []
         self._hold: list[float] = []
         self.set_draw_func(self._draw)
         self._timer = None
 
+    def set_style(self, style: str):
+        """Switch between \"spectrum\" and \"level\" at runtime."""
+        self._style = style
+        self.set_content_height(60 if style == "spectrum" else 24)
+        self.stop()
+        self.start()
+
     def push(self, level: float, speech: bool):
-        """Kept for the listener signature; a spectrum does not need the level."""
+        """Called from the session callback with the RMS level and whether speech."""
+        self._level = level
+        self._speech = speech
 
     def set_bands(self, bands):
-        """Any thread: the latest spectrum, 0..1 per band."""
+        """Any thread: the latest spectrum, 0..1 per band (only used by \"spectrum\")."""
         self._bands = [float(v) for v in bands]
 
     def start(self):
@@ -77,20 +89,22 @@ class Waveform(Gtk.DrawingArea):
             GLib.source_remove(self._timer)
             self._timer = None
         self._bands, self._hold = [], []
+        self._level = 0.0
         self.queue_draw()
 
     def _advance(self):
-        if self._bands:
-            if len(self._hold) != len(self._bands):
-                self._hold = list(self._bands)
-            else:
-                self._hold = [max(v, h - self.HOLD_FALL) for v, h in zip(self._bands, self._hold)]
+        if self._style == "spectrum":
+            if self._bands:
+                if len(self._hold) != len(self._bands):
+                    self._hold = list(self._bands)
+                else:
+                    self._hold = [max(v, h - self.HOLD_FALL) for v, h in zip(self._bands, self._hold)]
         self.queue_draw()
         return True
 
+    # For spectrum style
     @staticmethod
     def _resample(values, count: int) -> list[float]:
-        """The bands as `count` columns (fewer bands than columns, or more)."""
         data = list(values)
         if not data:
             return [0.0] * count
@@ -105,28 +119,72 @@ class Waveform(Gtk.DrawingArea):
         return out
 
     def _draw(self, _area, cr, width, height):
-        # The plate: dark glass, so the dots read the same in light and dark themes.
+        if self._style == "spectrum":
+            self._draw_spectrum(cr, width, height)
+        else:
+            self._draw_level(cr, width, height)
+
+    def _draw_level(self, cr, width, height):
+        """Simple VU-style bar: a single bar whose height = level, green→yellow→red."""
+        if height < 1 or width < 1:
+            return
+        # Background: dark rounded plate
+        r = height / 2
+        cr.set_source_rgba(0.1, 0.1, 0.1, 0.6)
+        cr.move_to(r, 0)
+        cr.arc(width - r, 0, r, -1.5708, 0)
+        cr.arc(width - r, height, r, 0, 1.5708)
+        cr.arc(r, height, r, 1.5708, 3.14159)
+        cr.arc(r, 0, r, 3.14159, 4.71239)
+        cr.close_path()
+        cr.fill()
+
+        bar_h = max(2, int(height * self._level))
+        if bar_h < 1:
+            return
+        # Colour gradient: green → yellow → red
+        lvl = self._level
+        if lvl < 0.4:
+            r, g, b = lvl / 0.4 * 0.5, 0.7 + lvl / 0.4 * 0.3, 0.1
+        elif lvl < 0.7:
+            t = (lvl - 0.4) / 0.3
+            r, g, b = 0.5 + t * 0.5, 1.0 - t * 0.3, 0.1
+        else:
+            t = (lvl - 0.7) / 0.3
+            r, g, b = 1.0, 0.7 - t * 0.7, 0.1
+        cr.set_source_rgba(r, g, b, 0.9)
+        y = height - bar_h
+        cr.move_to(r, y)
+        cr.arc(width - r, y, r, -1.5708, 0)
+        cr.line_to(width, height - r)
+        cr.arc(width - r, height - bar_h, r, 0, 1.5708)
+        cr.arc(r, height - bar_h, r, 1.5708, 3.14159)
+        cr.close_path()
+        cr.fill()
+
+    def _draw_spectrum(self, cr, width, height):
+        """The full braille spectrum analyser."""
         cr.set_source_rgba(0.04, 0.05, 0.045, 1.0)
         cr.rectangle(0, 0, width, height)
         cr.fill()
         if not self._bands:
             return
-        rows = max(2, int(round(height / 14.0)))     # braille cells stacked up
+        rows = max(2, int(round(height / 14.0)))
         cell_h = height / rows
-        dx = cell_h / 4                               # dot pitch
-        cell_w = 2 * dx + dx * 0.5                    # two columns and a gap
+        dx = cell_h / 4
+        cell_w = 2 * dx + dx * 0.5
         cells = max(1, int((width - dx * 0.5) // cell_w))
         values = self._resample(self._bands, cells)
         holds = self._resample(self._hold, cells) if self._hold else [0.0] * cells
-        dots = rows * 4                               # dot rows per column
+        dots = rows * 4
         size = max(1.4, dx * 0.72)
         off, green, amber, red, peak = [], [], [], [], []
         for index, value in enumerate(values):
             x0 = index * cell_w + dx * 0.5
             lit = int(value * dots + 0.5)
-            for step in range(dots):                 # 0 is the bottom dot
-                row = rows - 1 - step // 4
-                y = row * cell_h + (3 - (step % 4) + 0.5) * dx
+            for step in range(dots):
+                row_n = rows - 1 - step // 4
+                y = row_n * cell_h + (3 - (step % 4) + 0.5) * dx
                 if step < lit:
                     bucket = green if step < dots * 0.62 else amber if step < dots * 0.9 else red
                 else:
@@ -135,8 +193,8 @@ class Waveform(Gtk.DrawingArea):
                 bucket.append((x0 + dx, y))
             held = int(holds[index] * dots)
             if held:
-                row = rows - 1 - min(dots - 1, held) // 4
-                y = row * cell_h + (3 - (min(dots - 1, held) % 4) + 0.5) * dx
+                row_n = rows - 1 - min(dots - 1, held) // 4
+                y = row_n * cell_h + (3 - (min(dots - 1, held) % 4) + 0.5) * dx
                 peak.append((x0, y))
                 peak.append((x0 + dx, y))
         for points, colour in ((off, (1.0, 1.0, 1.0, 0.07)),
@@ -321,7 +379,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         split_box.append(self.auto_button)
         row.set_end_widget(split_box)
         bottom.append(row)
-        self.waveform = Waveform()
+        self.waveform = Waveform(style=self.settings.waveform_style)
         bottom.append(self.waveform)
         self.state_label = Gtk.Label(label="Not recording", css_classes=["dim-label"])
         bottom.append(self.state_label)
@@ -719,12 +777,29 @@ class VoicePadWindow(Adw.ApplicationWindow):
         speak.add(sep)
         page.add(speak)
 
+        vis = Adw.PreferencesGroup(
+            title="Visualizer",
+            description="The animated bar that shows your voice level during recording.")
+        viz_labels = Gtk.StringList.new(["Level bar (simple)", "Spectrum analyser (detailed)"])
+        viz_row = Adw.ComboRow(title="Style", subtitle="How the microphone level is shown",
+                               model=viz_labels, subtitle_lines=0)
+        current = self.settings.waveform_style
+        viz_row.set_selected(0 if current == "level" else 1)
+        viz_row.connect("notify::selected", self._visualizer_changed)
+        vis.add(viz_row)
+        page.add(vis)
+
         dialog.add(page)
         dialog.present(self)
 
     def _cleanup_changed(self, row, _pspec, action):
         self.settings.set_cleanup_age(action, cleanup.AGES[row.get_selected()])
         self.run_cleanup()
+
+    def _visualizer_changed(self, row, _pspec):
+        style = "level" if row.get_selected() == 0 else "spectrum"
+        self.settings.waveform_style = style
+        self.waveform.set_style(style)
 
     # --- paste when done ----------------------------------------------------
 
