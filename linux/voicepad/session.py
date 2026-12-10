@@ -203,11 +203,12 @@ class Session:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._spectrum.reset()
-        # Reset gain per note using debug settings as baseline
+        # Reset gain per note: start high so quiet mics are heard immediately.
+        # The per-note learner in _finish tunes it down if the recording is loud.
         if self._settings is not None and self._settings.debug_max_gain:
-            self._gain = min(self._max_gain, self._settings.debug_max_gain * 0.5)
+            self._gain = min(self._max_gain, self._settings.debug_max_gain)
         else:
-            self._gain = max(1.0, self._max_gain * 0.3)
+            self._gain = self._max_gain
         audio = self.store.audio_path(note)
         if audio is None:  # new_note() always names a file, but the type says maybe
             raise RuntimeError("a new note has no audio file")
