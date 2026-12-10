@@ -310,15 +310,16 @@ class Session:
             speaking = self._detector.in_speech
             sample_now = rec.wav.samples
             now = time.monotonic()
+            # Debounce VAD so brief noise pops don't reset the split timer.
+            # Only sustained speech (>10 frames ~0.5s) counts for splitting.
             if speaking:
-                rec.last_voice_at = sample_now
-                self._last_speech_time = now
                 self._speech_debounce = getattr(self, "_speech_debounce", 0) + 1
             else:
                 self._speech_debounce = max(0, getattr(self, "_speech_debounce", 0) - 2)
-            # For auto-split: only count sustained speech (debounce > 10 frames = ~0.5s)
-            # so brief noise-triggered VAD activations don't reset the split timer.
             split_speech = self._speech_debounce > 10
+            if split_speech:
+                rec.last_voice_at = sample_now
+                self._last_speech_time = now
             self.listener.on_level(level, speaking)
             bands = self._spectrum.push(samples)
             if bands is not None:
