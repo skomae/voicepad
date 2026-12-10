@@ -4,9 +4,9 @@ class Voicepad < Formula
 
   desc "On-device voice notes in any terminal (sherpa-onnx, no cloud)"
   homepage "https://github.com/skomae/voicepad"
-  url "https://github.com/skomae/voicepad/archive/3cf8cae9b28b9f7dad90ec86dffe336343a559a2.tar.gz"
-  sha256 "295877c0dba9c3bce8d55b82a4d8b29ed1f3291e9148fca4cd228396764a364c"
-  version "0.2.1"
+  url "https://github.com/skomae/voicepad/archive/2e9e64cb984c2b785a8264f74237188493f3fc0e.tar.gz"
+  sha256 "aa0bdf34d8d7ead22a7ffc4fedd35780fe382fe24797a88f93d392d78b549cfe"
+  version "0.3.0"
   # The app itself is not open source; the formula is.
   license any_of: ["LicenseRef-Proprietary"]
 
@@ -193,7 +193,7 @@ class Voicepad < Formula
   end
 
   test do
-    assert_match "0.2.1", shell_output("#{bin}/voicepad --version")
+    assert_match "0.3.0", shell_output("#{bin}/voicepad --version")
     # The terminal app, the speech engine and the bundled VAD all load.
     system libexec/"bin/python", "-c", <<~PY
       from voicepad import paths
