@@ -382,7 +382,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         left_box.append(self.split_label)
         self.pin_toggle = Gtk.ToggleButton(icon_name="view-pin-symbolic", css_classes=["flat", "circular"],
                                            active=self._pin_filter,
-                                           tooltip_text="Show only pinned notes")
+                                           label="", tooltip_text="Show only pinned notes")
         self.pin_toggle.connect("toggled", self._toggle_pin_filter)
         left_box.append(self.pin_toggle)
         row.set_start_widget(left_box)
@@ -511,6 +511,11 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _toggle_pin_filter(self, button):
         self._pin_filter = button.get_active()
         self.refresh()
+
+    def _update_pin_label(self):
+        """Set the pin button label to the number of pinned notes."""
+        count = sum(1 for n in (self.store.all() if self.store else []) if n.get("pinned"))
+        self.pin_toggle.set_label(str(count) if count else "")
 
     def _toggle_separate_speakers(self, action, value):
         action.set_state(value)
@@ -974,6 +979,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                        "Pauses split it into sentences; nothing leaves the device.")
         if at_bottom and not self.query:
             GLib.idle_add(self._scroll_to_bottom)
+        self._update_pin_label()
 
     @staticmethod
     def _when_text(n: dict) -> str:
