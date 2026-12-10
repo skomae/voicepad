@@ -253,6 +253,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.part = 0
         self.engine_state = ("loading", 0.0, "")
         self.query = ""
+        self._pin_filter = False
         self.player = Player(lambda: GLib.idle_add(self.refresh))
         self.mic = Microphone(self._on_frames, lambda msg: GLib.idle_add(self._mic_failed, msg))
         self.typist = Typist(lambda: self.settings.paste_token,
@@ -361,8 +362,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
         row = Gtk.CenterBox()
+        left_box = Gtk.Box(spacing=2)
         self.split_label = Gtk.Label(label="", css_classes=["split-timer"], xalign=0)
-        row.set_start_widget(self.split_label)
+        left_box.append(self.split_label)
+        self.pin_toggle = Gtk.ToggleButton(icon_name="view-pin-symbolic", css_classes=["flat", "circular"],
+                                           active=self._pin_filter,
+                                           tooltip_text="Show only pinned notes")
+        self.pin_toggle.connect("toggled", self._toggle_pin_filter)
+        left_box.append(self.pin_toggle)
+        row.set_start_widget(left_box)
         self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
         self.record_button.connect("clicked", lambda *_: self.toggle_recording())
         row.set_center_widget(self.record_button)
@@ -484,6 +492,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _toggle_setting(self, action, value, attr):
         action.set_state(value)
         setattr(self.settings, attr, value.get_boolean())
+
+    def _toggle_pin_filter(self, button):
+        self._pin_filter = button.get_active()
+        self.refresh()
 
     def _toggle_separate_speakers(self, action, value):
         action.set_state(value)
@@ -907,7 +919,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.list_box.remove(child)
             child = nxt
         notes = self.store.all()
-        notes.sort(key=lambda n: (not n.get("pinned"), n["createdAt"] if not n.get("pinned") else -(n.get("pinnedAt") or 0)))
+        if self._pin_filter:
+            notes = [n for n in notes if n.get("pinned")]
+        notes.sort(key=lambda n: n["createdAt"])
         shown = 0
         group = None
         for n in notes:

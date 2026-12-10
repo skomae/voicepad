@@ -520,9 +520,7 @@ class VoicepadApp(App):
         notes = [n for n in self.store.all() if n.get("status") != RECORDING or n["id"] == self._current_id()]
         if self._filter:
             notes = [n for n in notes if self._filter in current_text(n).lower()]
-        pinned = sorted((n for n in notes if n.get("pinned")), key=lambda n: n.get("pinnedAt") or 0, reverse=True)
-        rest = sorted((n for n in notes if not n.get("pinned")), key=lambda n: n["createdAt"], reverse=True)
-        return pinned + rest
+        return sorted(notes, key=lambda n: n["createdAt"], reverse=True)
 
     def _refresh_list(self):
         assert self.store is not None
@@ -544,26 +542,19 @@ class VoicepadApp(App):
             view.append(item)
             self._rows.append(None)
             return
-        pinned = [n for n in notes if n.get("pinned")]
-        rest = [n for n in notes if not n.get("pinned")]
         wanted_index = 0
-        for group, label in ((pinned, "Pinned"), (rest, None)):
-            last_day = None
-            for note in group:
-                if label == "Pinned" and note is group[0]:
-                    view.append(ListItem(Label("[b]Pinned[/]", markup=True), disabled=True))
-                    self._rows.append(None)
-                if label is None:
-                    day = dates.day_label(note["createdAt"])
-                    if day != last_day:
-                        last_day = day
-                        view.append(ListItem(Label(f"[b]{escape(day)}[/]", markup=True), disabled=True))
-                        self._rows.append(None)
-                row = self._note_row(note)
-                if note["id"] == self._selected or (self._selected is None and note["id"] == self._current_id()):
-                    wanted_index = len(self._rows)
-                view.append(ListItem(Label(row, markup=True)))
-                self._rows.append(note["id"])
+        last_day = None
+        for note in notes:
+            day = dates.day_label(note["createdAt"])
+            if day != last_day:
+                last_day = day
+                view.append(ListItem(Label(f"[b]{escape(day)}[/]", markup=True), disabled=True))
+                self._rows.append(None)
+            row = self._note_row(note)
+            if note["id"] == self._selected or (self._selected is None and note["id"] == self._current_id()):
+                wanted_index = len(self._rows)
+            view.append(ListItem(Label(row, markup=True)))
+            self._rows.append(note["id"])
         if not any(self._rows):
             return
         try:
