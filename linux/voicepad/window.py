@@ -33,6 +33,7 @@ CSS = """
 .toggle-on { background: @accent_bg_color; color: @accent_fg_color; }
 .toggle-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
 .elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
+.split-timer { font-variant-numeric: tabular-nums; font-size: 0.9em; opacity: 0.7; }
 .day-divider { font-size: 0.85em; font-weight: bold; opacity: 0.75; }
 """
 
@@ -253,17 +254,13 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
         header.pack_end(self.search_button)
 
-        # One click to tell voices apart, and its state is visible from the
-        # accent colour, like the paste button.
-        self.speaker_button = Gtk.ToggleButton(icon_name="system-users-symbolic",
-                                               active=self.settings.separate_speakers)
-        self.speaker_button.connect("toggled", self._speaker_toggled)
-        self._style_speaker_button(self.settings.separate_speakers)
-        header.pack_end(self.speaker_button)
-
+        # One click to paste into the app you're using — visible from the
+        # accent colour when it's on, so you know a note just spoken will
+        # appear where you're typing. The first click explains the one-time
+        # Remote Desktop permission; every toggle after that is instant.
         self.paste_button = Gtk.ToggleButton(icon_name="edit-paste-symbolic", active=self.settings.paste_when_done,
-                                             tooltip_text="Paste when done: type each finished note "
-                                                          "into the app you're using")
+                                             tooltip_text="Paste into app: type each finished note "
+                                                          "into the window you're using")
         self.paste_button.connect("toggled", self._toggle_paste)
         self.paste_button.connect("notify::active", lambda *_: self._update_paste_button())
         self._update_paste_button()
@@ -306,8 +303,12 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
         row = Gtk.CenterBox()
+        left_box = Gtk.Box(spacing=6)
         self.elapsed = Gtk.Label(label="", css_classes=["elapsed"], width_chars=7, xalign=0)
-        row.set_start_widget(self.elapsed)
+        left_box.append(self.elapsed)
+        self.split_label = Gtk.Label(label="", css_classes=["split-timer"], xalign=0)
+        left_box.append(self.split_label)
+        row.set_start_widget(left_box)
         self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
         self.record_button.connect("clicked", lambda *_: self.toggle_recording())
         row.set_center_widget(self.record_button)
@@ -434,42 +435,22 @@ class VoicePadWindow(Adw.ApplicationWindow):
         action.set_state(value)
         self._apply_separate_speakers(value.get_boolean())
 
-    def _speaker_toggled(self, button):
-        self._apply_separate_speakers(button.get_active())
-
     def _apply_separate_speakers(self, on: bool):
-        """Persists the setting and tells the session; the toolbar button, the
-        menu checkbox and the Preferences switch all follow it. Nothing is
-        labelled in a note already being recorded: it applies from the next one."""
+        """Persists the setting and tells the session; the menu checkbox and the
+        Preferences switch both follow it. Nothing is labelled in a note already
+        being recorded: it applies from the next one."""
         if on == self.settings.separate_speakers:
             return
         self.settings.separate_speakers = on
         self.session.set_separate_speakers(on)
-        self._sync_speaker_controls()
+        action = self.lookup_action("separate-speakers")
+        if action is not None and action.get_state().get_boolean() != on:
+            action.set_state(GLib.Variant.new_boolean(on))
         self.toast("Separate speakers: on. Applies from the next note" if on
                    else "Separate speakers: off")
 
     def _speakers_switched(self, switch, _pspec):
         self._apply_separate_speakers(switch.get_active())
-
-    def _sync_speaker_controls(self):
-        on = self.settings.separate_speakers
-        if self.speaker_button.get_active() != on:
-            self.speaker_button.set_active(on)  # no loop: _apply returns when they're equal
-        self._style_speaker_button(on)
-        action = self.lookup_action("separate-speakers")
-        if action is not None and action.get_state().get_boolean() != on:
-            action.set_state(GLib.Variant.new_boolean(on))
-
-    def _style_speaker_button(self, on: bool):
-        if on:
-            self.speaker_button.add_css_class("toggle-on")
-            self.speaker_button.set_tooltip_text("Separate speakers is ON: new notes are labelled "
-                                                 "Speaker 1, Speaker 2… Click to turn off.")
-        else:
-            self.speaker_button.remove_css_class("toggle-on")
-            self.speaker_button.set_tooltip_text("Separate speakers is off. Click to tell voices apart "
-                                                 "in new notes (downloads a 28 MB voice model once).")
 
     def _model_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -599,6 +580,20 @@ class VoicePadWindow(Adw.ApplicationWindow):
                 label = self._recording_label()
                 if self.state_label.get_label() != label:
                     self.state_label.set_label(label)
+                # Auto-split countdown
+                remaining = self.session.seconds_to_split()
+                if remaining is not None and remaining > 0:
+                    secs = max(0, int(remaining + 0.5))
+                    if secs >= 60:
+                        self.split_label.set_label(f"split {secs // 60}:{secs % 60:02d}")
+                    else:
+                        self.split_label.set_label(f"split {secs}s")
+                else:
+                    self.split_label.set_label("")
+            else:
+                self.split_label.set_label("")
+        else:
+            self.split_label.set_label("")
         return True
 
     def _preview_tick(self):
@@ -786,12 +781,12 @@ class VoicePadWindow(Adw.ApplicationWindow):
         """Accent colour while on, plain while off, so the state is visible at a glance."""
         if self.paste_button.get_active():
             self.paste_button.add_css_class("toggle-on")
-            self.paste_button.set_tooltip_text("Paste when done is ON: finished notes are typed into "
-                                               "the app you're using. Click to turn off.")
+            self.paste_button.set_tooltip_text("Paste into app is ON: each finished note is typed "
+                                               "into the window you're using. Click to turn off.")
         else:
             self.paste_button.remove_css_class("toggle-on")
-            self.paste_button.set_tooltip_text("Paste when done is off. Click to type each finished "
-                                               "note into the app you're using.")
+            self.paste_button.set_tooltip_text("Paste into app is off. Click to type each finished "
+                                               "note into the window you're using.")
 
     def _paste_connected(self, error):
         if error:
