@@ -109,19 +109,29 @@ class GstSource(Source):
 
 class ParecSource(Source):
     """Linux without PyGObject: `parec` from pipewire-pulse, resampling in the
-    server to 16 kHz mono float."""
+    server to 16 kHz mono float.
+
+    Monitors pipe health: if no data arrives for 60 seconds (pipe stalled,
+    PipeWire suspended, parec hung) it restarts the process.
+    """
 
     ARGS = ["--raw", "--format=float32le", f"--rate={SAMPLE_RATE}", "--channels=1", "--latency-msec=50"]
+    READ_TIMEOUT = 5        # seconds for select on the pipe
+    HEARTBEAT_SILENCE = 60  # seconds with no data before restarting
 
     def __init__(self, on_frames: Frames, on_error: Error):
         self._on_frames, self._on_error = on_frames, on_error
         self._proc: subprocess.Popen | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._last_data: float = 0.0
 
     def start(self):
         if self._proc is not None:
             return
+        self._spawn()
+
+    def _spawn(self):
         parec = shutil.which("parec")
         if parec is None:
             self._on_error("parec is not installed (install pipewire-pulse or use the Flatpak)")
@@ -133,23 +143,42 @@ class ParecSource(Source):
         except OSError as e:
             self._on_error(f"Could not start parec: {e}")
             return
-        self._thread = threading.Thread(target=self._run, name="parec", daemon=True)
-        self._thread.start()
+        self._last_data = time.monotonic()
+        self._stop.clear()
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._run, name="parec", daemon=True)
+            self._thread.start()
 
     def _run(self):
+        import select
+
         assert self._proc and self._proc.stdout
         size = BLOCK * 4
+        fd = self._proc.stdout.fileno()
         while not self._stop.is_set():
-            data = self._proc.stdout.read(size)
+            ready, _, _ = select.select([fd], [], [], self.READ_TIMEOUT)
+            if not ready:
+                # Nothing from parec for READ_TIMEOUT seconds: check watchdog.
+                if time.monotonic() - self._last_data >= self.HEARTBEAT_SILENCE:
+                    self._on_error("parec stalled — restarting")
+                    self._restart()
+                    return
+                continue
+            data = os.read(fd, size)
             if not data:
                 break
             if len(data) % 4:
                 continue
+            self._last_data = time.monotonic()
             self._on_frames(np.frombuffer(data, dtype="<f4").copy())
         self._stop.set()
 
-    def stop(self):
-        self._stop.set()
+    def _restart(self):
+        self._kill()
+        if not self._stop.is_set():
+            self._spawn()
+
+    def _kill(self):
         proc = self._proc
         self._proc = None
         if proc is None:
@@ -158,7 +187,15 @@ class ParecSource(Source):
             proc.terminate()
             proc.wait(timeout=2)
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                proc.kill()
+                proc.wait(timeout=1)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def stop(self):
+        self._stop.set()
+        self._kill()
 
     @property
     def running(self) -> bool:

@@ -1,7 +1,8 @@
 """Notes and their audio: the Note.kt / NoteStore.kt schema and WavFile.kt.
 
-notes.json (with notes.json.bak) holds the same fields the Android app writes,
-so a notes file moves between the two; audio is 16 kHz mono 16-bit WAV.
+One JSON file per day under `notes/` (e.g. `notes/20261209.json`, with
+`notes/20261209.json.bak` as crash backup).  The Android app keeps a single
+`notes.json` — the first run migrates it to day files.
 """
 
 import datetime
@@ -26,7 +27,7 @@ def now_ms() -> int:
 
 def timestamp_ms(value) -> int:
     """A moment in ms. VoicePad's notes store an int; the Mac app stores an ISO
-    8601 string, and a notes.json from either may be opened by the other, so
+    8601 string, and a notes file from either may be opened by the other, so
     both kinds of value are accepted (anything else counts as the epoch)."""
     if isinstance(value, bool) or value is None:
         return 0
@@ -73,33 +74,126 @@ def current_text(note: dict) -> str:
     return revs[-1]["text"] if revs else ""
 
 
+def _day_key(ms: int) -> str:
+    """YYYYMMDD from a millisecond timestamp."""
+    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).strftime("%Y%m%d")
+
+
 class NoteStore:
-    """Every change is written to disk at once (atomically), so after a crash
-    `recover_after_restart` knows which recordings still need text."""
+    """One JSON file per day under `notes/` (e.g. `notes/20261209.json`).
+
+    Each file is a JSON array of notes created that day, with a `.bak` sibling
+    as crash backup.  Writes are debounced: rapid updates coalesce into one
+    disk write every 2 seconds at most, so a fast dictation session doesn't
+    hammer the file system.
+    """
+
+    SAVE_DEBOUNCE = 2.0  # seconds
 
     def __init__(self, base: Path | None = None):
         self.base = base or paths.data_dir()
-        self.index = self.base / "notes.json"
+        self._notes_dir = self.base / "notes"
         self.recordings = self.base / "recordings"
         self.recordings.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._migrate_old_notes()
+        self._notes_dir.mkdir(parents=True, exist_ok=True)
         self._notes: list[dict] = self._load()
+        self._dirty_days: set[str] = set()
+        self._save_timer: float = 0.0
+
+    # ------------------------------------------------------------------
+    # migration from a monolithic notes.json
+    # ------------------------------------------------------------------
+
+    def _migrate_old_notes(self):
+        """If `notes.json` still exists (from an older version or Android),
+        split it into day files and remove it."""
+        old = self.base / "notes.json"
+        if not old.exists() or self._notes_dir.exists() and any(self._notes_dir.iterdir()):
+            return
+        try:
+            notes = json.loads(old.read_text())
+            notes = [_readable(n) for n in notes if isinstance(n, dict) and n.get("id")]
+        except (OSError, ValueError):
+            return
+        self._notes_dir.mkdir(parents=True, exist_ok=True)
+        by_day: dict[str, list[dict]] = {}
+        for n in notes:
+            by_day.setdefault(_day_key(n["createdAt"]), []).append(n)
+        for day, day_notes in by_day.items():
+            p = self._notes_dir / f"{day}.json"
+            p.write_text(json.dumps(day_notes, ensure_ascii=False, indent=2))
+        # Keep the old file around, renamed to notes.json.deprecated, so a
+        # rollback still works.
+        bak = self.base / "notes.json.deprecated"
+        os.replace(old, bak)
+        # Also clean up old .bak if present.
+        (self.base / "notes.json.bak").unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------
+    # load / save
+    # ------------------------------------------------------------------
 
     def _load(self) -> list[dict]:
-        for f in (self.index, self.index.with_name("notes.json.bak")):
-            try:
-                notes = json.loads(f.read_text())
-                return [_readable(n) for n in notes if isinstance(n, dict) and n.get("id")]
-            except (OSError, ValueError):
+        if not self._notes_dir.exists():
+            return []
+        out = []
+        for f in sorted(self._notes_dir.glob("*.json")):
+            if f.name.endswith(".bak.json") or f.name.count(".") > 1:
                 continue
-        return []
+            try:
+                day_notes = json.loads(f.read_text())
+                out.extend(_readable(n) for n in day_notes if isinstance(n, dict) and n.get("id"))
+            except (OSError, ValueError):
+                # Try the .bak sibling
+                bak = f.with_name(f.name + ".bak")
+                if bak.exists():
+                    try:
+                        day_notes = json.loads(bak.read_text())
+                        out.extend(_readable(n) for n in day_notes if isinstance(n, dict) and n.get("id"))
+                    except (OSError, ValueError):
+                        pass
+        return out
 
     def _save(self):
-        tmp = self.index.with_name("notes.json.tmp")
-        tmp.write_text(json.dumps(self._notes, ensure_ascii=False, indent=2))
-        if self.index.exists():
-            os.replace(self.index, self.index.with_name("notes.json.bak"))
-        os.replace(tmp, self.index)
+        # Caller holds _lock. Debounced: writes only dirty-day files.
+        now = time.monotonic()
+        if now - self._save_timer < self.SAVE_DEBOUNCE:
+            return
+        self._save_timer = now
+        self._flush_dirty()
+
+    def _save_now(self):
+        """Forces a write immediately (close, recover). Caller holds _lock."""
+        self._flush_dirty()
+        self._save_timer = time.monotonic()
+
+    def _flush_dirty(self):
+        """Write every day that has changed since the last save."""
+        if not self._dirty_days:
+            return
+        by_day: dict[str, list[dict]] = {}
+        for n in self._notes:
+            by_day.setdefault(_day_key(n["createdAt"]), []).append(n)
+        for day in self._dirty_days:
+            p = self._notes_dir / f"{day}.json"
+            day_notes = by_day.get(day, [])
+            if day_notes:
+                tmp = p.with_name(f"{day}.json.tmp")
+                tmp.write_text(json.dumps(day_notes, ensure_ascii=False, indent=2))
+                if p.exists():
+                    os.replace(p, p.with_name(f"{day}.json.bak"))
+                os.replace(tmp, p)
+            else:
+                # No notes left for this day: remove the file.
+                p.unlink(missing_ok=True)
+                (p.with_name(f"{day}.json.bak")).unlink(missing_ok=True)
+        self._dirty_days.clear()
+
+    # ------------------------------------------------------------------
+    # public API
+    # ------------------------------------------------------------------
 
     def all(self) -> list[dict]:
         with self._lock:
@@ -112,6 +206,7 @@ class NoteStore:
     def add(self, note: dict):
         with self._lock:
             self._notes.append(note)
+            self._dirty_days.add(_day_key(note["createdAt"]))
             self._save()
 
     def update(self, nid: str, **fields):
@@ -119,6 +214,8 @@ class NoteStore:
             for n in self._notes:
                 if n["id"] == nid:
                     n.update(fields)
+                    self._dirty_days.add(_day_key(n["createdAt"]))
+                    break
             self._save()
 
     def add_revision(self, nid: str, text: str, source: str, engine: str | None = None, language: str | None = None):
@@ -133,13 +230,19 @@ class NoteStore:
                         })
                     if source in ("EDIT", "RESTORE"):
                         n.update(status=DONE, lastError=None, partialText=None)
+                    self._dirty_days.add(_day_key(n["createdAt"]))
+                    break
             self._save()
 
     def delete(self, nid: str):
         with self._lock:
             for n in self._notes:
-                if n["id"] == nid and n.get("audioFileName"):
-                    (self.recordings / n["audioFileName"]).unlink(missing_ok=True)
+                if n["id"] == nid:
+                    day = _day_key(n["createdAt"])
+                    if n.get("audioFileName"):
+                        (self.recordings / n["audioFileName"]).unlink(missing_ok=True)
+                    self._dirty_days.add(day)
+                    break
             self._notes = [n for n in self._notes if n["id"] != nid]
             self._save()
 
@@ -150,6 +253,8 @@ class NoteStore:
                 if n["id"] == nid and n.get("audioFileName"):
                     (self.recordings / n["audioFileName"]).unlink(missing_ok=True)
                     n["audioFileName"] = None
+                    self._dirty_days.add(_day_key(n["createdAt"]))
+                    break
             self._save()
 
     def audio_path(self, note: dict) -> Path | None:
@@ -171,7 +276,8 @@ class NoteStore:
                     n["status"] = PENDING
                 if n.get("status") in (PENDING, FAILED) and n.get("attempts", 0) < 3:
                     todo.append(n["id"])
-            self._save()
+                self._dirty_days.add(_day_key(n["createdAt"]))
+            self._save_now()
         return todo
 
 
@@ -186,26 +292,23 @@ def _header(data_bytes: int) -> bytes:
 
 
 class WavWriter:
-    """Appends 16-bit samples, rewriting the header every few seconds so a crash
-    leaves a playable file (repair_wav fixes the rest)."""
-
-    CHECKPOINT = SAMPLE_RATE * 5
+    """Appends 16-bit samples, rewriting the header at close (repair_wav
+    fixes any header left behind by a crash)."""
 
     def __init__(self, path: Path):
         self.path = path
         self._f = open(path, "wb")
         self._f.write(_header(0))
         self.samples = 0
-        self._since_checkpoint = 0
 
     def write(self, samples: np.ndarray):
         pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
         self._f.write(pcm.tobytes())
         self.samples += pcm.size
-        self._since_checkpoint += pcm.size
-        if self._since_checkpoint >= self.CHECKPOINT:
-            self._since_checkpoint = 0
-            self._patch()
+
+    def close(self):
+        self._patch()
+        self._f.close()
 
     def _patch(self):
         self._f.flush()
@@ -214,10 +317,6 @@ class WavWriter:
         self._f.write(_header(self.samples * 2))
         self._f.seek(pos)
         self._f.flush()
-
-    def close(self):
-        self._patch()
-        self._f.close()
 
 
 def repair_wav(path: Path) -> int:
