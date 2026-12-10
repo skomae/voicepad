@@ -7,10 +7,11 @@ pipeline lands here too. Only the UI and the microphone source are different:
     voicepad --tui                 # listen from the microphone
     voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
 
-Keys: space listen/stop, n split, c copy, a auto-copy, p pin, s speakers, v type
-into the app, r transcribe again, / search, q quit. Callbacks arrive on the ASR
-and microphone threads, so they only write to `_State`; a timer paints it on the
-UI thread.
+Keys: space listen/stop, n split, c copy, A auto-copy, V paste into app, T
+split after…, E edit, p pin, s speakers, r transcribe again, / search, q quit.
+The four keys with unintended consequences are capitals, so a stray lowercase
+press cannot fire them. Callbacks arrive on the ASR and microphone threads, so
+they only write to `_State`; a timer paints it on the UI thread.
 """
 
 import textwrap
@@ -275,10 +276,13 @@ class VoicepadApp(App):
         Binding("space", "toggle_record", "Listen"),
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
-        Binding("a", "toggle_autocopy", "Auto-copy"),
-        Binding("v", "toggle_type", "Into app"),
-        Binding("t", "split_timing", "Split after…"),
-        Binding("e", "edit_note", "Edit"),
+        # The four keys that can have unintended consequences are capitals:
+        # auto-copy, pasting into the focused app, the split timing and the
+        # editor must not fire from a stray lowercase press.
+        Binding("A", "toggle_autocopy", "Auto-copy"),
+        Binding("V", "toggle_type", "Paste into app"),
+        Binding("T", "split_timing", "Split after…"),
+        Binding("E", "edit_note", "Edit"),
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
         Binding("r", "retranscribe", "Again", show=False),
@@ -744,13 +748,15 @@ class VoicepadApp(App):
         """The same setting the desktop window's paste toggle uses."""
         on = not self.settings.paste_when_done
         self.settings.paste_when_done = on
-        if not on:
-            self.say("Type into app: off")
-            return
-        # Turning it on must not dump a note that already finished into another app.
-        self._typed.update(self._fresh_audio)
-        self.say("Type into app: on · click into the app you're dictating into; "
-                 "the mic keeps recording and the finished note is typed there")
+        if on:
+            # Turning it on must not dump a note that already finished into another app.
+            self._typed.update(self._fresh_audio)
+            self.say("Paste into app: on · click into the app you're dictating into; "
+                     "the mic keeps recording and the finished note is typed there")
+        else:
+            self.say("Paste into app: off")
+        self._refresh_header()
+        self._refresh_status()
 
     def action_edit_note(self):
         """Edits the shown note in $EDITOR, then offers the new words for the dictionary."""
@@ -822,8 +828,11 @@ class VoicepadApp(App):
         self._refresh_status()
 
     def _refresh_header(self):
-        """The top bar says whether finished notes go to the clipboard by themselves."""
-        self.sub_title = "auto-copy on" if self.settings.copy_when_done else "auto-copy off"
+        """The top bar always shows both delivery settings, so neither auto-copy
+        nor paste-into-app is a state you have to remember to check."""
+        copy = "auto-copy on" if self.settings.copy_when_done else "auto-copy off"
+        paste = "paste into app on" if self.settings.paste_when_done else "paste into app off"
+        self.sub_title = f"{copy} · {paste}"
 
     def action_copy_note(self):
         note = self._shown_note()

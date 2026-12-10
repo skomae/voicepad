@@ -202,6 +202,27 @@ class AudioRecorder {
         startCapture(openRecord())
     }
 
+    /**
+     * Rebuilds the open microphone without ending the recording: the file and
+     * its positions carry on. A watchdog calls this when Android stops
+     * delivering audio from an AudioRecord that still claims to be running —
+     * only a new AudioRecord brings the stream back.
+     */
+    fun restartCapture() {
+        if (!isRunning || isPaused) return
+        stopCapture()
+        var fresh: AudioRecord? = null
+        try {
+            fresh = openRecord()
+            startCapture(fresh)
+            captureError = null
+        } catch (e: Throwable) {
+            runCatching { fresh?.release() }
+            captureError = "The microphone stopped delivering audio and could not be restarted: " +
+                (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     /** The microphone is closed for now; the recording, its file and its positions carry on. */
     @Volatile var isPaused = false
         private set
@@ -431,7 +452,6 @@ class AudioRecorder {
         val split = if (n == 1) null else Array(n) { FloatArray(frames) }
         val channelSquares = FloatArray(n)
         val pcm = ByteArray(frames * 2)
-        var buffersSinceCheckpoint = 0
         while (isRunning && record === recorder) {
             val readValues = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
             if (readValues <= 0) {
@@ -494,16 +514,10 @@ class AudioRecorder {
                     writeError = e.message ?: "Could not save audio."
                     return@let
                 }
+                // The header is written in stop() and switchFile(); a crash
+                // before then is fixed by WavFile.repair. Patching it from this
+                // thread cost an fsync every few seconds of recording.
                 wavDataBytes += read * 2
-                // Every ~5 s: fix up the header and flush to disk, so the
-                // file stays playable even if the app is killed right now.
-                if (++buffersSinceCheckpoint >= 50) {
-                    buffersSinceCheckpoint = 0
-                    runCatching {
-                        WavFile.writeHeader(file, wavDataBytes)
-                        file.fd.sync()
-                    }
-                }
             }
             }
         }

@@ -63,8 +63,13 @@ glasses/basis/                         vendored Basis protocol (G1.kt, G1Device.
   5×40 limit is visible while choosing the scope.
 
 Only pages that changed are written — the glasses hold the last page until the
-next one or until conversation mode closes (which sends their exit command and
-returns them to their own idle screen).
+next one. Closing conversation mode blanks the display (five empty lines) but
+leaves the link and its heartbeat up, so the glasses stay connected and the next
+conversation has them already there; only switching the glasses setting off
+sends their exit command and returns them to their own idle screen. A minute
+with no new page ends with *turning off display* / *to save power* for four
+seconds, then a blank display — still connected, and the next words bring the
+page straight back.
 
 ## What we changed in the vendored protocol
 

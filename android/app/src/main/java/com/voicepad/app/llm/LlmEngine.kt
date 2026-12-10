@@ -32,6 +32,20 @@ interface LlmEngine {
         onChunk: (String) -> Unit,
     ): String
 
+    /**
+     * A request that is not an edit: [system] is sent as it is (no editor framing),
+     * with one worked example, and every token is held to the GBNF [grammar] so the
+     * reply always has the shape the caller parses. Throws when the model fails.
+     */
+    suspend fun complete(
+        system: String,
+        exampleIn: String,
+        exampleOut: String,
+        user: String,
+        maxTokens: Int,
+        grammar: String,
+    ): String
+
     fun release()
 }
 

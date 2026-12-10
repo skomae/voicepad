@@ -89,6 +89,28 @@ class LlamaEngine private constructor(
         LlmPrompt.stripExampleLeak(reply.toString().trim(), text)
     }
 
+    override suspend fun complete(
+        system: String,
+        exampleIn: String,
+        exampleOut: String,
+        user: String,
+        maxTokens: Int,
+        grammar: String,
+    ): String = withContext(Dispatchers.Default) {
+        val startedAt = System.currentTimeMillis()
+        val bytes = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
+            LlamaJni.completeWithGrammar(handle, system, exampleIn, exampleOut, user, maxTokens, grammar, noThinking)
+        } ?: throw IllegalStateException("The model couldn't process this text.")
+        // A reply cut off by maxTokens can end in half a character: drop it, don't fail.
+        val reply = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.IGNORE)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+        if (BuildConfig.DEBUG) DebugLog.d(TAG, "complete in (${user.length}): $user")
+        if (BuildConfig.DEBUG) DebugLog.d(TAG, "complete out (${reply.length}): $reply")
+        DebugLog.i(TAG, "complete: ${user.length} chars in, ${reply.length} chars out, ${System.currentTimeMillis() - startedAt} ms")
+        reply
+    }
+
     override fun release() = LlamaJni.release(handle)
 
     /** The model file exists but llama.cpp couldn't load it (corrupt or unsupported). */
@@ -161,5 +183,17 @@ internal object LlamaJni {
         stream: LlmStream,
         noThinking: Boolean,
     ): Boolean
+
+    @JvmStatic external fun completeWithGrammar(
+        handle: Long,
+        system: String,
+        exampleIn: String,
+        exampleOut: String,
+        user: String,
+        maxTokens: Int,
+        grammar: String,
+        noThinking: Boolean,
+    ): ByteArray?
+
     @JvmStatic external fun release(handle: Long)
 }

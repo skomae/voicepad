@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -55,8 +56,11 @@ import kotlinx.coroutines.delay
  * The words being transcribed, open for editing while you keep talking.
  * Settled words go in at the cursor (tinted the recording colour); the words
  * still being heard show underneath until they settle. Nothing is copied or
- * typed until you choose. Shown while [RecordingController.UiState.liveEditNoteId]
- * is set, so it comes back after the activity is recreated.
+ * typed until you choose, and a swipe away never throws words away: it saves
+ * them on a note the New note action began (see [RecordingController.UiState.liveEditIsNew])
+ * and keeps the transcript, sending nothing, on any other live edit.
+ * Shown while [RecordingController.UiState.liveEditNoteId] is set, so it comes
+ * back after the activity is recreated.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,7 +106,12 @@ fun LiveEditSheet(controller: RecordingController, state: RecordingController.Ui
     LaunchedEffect(Unit) { focus.requestFocus() }
 
     ModalBottomSheet(
-        onDismissRequest = { finish(LiveEditOutcome.CANCEL) },
+        // A swipe away (or Back) never throws words away. On a note the New note action began
+        // that means keeping them, as Save does, with nothing sent; an ordinary live edit
+        // keeps today's Cancel, which keeps the transcript and sends nothing either.
+        onDismissRequest = {
+            finish(if (state.liveEditIsNew) LiveEditOutcome.SAVE else LiveEditOutcome.CANCEL)
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { true }),
     ) {
         Column(Modifier.padding(horizontal = 20.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -162,7 +171,18 @@ fun LiveEditSheet(controller: RecordingController, state: RecordingController.Ui
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 24.dp)) {
-                TextButton(onClick = { finish(LiveEditOutcome.CANCEL) }) { Text("Cancel") }
+                // Ordinary edits keep their words on Cancel. A note the New note action began
+                // is thrown away by it (and says so with a toast), so the button says so too.
+                TextButton(
+                    onClick = { finish(LiveEditOutcome.CANCEL) },
+                    colors = if (state.liveEditIsNew) {
+                        ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    } else {
+                        ButtonDefaults.textButtonColors()
+                    },
+                ) {
+                    Text(if (state.liveEditIsNew) "Discard" else "Cancel")
+                }
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = { finish(LiveEditOutcome.SAVE) }) { Text("Save") }
                 Spacer(Modifier.width(8.dp))

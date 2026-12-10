@@ -6,17 +6,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** How long the last caption words stay on the glasses after the text goes blank. */
 private const val CAPTION_LINGER_MS = 5_000L
+
+/** How long the display may sit on one page before it offers to turn itself off. */
+private const val POWER_SAVE_IDLE_MS = 60_000L
+
+/** How long the power-save notice stays up before the display blanks. */
+private const val POWER_SAVE_NOTICE_MS = 4_000L
 
 /**
  * Keeps a pair of Even Realities G1 glasses showing the conversation.
@@ -25,6 +33,11 @@ private const val CAPTION_LINGER_MS = 5_000L
  * turns its stage into pages of five 40-column lines ([GlassesScreen]) and
  * writes each page once, only when it changes. The newest words win: a page
  * still on its way is dropped rather than queued behind a newer one.
+ *
+ * The glasses outlive conversation mode: leaving it blanks the display but
+ * keeps the link (and its heartbeat) up, and a minute with nothing new to show
+ * ends with a power-save notice and then a blank display. Only [stop] — the
+ * glasses setting turned off — clears the display and disconnects.
  */
 class GlassesController(private val context: Context) {
 
@@ -41,6 +54,12 @@ class GlassesController(private val context: Context) {
     private var sent: List<String>? = null
     /** A pending clear held back so the last caption words linger a moment. */
     private var linger: Job? = null
+    /** The idle countdown to the power-save notice, while nothing new is shown. */
+    private var powerSave: Job? = null
+    /** Pages go out one at a time, so a power-save step can't land after a newer page. */
+    private val writes = Mutex()
+    /** Bumped for every new page, so a power-save step knows something newer took over. */
+    private var stamp = 0
 
     /** Whether the app still needs permission to use Bluetooth. */
     fun needsPermission(): Boolean = !BasisGlassesLink.hasPermission(context)
@@ -56,6 +75,7 @@ class GlassesController(private val context: Context) {
             return
         }
         sent = null
+        quiet()
         val previousClose = closing
         session = scope.launch {
             // A stop still finishing would otherwise disconnect the link just
@@ -71,10 +91,15 @@ class GlassesController(private val context: Context) {
                     if (!connected) {
                         // Whatever was on the glasses is gone with the link.
                         sent = null
+                        powerSave?.cancel()
+                        powerSave = null
                         return@collect
                     }
                     if (page == null || page == sent) return@collect
-                    if (link.show(page)) sent = page
+                    if (show(page)) {
+                        // Something new is on the display: the idle countdown starts again.
+                        armPowerSave()
+                    }
                 }
         }
     }
@@ -87,6 +112,7 @@ class GlassesController(private val context: Context) {
             return
         }
         sent = null
+        quiet()
         val previousClose = closing
         session = scope.launch {
             previousClose?.join()
@@ -111,12 +137,12 @@ class GlassesController(private val context: Context) {
                         linger?.cancel()
                         linger = scope.launch {
                             delay(CAPTION_LINGER_MS)
-                            if (link.show(page)) sent = page
+                            show(page)
                         }
                     } else {
                         linger?.cancel()
                         linger = null
-                        if (link.show(page)) sent = page
+                        show(page)
                     }
                 }
         }
@@ -127,17 +153,76 @@ class GlassesController(private val context: Context) {
         link.connect()
     }
 
+    /**
+     * Leaves conversation mode without letting the glasses go: the page session
+     * stops and the display blanks, but the link and its heartbeat stay up, so
+     * the next conversation finds them already connected. Glasses that aren't
+     * connected are left alone — leaving never starts a scan.
+     */
+    fun leave() {
+        session?.cancel()
+        session = null
+        quiet()
+        scope.launch {
+            if (link.status.value !is GlassesStatus.Connected) return@launch
+            show(GlassesScreen.blank)
+        }
+    }
+
     /** Stops showing anything and lets the glasses go. */
     fun stop() {
         session?.cancel()
         session = null
         sent = null
-        linger?.cancel()
-        linger = null
+        quiet()
         closing = scope.launch {
             link.clear()
             link.close()
         }
+    }
+
+    /**
+     * Puts [page] on the glasses; true if they took it. Bumping the stamp inside
+     * the lock means a power-save step already under way can't overwrite it.
+     */
+    private suspend fun show(page: List<String>): Boolean = writes.withLock {
+        if (!link.show(page)) return@withLock false
+        sent = page
+        stamp++
+        true
+    }
+
+    /** As [show], but only if nothing newer has been shown since [at]. */
+    private suspend fun showIfCurrent(at: Int, page: List<String>): Boolean = writes.withLock {
+        if (stamp != at) return@withLock false
+        if (!link.show(page)) return@withLock false
+        sent = page
+        true
+    }
+
+    /**
+     * Starts the idle countdown: after a minute on the same page the glasses say
+     * they're turning the display off, then go blank — connected all the while.
+     * Any new page cancels it and arms a fresh one.
+     */
+    private fun armPowerSave() {
+        val at = stamp
+        powerSave?.cancel()
+        powerSave = scope.launch {
+            delay(POWER_SAVE_IDLE_MS)
+            if (!showIfCurrent(at, GlassesScreen.powerSave())) return@launch
+            delay(POWER_SAVE_NOTICE_MS)
+            showIfCurrent(at, GlassesScreen.blank)
+        }
+    }
+
+    /** Drops the idle countdown and any lingering clear: a new session starts fresh. */
+    private fun quiet() {
+        powerSave?.cancel()
+        powerSave = null
+        linger?.cancel()
+        linger = null
+        stamp++
     }
 
     private fun page(state: ConversationController.UiState): List<String>? {

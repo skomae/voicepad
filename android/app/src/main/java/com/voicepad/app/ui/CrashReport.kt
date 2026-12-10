@@ -122,7 +122,7 @@ fun CellularDownloadDialog(request: com.voicepad.app.transcription.DownloadGate.
         text = {
             Text(
                 "${request.name} is about ${request.sizeMb} MB and you're not on Wi-Fi. Download it now, or wait and " +
-                    "download it automatically once you're on Wi-Fi? You can change this in Settings → Transcription model.",
+                    "download it automatically once you're on Wi-Fi? You can change this in Settings → Speech → Downloads on mobile data.",
             )
         },
         confirmButton = { TextButton(onClick = { onAnswer(true) }) { Text("Download now") } },

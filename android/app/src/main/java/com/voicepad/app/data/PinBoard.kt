@@ -12,15 +12,34 @@ object PinBoard {
         CREATED("Date recorded"),
     }
 
-    /** Pinned, not archived notes in [sort] order, limited to [collection] when given. */
-    fun pinned(notes: List<Note>, sort: Sort, collection: String? = null, query: String = ""): List<Note> {
+    /**
+     * Pinned, not archived notes in [sort] order, limited to [collection] when
+     * given. With [includeUnpinnedWithTasks], unpinned notes the model found
+     * tasks worth showing in join the board too (the "scan all notes" setting);
+     * a note whose tasks are all done or dismissed doesn't.
+     */
+    fun pinned(
+        notes: List<Note>,
+        sort: Sort,
+        collection: String? = null,
+        query: String = "",
+        includeUnpinnedWithTasks: Boolean = false,
+    ): List<Note> {
         val terms = NoteSearch.terms(query)
         return notes
-            .filter { it.pinned && !it.archived }
+            .filter { (it.pinned || (includeUnpinnedWithTasks && it.hasOpenTasks())) && !it.archived }
             .filter { collection == null || collection in it.collections }
             .filter { note -> terms.isEmpty() || terms.all { t -> searchable(note).contains(t, ignoreCase = true) } }
             .sortedWith(comparator(sort))
     }
+
+    /**
+     * True when the model found at least one task in this note that is worth
+     * showing on the board: visible (not dismissed) and not already done. A
+     * note whose tasks are all dealt with shouldn't drag itself onto the board.
+     */
+    private fun Note.hasOpenTasks(): Boolean =
+        extraction?.let { extraction -> NoteTasks.visible(extraction.items).any { task -> !task.done } } == true
 
     fun comparator(sort: Sort): Comparator<Note> = when (sort) {
         Sort.MINE -> compareBy<Note> { it.pinOrder != null }

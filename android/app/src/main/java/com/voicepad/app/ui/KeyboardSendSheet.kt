@@ -51,7 +51,9 @@ private const val CUSTOM_TIMER = -1
 /**
  * The keyboard-send interstitial: shows the raw transcription and the model's
  * rewrite side by side and sends the toggle's default when the timer runs out.
- * Tapping a button sends that version immediately.
+ * Tapping a button sends that version immediately. The rewrite button appears
+ * only while rewriting is on; with it off, a "Transformed" preference sends
+ * the transcription instead.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,23 +122,34 @@ fun KeyboardSendSheet(controller: RecordingController, state: RecordingControlle
                     onClick = { controller.chooseKeyboardSend(KeyboardSend.TRANSCRIBED) },
                     modifier = Modifier.weight(1f),
                 )
-                SendChoice(
-                    label = KeyboardSend.TRANSFORMED.label,
-                    icon = Icons.Default.AutoAwesome,
-                    subtitle = when {
-                        state.pendingRewrite != null -> preview(state.pendingRewrite)
-                        state.pendingRewriteFailed -> "Unavailable"
-                        else -> "Preparing\u2026"
-                    },
-                    accent = true,
-                    dimmed = state.pendingRewriteFailed,
-                    onClick = { controller.chooseKeyboardSend(KeyboardSend.TRANSFORMED) },
-                    modifier = Modifier.weight(1f),
-                )
+                // No rewrite to offer while rewriting is off: the transcription
+                // takes the whole row.
+                if (state.rewriteEnabled) {
+                    SendChoice(
+                        label = KeyboardSend.TRANSFORMED.label,
+                        icon = Icons.Default.AutoAwesome,
+                        subtitle = when {
+                            state.pendingRewrite != null -> preview(state.pendingRewrite)
+                            state.pendingRewriteFailed -> "Unavailable"
+                            else -> "Preparing\u2026"
+                        },
+                        accent = true,
+                        dimmed = state.pendingRewriteFailed,
+                        onClick = { controller.chooseKeyboardSend(KeyboardSend.TRANSFORMED) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
+            // The timer sends the preference's version — but with rewriting off
+            // a "Transformed" preference falls back to the transcription.
+            val effectiveSend = if (!state.rewriteEnabled && state.keyboardSend == KeyboardSend.TRANSFORMED) {
+                KeyboardSend.TRANSCRIBED
+            } else {
+                state.keyboardSend
+            }
             Text(
-                "You can also just wait \u2014 it sends ${state.keyboardSend.label.lowercase()} when the timer ends.",
+                "You can also just wait \u2014 it sends ${effectiveSend.label.lowercase()} when the timer ends.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp),

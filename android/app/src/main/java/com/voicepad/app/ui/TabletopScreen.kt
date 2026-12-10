@@ -85,7 +85,9 @@ private val StopRed = Color(0xFFFF1744)
  * Laptop (tabletop) mode: the upper half shows what's being said next to the
  * LLM's interpretation of it, the lower half is a control pad: browse notes,
  * send the original or either prompt's rewrite (typed on the connected
- * computer, else copied), auto send mode, split and record / stop. While not
+ * computer, else copied), auto send mode, split and record / stop. The
+ * interpretation and the prompt sends need the Rewrite setting; with it off
+ * the pane shows the note as it was said. While not
  * recording the upper half turns amber: stopped is "paused" here.
  */
 @Composable
@@ -115,8 +117,13 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
     val live = state.isRecording && browsing == null
     // Keep the last finished note up until the new recording actually says something.
     val showLive = live && state.liveText.isNotBlank()
+    // Recording but nothing said yet: `text` below is still the PREVIOUS note's, not this take's.
+    // Showing it is fine (it's the last transcript); sending, typing or interpreting it is not.
+    val staleNote = live && !showLive
     // What's shown, interpreted and sent.
     val text = if (showLive) state.liveText else note?.currentText.orEmpty()
+    // Browsing a finished note stays sendable; a take that hasn't spoken yet does not.
+    val canSend = !staleNote && text.isNotBlank()
 
     // Which prompt's interpretation is shown (0 = prompt 1, 1 = prompt 2).
     var viewSlot by rememberSaveable { mutableIntStateOf(0) }
@@ -125,9 +132,11 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
     var interpretation by remember { mutableStateOf<String?>(null) }
     var interpreting by remember { mutableStateOf(false) }
     val llmReady = state.llmStatus is LlmStatus.Ready
-    LaunchedEffect(text, viewPrompt, llmReady) {
+    LaunchedEffect(text, viewPrompt, llmReady, staleNote, state.rewriteEnabled) {
         interpretation = null
-        if (text.isBlank() || !llmReady) return@LaunchedEffect
+        // Nothing said yet in this take: `text` is the previous note, so no LLM call for it.
+        // Rewriting off: the interpretation prompt stays silent too.
+        if (staleNote || text.isBlank() || !llmReady || !state.rewriteEnabled) return@LaunchedEffect
         // Live text changes with every word: wait for a pause in speech first.
         if (showLive) delay(1500)
         interpreting = true
@@ -144,6 +153,8 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
             state = state,
             live = live,
             showLive = showLive,
+            staleNote = staleNote,
+            sendEnabled = canSend,
             note = note,
             index = index,
             count = finished.size,
@@ -160,6 +171,7 @@ fun TabletopScreen(controller: RecordingController, hinge: TabletopHinge) {
             controller = controller,
             state = state,
             text = text,
+            sendEnabled = canSend,
             prompts = prompts,
             canOlder = index in 0 until finished.size - 1 || (live && finished.isNotEmpty()),
             canNewer = browsing != null,
@@ -184,6 +196,8 @@ private fun TopPane(
     state: RecordingController.UiState,
     live: Boolean,
     showLive: Boolean,
+    staleNote: Boolean,
+    sendEnabled: Boolean,
     note: Note?,
     index: Int,
     count: Int,
@@ -209,7 +223,10 @@ private fun TopPane(
             Spacer(Modifier.width(16.dp))
             Text(
                 when {
-                    live -> "Live"
+                    showLive -> "Live"
+                    // Recording but nothing said yet: say plainly whose text this is.
+                    staleNote && note != null -> "Previous note · " +
+                        DateUtils.getRelativeTimeSpanString(note.createdAt).toString()
                     note != null -> "Note ${index + 1} of $count · " +
                         DateUtils.getRelativeTimeSpanString(note.createdAt).toString()
                     else -> ""
@@ -234,7 +251,12 @@ private fun TopPane(
                 )
                 // The off-state icon tints from LocalContentColor, which the pane doesn't set.
                 CompositionLocalProvider(LocalContentColor provides subtle) {
-                    KeyboardButton(controller, state, onTypeLatest = { controller.sendText(text, prompt = null) })
+                    // Guarded: while a fresh take hasn't spoken, `text` is the previous note's.
+                    KeyboardButton(
+                        controller,
+                        state,
+                        onTypeLatest = { if (sendEnabled) controller.sendText(text, prompt = null) },
+                    )
                 }
             }
         }
@@ -252,12 +274,14 @@ private fun TopPane(
                         }
                     },
                     follow = showLive,
-                    color = onPane,
+                    // Dimmed while it's the previous note: this take hasn't said anything yet.
+                    color = if (staleNote) onPane.copy(alpha = 0.45f) else onPane,
                     modifier = Modifier.weight(1f),
                 )
             }
-            // Right: the model's interpretation with the chosen prompt.
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+            // Right: the model's interpretation with the chosen prompt. Hidden
+            // while rewriting is off — the transcript alone, as it was said.
+            if (state.rewriteEnabled) Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     prompts.forEachIndexed { i, prompt ->
                         FilterChip(
@@ -284,6 +308,8 @@ private fun TopPane(
                         Hint("The LLM isn't loaded.", subtle)
                         TextButton(onClick = controller::ensureLlm) { Text("Load model", color = onPane) }
                     }
+                    // Nothing of this take to interpret yet; don't imply the previous note's rewrite is coming.
+                    staleNote -> Hint("Listening for the first words…", subtle)
                     interpreting || live -> Hint("Thinking…", subtle)
                     else -> Hint("No rewrite.", subtle)
                 }
@@ -341,6 +367,7 @@ private fun ControlPad(
     controller: RecordingController,
     state: RecordingController.UiState,
     text: String,
+    sendEnabled: Boolean,
     prompts: List<String>,
     canOlder: Boolean,
     canNewer: Boolean,
@@ -349,7 +376,8 @@ private fun ControlPad(
     modifier: Modifier,
 ) {
     val connected = state.transmitStatus == SinkStatus.CONNECTED
-    val canSend = text.isNotBlank() && !state.isTyping
+    // sendEnabled is false while a fresh take hasn't spoken: `text` is then the previous note's.
+    val canSend = sendEnabled && text.isNotBlank() && !state.isTyping
     val verb = if (connected) "Send" else "Copy"
     Surface(tonalElevation = 2.dp, modifier = modifier.fillMaxWidth()) {
         Column(
@@ -401,9 +429,12 @@ private fun ControlPad(
                 PadButton(Icons.Default.KeyboardReturn, "$verb original", enabled = canSend) {
                     controller.sendText(text, prompt = null)
                 }
-                prompts.forEachIndexed { i, prompt ->
-                    PadButton(Icons.Default.AutoAwesome, "$verb ✨${i + 1} ${promptLabel(prompt)}", enabled = canSend) {
-                        controller.sendText(text, prompt)
+                // The rewrite sends are offered only while rewriting is on.
+                if (state.rewriteEnabled) {
+                    prompts.forEachIndexed { i, prompt ->
+                        PadButton(Icons.Default.AutoAwesome, "$verb ✨${i + 1} ${promptLabel(prompt)}", enabled = canSend) {
+                            controller.sendText(text, prompt)
+                        }
                     }
                 }
             }

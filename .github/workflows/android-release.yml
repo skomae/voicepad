@@ -1,12 +1,12 @@
 name: Android
 
-# - Pushes and PRs touching android/ build the APK and upload it as a
-#   workflow artifact.
+# - Pushes and PRs touching android/ (on main or dev) build the APK and
+#   upload it as a workflow artifact.
 # - Pushing a tag like v0.2.0 (or running this workflow by hand with a
 #   version) also publishes the APK to a GitHub Release.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ["v*"]
     paths: ["android/**", ".github/workflows/android-release.yml"]
   pull_request:

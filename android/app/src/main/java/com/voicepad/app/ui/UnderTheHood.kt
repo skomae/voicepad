@@ -495,8 +495,9 @@ private fun LegendItem(color: Color, text: String) {
 
 /** Plainer names for the threads people will see most. */
 private fun friendlyThread(name: String, packageName: String): String = when {
-    // The main thread is named after the package, cut to its last 15 characters.
-    packageName.endsWith(name) -> "The app itself"
+    // The main thread is named after the package, cut to its first 15 characters, so
+    // compare the other way round: the trimmed name is a prefix of the package.
+    name == packageName || (name.isNotEmpty() && packageName.startsWith(name)) -> "The app itself"
     name == "DefaultDispatch" -> "Background work (speech model, notes)"
     name.startsWith("RenderThread") -> "Drawing the screen"
     name.startsWith("hwuiTask") -> "Drawing the screen"

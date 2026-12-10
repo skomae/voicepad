@@ -895,6 +895,15 @@ fun SettingsSheet(
                         WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
                     }
                 }
+                if (shown(SettingsTab.SENDING, "pinyin", "Pinyin with characters", "romanization", "hanyu")) {
+                    SwitchSetting(
+                        "Pinyin with characters", state.widgetPinyin, controller::setWidgetPinyin,
+                        summary = "In the widget, as 汉hàn.",
+                        info = "Annotates the widget's Chinese characters with their readings inline — each " +
+                            "character followed by its reading, word readings grouped (“银行yín háng”). " +
+                            "Everything else passes through untouched; the translation line stays plain.",
+                    )
+                }
                 if (shown(SettingsTab.SENDING, "Auto send", "auto send", "send", "keyboard")) {
                     Column {
                         Text("Auto send")
@@ -940,14 +949,34 @@ fun SettingsSheet(
                 }
 
                 // ---- AI ----
-                if (shown(SettingsTab.AI, "Keep the on-device LLM loaded", "llm", "rewrite", "on-device model", "ai")) {
+                if (shown(SettingsTab.AI, "Keep the on-device LLM loaded", "llm", "rewrite", "task", "tasks", "reminders", "events", "on-device model", "ai")) {
                     SwitchSetting(
                         "On-device LLM", state.llmEnabled, controller::setLlmEnabled,
-                        summary = "Rewrites notes with your prompts.",
-                        info = "A small model on the phone rewrites text with your two prompts: the laptop-mode " +
-                            "buttons and “Auto send after LLM prompt”. On keeps it loaded; off, it loads " +
-                            "only when a rewrite is asked for. It runs alongside the speech model, and the picker " +
-                            "recommends a size for this phone.",
+                        summary = "Finds tasks, reminders and events in notes, and rewrites with your prompts.",
+                        info = "A small model on the phone reads finished notes for to-dos, reminders " +
+                            "and events while the phone is idle, and can rewrite text with your two " +
+                            "prompts. Rewriting is a separate switch below — small models are " +
+                            "hit-or-miss at it. On keeps it loaded; off, it loads only when you ask " +
+                            "for it. It runs alongside the speech model, and the picker recommends a " +
+                            "size for this phone.",
+                    )
+                }
+                if (state.llmEnabled && shown(SettingsTab.AI, "rewrite", "rewriting", "transform")) {
+                    SwitchSetting(
+                        "Rewrite", state.rewriteEnabled, controller::setRewriteEnabled,
+                        summary = "Rewrite notes with your prompts.",
+                        info = "The model rewrites the live transcript, finished notes and keyboard " +
+                            "sends. Small models are hit-or-miss: off, the model is used only for " +
+                            "finding tasks, reminders and events.",
+                    )
+                }
+                if (state.llmEnabled && shown(SettingsTab.AI, "scan", "all notes", "pinned", "tasks")) {
+                    SwitchSetting(
+                        "Scan all notes", state.scanAllNotes, controller::setScanAllNotes,
+                        summary = "Find tasks in every note, not just pinned ones.",
+                        info = "Every note with finished text is read for to-dos, reminders and " +
+                            "events, one at a time while the phone is idle. Notes with tasks appear " +
+                            "on the pinned-notes board. Off: only pinned notes are read.",
                     )
                 }
                 if (shown(SettingsTab.AI, "prompt", "prompts", "rewrite", "llm", "try", "test")) {

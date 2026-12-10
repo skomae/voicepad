@@ -51,10 +51,10 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `space` | start / stop listening |
 | `n` | split: end this note, start the next without stopping |
 | `c` | copy the selected note (system clipboard); while listening in the conversation view it copies the note that finished |
-| `a` | auto-copy finished notes on / off (the top bar says which) |
-| `v` | type each finished note into the focused app |
-| `t` | how long a pause has to be before a new note starts (any number of seconds) |
-| `e` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
+| `A` | auto-copy finished notes on / off (the top bar says which) |
+| `V` | paste each finished note into the focused app |
+| `T` | how long a pause has to be before a new note starts (any number of seconds) |
+| `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `r` | transcribe the selected note again with the current model |
@@ -80,25 +80,26 @@ Copying also shows a small toast with the beginning of the text, so there is no
 doubt which note went to the clipboard. It is the one toast the terminal app
 uses; everything else goes to the status strip.
 
-Auto-copy follows the desktop app's "copy when done" setting: `a` toggles it,
-the top bar reads `auto-copy on` or `auto-copy off`, and every finished note
-goes to the clipboard as soon as its text is ready. Those copies raise the same
-toast as one you asked for — a note that lands in the clipboard with no sign of
-it looks like nothing happened.
+Auto-copy follows the desktop app's "copy when done" setting: `A` toggles it,
+and every finished note goes to the clipboard as soon as its text is ready.
+Those copies raise the same toast as one you asked for — a note that lands in
+the clipboard with no sign of it looks like nothing happened. The top bar always
+shows both delivery settings — `auto-copy on · paste into app on` and every
+combination of the two — so neither is a state you have to remember to check.
 
-Typing (`v`) puts the words where you are looking instead of on the clipboard:
-click into the app you are dictating into, the microphone keeps recording, and
-each finished note is typed there. It is the same `pasteWhenDone` setting the
-window's paste toggle uses. macOS sends the keys through System Events and
-needs Accessibility for the terminal (System Settings > Privacy & Security);
-X11 uses `xdotool type`; a Wayland session refuses synthetic keys from other
-apps, so there the desktop app's portal toggle is the way and `c` is the
-fallback. `VOICEPAD_TYPE` forces `macos`, `quartz`, `xdotool` or `none`. If the
-terminal still has focus nothing is typed — those keys would land in the app
-itself, where `q` quits — and the strip says to click into the window. Notes
+Pasting into the app (`V`) puts the words where you are looking instead of on
+the clipboard: click into the app you are dictating into, the microphone keeps
+recording, and each finished note is typed there. It is the same `pasteWhenDone`
+setting the window's paste toggle uses. macOS sends the keys through System
+Events and needs Accessibility for the terminal (System Settings > Privacy &
+Security); X11 uses `xdotool type`; a Wayland session refuses synthetic keys
+from other apps, so there the desktop app's portal toggle is the way and `c`
+is the fallback. `VOICEPAD_TYPE` forces `macos`, `quartz`, `xdotool` or `none`.
+If the terminal still has focus nothing is typed — those keys would land in the
+app itself, where `q` quits — and the strip says to click into the window. Notes
 transcribed again, or recovered at startup, are never typed.
 
-`t` asks how long a pause has to be before a new note starts. Any whole number
+`T` asks how long a pause has to be before a new note starts. Any whole number
 of seconds, 1 to 3600, not just the presets; it is remembered in
 `settings.json`. A typo says so and leaves the current rule alone.
 
@@ -112,7 +113,7 @@ for anyone who wants the exact figure.
 The screen border is the live indicator: black around the window when it is
 idle, red while it is listening — no word "record" on screen.
 
-`e` opens the shown note in `$EDITOR` (then `$VISUAL`, then `vi`) and saves what
+`E` opens the shown note in `$EDITOR` (then `$VISUAL`, then `vi`) and saves what
 comes back as a revision marked `EDIT`; an editor that exits non-zero counts as a
 cancel and changes nothing. Pressed on the live note once its words have arrived,
 it behaves like `n` first: the note ends, the dictation carries on into the next

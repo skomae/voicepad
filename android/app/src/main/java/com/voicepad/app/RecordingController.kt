@@ -26,6 +26,12 @@ import com.voicepad.app.data.DictionaryStore
 import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteCleanup
+import com.voicepad.app.data.ExtractionStatus
+import com.voicepad.app.data.NoteExtraction
+import com.voicepad.app.data.NoteTask
+import com.voicepad.app.data.NoteTasks
+import com.voicepad.app.llm.TaskPrompt
+import com.voicepad.app.tasks.TaskReminders
 import com.voicepad.app.data.NoteRewrite
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoSpeechText
@@ -215,6 +221,14 @@ class RecordingController(
         val liveEditCommitted: String = "",
         /** Words still being heard in it: shown, not yet editable. */
         val liveEditTail: String = "",
+        /**
+         * The New note action started the microphone for the note in the editor, so its
+         * Cancel discards it instead of keeping its words as every other live edit does.
+         * The sheet labels that button Discard and treats a swipe away as a save.
+         * A lap of a recording already running is not new in this sense: nothing about
+         * its editor is destructive.
+         */
+        val liveEditIsNew: Boolean = false,
         /** The microphone is closed for now (from the live editor); the recording carries on when it reopens. */
         val micPaused: Boolean = false,
         val engineStatus: EngineStatus = EngineStatus.Idle,
@@ -254,6 +268,8 @@ class RecordingController(
         val typingDestination: TypingDestination = TypingDestination.ON_DEVICE,
         /** When the floating widget shows over other apps. */
         val widgetMode: WidgetMode = WidgetMode.OFF,
+        /** The widget annotates Chinese characters with inline pinyin, e.g. 汉hàn. */
+        val widgetPinyin: Boolean = true,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -314,8 +330,13 @@ class RecordingController(
         val capabilityTier: CapabilityTier = CapabilityTier.FULL,
         /** What the hardware check said, shown next to an override. */
         val detectedTier: CapabilityTier = CapabilityTier.FULL,
-        /** Whether the optional LLM transform runs before typing. */
+        /** Whether the on-device model runs at all: finding tasks in notes and,
+         *  with [rewriteEnabled], rewriting text. */
         val llmEnabled: Boolean = false,
+        /** Whether the model rewrites text; off, the model is used only for finding tasks. */
+        val rewriteEnabled: Boolean = false,
+        /** Whether task extraction reads every finished note, not just pinned ones. */
+        val scanAllNotes: Boolean = false,
         val llmStatus: LlmStatus = LlmStatus.Idle,
         val llmChoice: LlmChoice = LlmChoice.LFM2_5_1_2B,
         /** Instruction the LLM follows before typing (a preset or the user's own). */
@@ -378,10 +399,19 @@ class RecordingController(
         /** Context kept either side of detected speech. */
         private const val PAD_SECONDS = 0.25
         private val MAX_CHUNK = (MAX_CHUNK_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
+        /**
+         * How far behind the model may fall before live text is given up for the
+         * rest of the note. Audio keeps recording to disk; the note finishes as
+         * PENDING and is transcribed from the complete WAV afterwards, so a slow
+         * model costs live text rather than an ever-growing heap.
+         */
+        private const val MAX_CATCH_UP = 10 * 60 * AudioRecorder.SAMPLE_RATE
         private val PAD = (PAD_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
         private const val TICK_MS = 1200L
         /** How often the "behind" notice is refreshed; independent of model calls. */
         private const val BACKLOG_TICK_MS = 500L
+        /** No new audio for this long while recording means capture has stalled. */
+        private const val NO_AUDIO_RESTART_MS = 15_000L
         const val MAX_AUTO_ATTEMPTS = 3
         /** Below this peak the microphone was hearing a room, not a voice: -40 dBFS. */
         private const val SILENT_PEAK = 0.01f
@@ -446,6 +476,7 @@ class RecordingController(
             widgetMode = prefs.getString("widgetMode", null)
                 ?.let { runCatching { WidgetMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs.getBoolean("shizukuTyping", false)) WidgetMode.ALWAYS else WidgetMode.OFF,
+            widgetPinyin = prefs.getBoolean("widgetPinyin", true),
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -485,6 +516,8 @@ class RecordingController(
             capabilityTier = prefs.getString("capabilityTier", null)
                 ?.let { runCatching { CapabilityTier.valueOf(it) }.getOrNull() } ?: detectedTier,
             llmEnabled = prefs.getBoolean("llmEnabled", false),
+            rewriteEnabled = prefs.getBoolean("rewriteEnabled", false),
+            scanAllNotes = prefs.getBoolean("scanAllNotes", false),
             llmChoice = prefs.getString("llmChoice", null)
                 ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
             typePrompt = prefs.getString("typePrompt", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
@@ -555,6 +588,9 @@ class RecordingController(
     /** Notes already attempted since the app was last opened; failures wait for the next open. */
     private val translationTried = mutableSetOf<String>()
     private val translator by lazy { EnglishTranslator(context) }
+    private var extractJob: Job? = null
+    /** Pinned notes already read for tasks since the app was last opened (id:revision). */
+    private val extractionTried = mutableSetOf<String>()
     private var llm: LlmEngine? = null
     private var llmLoadJob: Job? = null
     private var typingJob: Job? = null
@@ -630,6 +666,12 @@ class RecordingController(
         var lastQuietAt = origin
         /** Speakers told apart for this note (null: the option was off when it started). */
         val speakers: SpeakerTranscript? = if (_state.value.separateSpeakers) SpeakerTranscript() else null
+        /**
+         * The model fell so far behind that live text was abandoned for this
+         * note: audio is only written to disk, and the note is transcribed from
+         * its complete WAV when it finishes.
+         */
+        var recordOnly = false
     }
 
     private var session: LiveSession? = null
@@ -703,7 +745,7 @@ class RecordingController(
         }
 
         // Translate whenever a note gets new text (transcription, edit, restore).
-        scope.launch { store.notes.collect { processTranslations() } }
+        scope.launch { store.notes.collect { processTranslations(); processExtractions() } }
 
         // Automatic clean-up: now, then every so often while the app is alive.
         scope.launch {
@@ -1042,6 +1084,8 @@ class RecordingController(
         if (s.autoRecordOnOpen && !s.isRecording && !conversationActive && canRecord) start()
         translationTried.clear()
         processTranslations()
+        extractionTried.clear()
+        processExtractions()
         if (engine == null && loadJob?.isActive != true) loadEngine() else processQueue()
         finalPass.prepare()
     }
@@ -1080,15 +1124,38 @@ class RecordingController(
             // and by the time the call returned its audio would be committed and
             // the count back at 0. A child, so stopping cancels it with the rest.
             launch {
+                // Watchdog state: a stalled AudioRecord keeps its state but
+                // delivers nothing, and only a new one brings the audio back.
+                var lastCount = recorder.sampleCount
+                var lastAdvanceAt = android.os.SystemClock.elapsedRealtime()
                 while (isActive) {
                     delay(BACKLOG_TICK_MS)
                     session?.let { publishBacklog(it) }
+                    val count = recorder.sampleCount
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (count != lastCount) {
+                        lastCount = count
+                        lastAdvanceAt = nowMs
+                    } else if (nowMs - lastAdvanceAt >= NO_AUDIO_RESTART_MS &&
+                        _state.value.isRecording && recorder.isRunning && !recorder.isPaused
+                    ) {
+                        DebugLog.w(TAG, "no audio for ${NO_AUDIO_RESTART_MS / 1000} s — restarting capture")
+                        // Retries at most once per interval: the clock is reset
+                        // below even if the restart itself fails to help.
+                        lastAdvanceAt = nowMs
+                        withContext(Dispatchers.IO) { recorder.restartCapture() }
+                    }
                 }
             }
             while (isActive) {
                 delay(TICK_MS)
                 val current = session ?: continue
-                if (engineReady) processLive(current) else feedDetector(current, recorder.sampleCount, final = false)
+                when {
+                    // Live text was given up for this note: keep its memory bounded.
+                    current.recordOnly -> freeCommittedAudio()
+                    engineReady -> processLive(current)
+                    else -> feedDetector(current, recorder.sampleCount, final = false)
+                }
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
             }
@@ -1148,10 +1215,17 @@ class RecordingController(
 
     /** How the note open in the editor was begun: see [startLiveNote] and [splitLiveNote]. */
     private enum class LiveNoteStart {
-        /** The microphone was started for it: the editor closing stops recording. */
+        /**
+         * The New note action started the microphone for it: Save stops recording and keeps
+         * it, Cancel (or a save with nothing said) stops and discards it, saying so.
+         */
         RECORDING,
 
-        /** A lap of a recording already running: the editor closing keeps recording. */
+        /**
+         * A lap of a recording already running: nothing here may stop the microphone or
+         * delete audio — closing the editor laps again into the next note and this one
+         * keeps everything said into it.
+         */
         LAP,
     }
 
@@ -1161,7 +1235,8 @@ class RecordingController(
     /**
      * The New note action with nothing recording: starts the microphone and opens the live
      * editor on the note that began with it, so the note is written by voice from an empty
-     * field. Save and Save & Send keep it (and stop); Cancel stops and throws it away.
+     * field. Save and Save & Send keep it (and stop); Cancel — or a save with nothing said —
+     * stops and throws it away, and a toast says so.
      *
      * False when it can't start: already recording (use [splitLiveNote]), already editing,
      * or the microphone didn't start (start said why).
@@ -1180,7 +1255,9 @@ class RecordingController(
     /**
      * The New note action while a recording is already running: laps it (see [split]) so the
      * words said so far stay in the note before it, and opens the new, empty note in the live
-     * editor. The recording carries on when the editor closes, as for any note edited live.
+     * editor. The microphone is never stopped for this: whatever closes the editor — Save,
+     * Cancel or a swipe away — laps again into the next note, and this one keeps everything
+     * said into it.
      */
     fun splitLiveNote(): Boolean {
         val s = _state.value
@@ -1194,17 +1271,22 @@ class RecordingController(
 
     private fun openLiveNote(start: LiveNoteStart): Boolean {
         liveNoteStart = start
+        // The sheet reads this: only a note the New note action started the microphone for
+        // has a destructive Cancel, so only it says Discard and saves on a swipe away.
+        _state.update { it.copy(liveEditIsNew = start == LiveNoteStart.RECORDING) }
         if (beginLiveEdit()) return true
         liveNoteStart = null
+        _state.update { it.copy(liveEditIsNew = false) }
         return false
     }
 
     /**
-     * Closes the editor. Save keeps [text] as the note's text; Save & Send also
-     * copies it and types it where auto-send would; Cancel keeps the transcript
-     * and sends nothing. Either way the note ends here (recording carries on
-     * into a new one) and never sends itself — except a note the New note action
-     * began, which is discarded (see [endLiveNote]).
+     * Closes the editor. Save keeps [text] as the note's text; Save & Send also copies it and
+     * types it where auto-send would; Cancel keeps the transcript and sends nothing. Either
+     * way the note ends here (the recording laps into a new one) and never sends itself. The
+     * one exception is a note the New note action started the microphone for: there Cancel
+     * (or a save with nothing said) stops recording and discards it, and a toast says so —
+     * see [endStartedNote].
      */
     fun endLiveEdit(outcome: LiveEditOutcome, text: String) {
         val noteId = _state.value.liveEditNoteId ?: return
@@ -1212,14 +1294,27 @@ class RecordingController(
         liveNoteStart = null
         // Recording carries on into a new note, so a mic closed for editing opens again.
         setMicPaused(false)
-        _state.update { it.copy(liveEditNoteId = null, liveEditCommitted = "", liveEditTail = "") }
+        _state.update { it.copy(liveEditNoteId = null, liveEditCommitted = "", liveEditTail = "", liveEditIsNew = false) }
         val edited = text.trim()
-        if (began != null) {
-            endLiveNote(noteId, began, outcome, edited)
+        if (began == LiveNoteStart.RECORDING) {
+            endStartedNote(noteId, outcome, edited)
             return
         }
-        val stillRecording = _state.value.isRecording && _state.value.recordingNoteId == noteId
-        if (stillRecording) split()
+        // A lap of a recording already running — or any ordinary live edit (began == null) —
+        // ends exactly as it always did. The microphone was never stopped for the editor, so
+        // nothing here may stop it: that would lose everything said since the lap.
+        endHeldNote(noteId, outcome, edited)
+    }
+
+    /**
+     * Closes the editor on a note being recorded into — an ordinary live edit, or a lap the
+     * New note action took. The microphone keeps running: it laps again into a new note, this
+     * one keeps everything said into it, and nothing is deleted, whatever was chosen. Cancel
+     * keeps its words and sends nothing; a save with nothing said says so instead of saving
+     * an empty revision.
+     */
+    private fun endHeldNote(noteId: String, outcome: LiveEditOutcome, edited: String) {
+        if (_state.value.isRecording && _state.value.recordingNoteId == noteId) split()
         // Notes held back while the editor was open go first, in order.
         val waiting = deferredSends.toList()
         deferredSends.clear()
@@ -1238,23 +1333,25 @@ class RecordingController(
     }
 
     /**
-     * Closes the editor on a note the New note action began. Save keeps the words and then
-     * stops (a recording started for the note has nothing left to record; a lap carries on
-     * into the next note). Cancel — and Save with nothing said — stops recording and throws
-     * the note away, so no empty note is left behind.
+     * Closes the editor on the note the New note action started the microphone for. Save keeps
+     * the words and then stops (that recording has nothing left to record). Cancel — and Save
+     * with nothing said — stops recording and discards the note, so no empty note is left
+     * behind; either way a toast says what happened, because the note and any audio not yet
+     * transcribed go with it.
      */
-    private fun endLiveNote(noteId: String, began: LiveNoteStart, outcome: LiveEditOutcome, edited: String) {
+    private fun endStartedNote(noteId: String, outcome: LiveEditOutcome, edited: String) {
+        // Notes held back while the editor was open go first, in order.
         val waiting = deferredSends.toList()
         deferredSends.clear()
         waiting.forEach { id -> queueSend { finishOrConfirm(id) } }
         if (outcome == LiveEditOutcome.CANCEL || edited.isEmpty()) {
             discardRecording(noteId)
-            if (outcome != LiveEditOutcome.CANCEL) toast("Nothing to save")
+            toast(if (outcome == LiveEditOutcome.CANCEL) "Note discarded" else "Nothing to save")
             return
         }
         // The user's words stay current; the final transcription goes behind them.
         store.addRevision(noteId, edited, RevisionSource.EDIT)
-        if (began == LiveNoteStart.LAP) split() else stop()
+        stop()
         if (outcome == LiveEditOutcome.SAVE) {
             toast("Saved, not sent")
         } else {
@@ -1351,8 +1448,10 @@ class RecordingController(
 
     /**
      * Stops the recording and throws [noteId] away, audio and all, without transcribing
-     * or sending it: the note the New note action began, when the editor is cancelled or
-     * left empty. Nothing of it reaches the clipboard, the keyboard or the history.
+     * or sending it: the note the New note action started the microphone for, when the editor
+     * is cancelled or left empty. Only that note is ever discarded — a lap of a running
+     * recording is kept, with the audio said into it. Nothing of a discarded note reaches the
+     * clipboard, the keyboard or the history, and its caller says so with a toast.
      */
     private fun discardRecording(noteId: String) {
         val current = session
@@ -1401,8 +1500,10 @@ class RecordingController(
                 store.delete(noteId)
                 return
             }
-            if (!engineReady) {
-                // Audio is safe on disk; it is transcribed once the model is ready.
+            if (!engineReady || s.recordOnly) {
+                // Audio is safe on disk; it is transcribed once the model is ready
+                // (or, after a record-only stretch, from the complete WAV: the
+                // live text was given up because the model fell too far behind).
                 store.update(noteId) {
                     it.copy(status = TranscriptionStatus.PENDING, durationSeconds = duration, partialText = s.committedText.ifBlank { null })
                 }
@@ -1483,11 +1584,11 @@ class RecordingController(
     /**
      * Gives a finished note the model's version of its text, in the background: the
      * note is saved and shown straight away, and the rewrite appears under it when
-     * it is ready. Skipped when the note already has one, when the transform is off,
+     * it is ready. Skipped when the note already has one, when rewriting is off,
      * and for notes too long for a small model to hold.
      */
     private fun rewriteNote(noteId: String) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         scope.launch {
             val note = store.notes.value.firstOrNull { it.id == noteId } ?: return@launch
             val revision = note.revisions.lastOrNull() ?: return@launch
@@ -1525,6 +1626,21 @@ class RecordingController(
     private suspend fun processLive(s: LiveSession, final: Boolean = false): String? {
         return try {
             val now = s.end ?: recorder.sampleCount
+            if (!final && !s.recordOnly && now - s.committedUpTo > MAX_CATCH_UP) {
+                // The model is more than ten minutes behind. Stop chasing live
+                // text: drop the pending utterances and let this note's audio go
+                // to the WAV only. finishSession marks it PENDING and the queue
+                // transcribes the complete file, which is far better than an
+                // ever-growing heap of audio waiting for a slow model.
+                s.recordOnly = true
+                s.pending.clear()
+                s.committedUpTo = now
+                s.detectedUpTo = now
+                _state.update { it.copy(behindSeconds = 0) }
+                freeCommittedAudio()
+                DebugLog.w(TAG, "model ${MAX_CATCH_UP / AudioRecorder.SAMPLE_RATE} s behind — recording audio only")
+                return null
+            }
             val vad = s.detector
             feedDetector(s, now, final)
 
@@ -1679,6 +1795,12 @@ class RecordingController(
         if (widgetWanted()) showTypingBubble() else hideTypingBubble()
     }
 
+    /** Show pinyin in the widget next to the Chinese characters, e.g. 汉hàn. */
+    fun setWidgetPinyin(enabled: Boolean) {
+        prefs.edit { putBoolean("widgetPinyin", enabled) }
+        _state.update { it.copy(widgetPinyin = enabled) }
+    }
+
     private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
         WidgetMode.OFF -> false
         WidgetMode.ALWAYS -> true
@@ -1722,10 +1844,20 @@ class RecordingController(
                 // While conversation mode holds the microphone, notes aren't
                 // recording; the widget shows the live conversation turn instead.
                 val conversing = conversationActive
+                val s = _state.value
+                // Note recording: the live translation when auto-translate is on and it differs
+                // from the original (an English recording shouldn't repeat itself).
+                val noteTranslation = if (!conversing && s.autoTranslate) {
+                    s.liveTranslation?.takeIf {
+                        it.status != TranslationStatus.NOT_NEEDED &&
+                            !TextSimilarity.nearlySame(it.english, s.liveText)
+                    }?.english
+                } else null
                 TypingBubble.update(
-                    recording = if (conversing) true else _state.value.isRecording,
-                    text = if (conversing) _state.value.conversationLiveText else _state.value.liveText,
-                    translation = if (conversing) _state.value.conversationLiveTranslation else null,
+                    recording = if (conversing) true else s.isRecording,
+                    text = if (conversing) s.conversationLiveText else s.liveText,
+                    translation = if (conversing) s.conversationLiveTranslation else noteTranslation,
+                    pinyin = s.widgetPinyin,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,
@@ -1876,6 +2008,9 @@ class RecordingController(
     /** Splits the note being recorded when the auto-split rule says so. */
     private fun maybeAutoSplit(s: LiveSession) {
         if (s !== session || !_state.value.isRecording) return
+        // A record-only session never hears its speech, so lastVoiceAt is stale
+        // and would split it for no reason.
+        if (s.recordOnly) return
         // Never splits a note that's open in the live editor.
         if (s.noteId == _state.value.liveEditNoteId) return
         val speaking = s.detector?.inSpeech ?: true
@@ -1956,8 +2091,11 @@ class RecordingController(
 
     /** Drops audio from memory that no live or finishing note still needs. */
     private fun freeCommittedAudio() {
-        val needed = (finishing + listOfNotNull(session)).minOfOrNull { it.committedUpTo } ?: return
-        recorder.discardBefore(needed - PAD)
+        // A record-only session keeps no text, so everything captured up to now
+        // is free; the others still need what they haven't committed yet.
+        val need = (finishing + listOfNotNull(session))
+            .minOfOrNull { if (it.recordOnly) recorder.sampleCount else it.committedUpTo } ?: return
+        recorder.discardBefore(need - PAD)
     }
 
     // Live translation: each committed utterance is translated once, as soon as
@@ -2757,7 +2895,7 @@ class RecordingController(
         beginKeyboardSend(
             text,
             noteId = null,
-            prompt = if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null,
+            prompt = if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null,
         )
     }
 
@@ -2770,13 +2908,16 @@ class RecordingController(
 
     private fun send(text: String, prompt: String?, copyIfDisconnected: Boolean, noteId: String? = null): Boolean {
         if (text.isBlank()) return false
+        // Rewriting off, the model is only used for finding tasks: a prompt
+        // here sends the note as dictated instead of rewriting it.
+        val ask = prompt?.takeIf { _state.value.rewriteEnabled }
         val connected = _state.value.transmitStatus == SinkStatus.CONNECTED
         if (!connected && !copyIfDisconnected) return false
         if (typingJob?.isActive == true) {
             toast("Still typing the previous text.")
             return false
         }
-        if (prompt != null && interpretationCache[prompt to text] == null && llm == null) {
+        if (ask != null && interpretationCache[ask to text] == null && llm == null) {
             ensureLlm()
             toast("Loading the LLM model; try again when it's ready.")
             return false
@@ -2784,13 +2925,13 @@ class RecordingController(
         typingJob = scope.launch {
             _state.update { it.copy(isTyping = true) }
             try {
-                val final = if (prompt != null) interpret(text, prompt) ?: text else text
-                if (noteId != null && prompt != null && final != text) saveRewrite(noteId, final, prompt)
+                val final = if (ask != null) interpret(text, ask) ?: text else text
+                if (noteId != null && ask != null && final != text) saveRewrite(noteId, final, ask)
                 if (connected) {
                     typeOnKeyboard(final, noteId)
                 } else {
                     copyToClipboard(final)
-                    toast(if (prompt != null) "Rewritten and copied (no keyboard connected)" else "Copied (no keyboard connected)")
+                    toast(if (ask != null) "Rewritten and copied (no keyboard connected)" else "Copied (no keyboard connected)")
                 }
             } finally {
                 _state.update { it.copy(isTyping = false) }
@@ -2879,9 +3020,9 @@ class RecordingController(
         return true
     }
 
-    /** Keyboard mode's tap on a note: types it the way the toggle prefers (prompt 1 with "Transformed"). */
+    /** Keyboard mode's tap on a note: types it the way the toggle prefers (prompt 1 with "Transformed", while rewriting is on). */
     fun retypeNote(noteId: String): Boolean =
-        typeNoteWith(noteId, if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null)
+        typeNoteWith(noteId, if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null)
 
     /** Types the newest note that has text on the connected computer; says so when there's none. */
     fun typeLatestNote() {
@@ -2906,7 +3047,7 @@ class RecordingController(
         beginKeyboardSend(
             note.currentText,
             noteId,
-            if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED) _state.value.typePrompt else null,
+            if (_state.value.keyboardSend == KeyboardSend.TRANSFORMED && _state.value.rewriteEnabled) _state.value.typePrompt else null,
         )
         return true
     }
@@ -3128,7 +3269,8 @@ class RecordingController(
         // Compute the rewrite eagerly (in parallel with the countdown) so it is ready
         // to show. It is its own job, not a child of the countdown: choosing a version
         // cancels the countdown, and a "Transformed" choice must still get the rewrite.
-        if (prompt != null) {
+        // With rewriting off there is nothing to prepare: the send goes as dictated.
+        if (prompt != null && _state.value.rewriteEnabled) {
             pendingRewriteJob = scope.async {
                 val rewrite = interpretationCache[prompt to text] ?: run {
                     // Load the model if it isn't loaded yet rather than giving up at once.
@@ -3254,6 +3396,34 @@ class RecordingController(
         prefs.edit { putBoolean("llmEnabled", enabled) }
         _state.update { it.copy(llmEnabled = enabled) }
         if (enabled) loadLlm() else releaseLlm()
+        if (enabled) processExtractions()
+    }
+
+    /**
+     * Turns the rewrite on or off; the model itself stays governed by [setLlmEnabled].
+     * Turning it off stops the live rewrite mid-recording and clears the strip, the
+     * same way ending a recording does, so no half-written rewrite lingers on screen.
+     */
+    fun setRewriteEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean("rewriteEnabled", enabled) }
+        if (!enabled) {
+            // Stop the live rewrite and clear its strip, the way ending a recording does.
+            rewriteJob?.cancel()
+            _state.update { it.copy(rewriteEnabled = false, liveTransform = null) }
+        } else {
+            _state.update { it.copy(rewriteEnabled = true) }
+        }
+    }
+
+    /**
+     * Turns the wider task scan on or off. On, every finished note is read for tasks,
+     * not just pinned ones; turning it on with the model already on starts the scan
+     * at once.
+     */
+    fun setScanAllNotes(enabled: Boolean) {
+        prefs.edit { putBoolean("scanAllNotes", enabled) }
+        _state.update { it.copy(scanAllNotes = enabled) }
+        if (enabled && _state.value.llmEnabled) processExtractions()
     }
 
     fun setLlmChoice(choice: LlmChoice) {
@@ -3451,13 +3621,15 @@ class RecordingController(
      * shown as it arrives.
      */
     private fun rewriteLive(s: LiveSession) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         // One run at a time: a newer request is picked up by the loop when the run in
         // hand finishes, rather than cancelling it and starting over.
         if (rewriteJob?.isActive == true) return
         rewriteJob = scope.launch {
             while (true) {
                 delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+                // Rewriting was turned off mid-recording: stop where we are.
+                if (!_state.value.rewriteEnabled) return@launch
                 if (awaitLlm() == null) return@launch
                 val instruction = rewriteInstruction()
                 // One quiet pass for each finished utterance that doesn't have one yet.
@@ -3535,7 +3707,7 @@ class RecordingController(
 
     /** Pushes [s]'s rewrite to the UI: finished utterances, then the one being spoken. */
     private fun publishLiveRewrite(s: LiveSession, status: LiveTransform.Status = LiveTransform.Status.WAITING) {
-        if (!_state.value.llmEnabled) return
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
         val settled = settledRewrite(s)
         val tail = s.tail.rewritten.orEmpty()
         if (settled.isEmpty() && tail.isEmpty()) return
@@ -3546,7 +3718,7 @@ class RecordingController(
 
     /** The rewrite of every live segment, when there is one for all of them. */
     private fun liveRewriteFor(segments: List<LiveSegment>, revisionId: String): NoteRewrite? {
-        if (!_state.value.llmEnabled || segments.isEmpty() || segments.any { it.rewritten == null }) return null
+        if (!_state.value.llmEnabled || !_state.value.rewriteEnabled || segments.isEmpty() || segments.any { it.rewritten == null }) return null
         val text = segments.mapNotNull { it.rewritten }.joinToString(" ")
         if (text.isBlank()) return null
         return NoteRewrite(revisionId = revisionId, text = text, prompt = rewriteLabel())
@@ -3571,6 +3743,108 @@ class RecordingController(
         DebugLog.i(TAG, "reply was the worked example; asking again without it")
         onReset()
         current.transformStream(text, ask, withExample = false, onChunk = onChunk)
+    }
+
+    // Tasks in notes
+
+    /**
+     * Reads notes for to-dos, reminders and events, one at a time, when the
+     * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
+     * on, every finished note. Never while recording or in a conversation: the
+     * model and the speech model share the phone's memory, and the microphone
+     * comes first. The next change to the notes (a recording saved) starts it
+     * again.
+     */
+    private fun processExtractions() {
+        if (!_state.value.llmEnabled || extractJob?.isActive == true) return
+        extractJob = scope.launch {
+            while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
+                val next = store.notes.value.firstOrNull {
+                    (it.id + ":" + it.revisions.lastOrNull()?.id) !in extractionTried &&
+                        it.needsExtraction(MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes)
+                } ?: break
+                extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
+                extractTasks(next.id)
+            }
+        }
+    }
+
+    /**
+     * Reads [noteId] for tasks now (a card's "Find tasks"), loading the model
+     * if it isn't loaded. Reports why not when the model is off.
+     */
+    fun findTasks(noteId: String) {
+        if (!_state.value.llmEnabled) {
+            showError("Turn on the on-device model in Settings to find tasks in notes.")
+            return
+        }
+        scope.launch { extractTasks(noteId, force = true) }
+    }
+
+    private suspend fun extractTasks(noteId: String, force: Boolean = false) {
+        val note = store.note(noteId) ?: return
+        val revision = note.revisions.lastOrNull()?.takeIf { it.text.isNotBlank() } ?: return
+        val previous = note.extraction
+        val attempts = previous?.takeIf { it.revisionId == revision.id && !force }?.attempts ?: 0
+        store.update(noteId) {
+            it.copy(extraction = NoteExtraction(revision.id, ExtractionStatus.PENDING, previous?.items.orEmpty(), attempts + 1))
+        }
+        val outcome = try {
+            if (awaitLlm() == null) throw IllegalStateException("The model couldn't load.")
+            val reply = llmMutex.withLock {
+                val engine = llm ?: throw IllegalStateException("The model isn't loaded.")
+                engine.complete(
+                    TaskPrompt.SYSTEM,
+                    TaskPrompt.EXAMPLE_IN,
+                    TaskPrompt.EXAMPLE_OUT,
+                    TaskPrompt.user(revision.text),
+                    TaskPrompt.maxTokens(revision.text),
+                    TaskPrompt.GRAMMAR,
+                )
+            }
+            val found = NoteTasks.fromReply(reply, revision.text, note.createdAt)
+            DebugLog.i(TAG, "tasks: ${found.size} kept of ${TaskPrompt.parse(reply).size} found")
+            NoteExtraction(
+                revision.id, ExtractionStatus.DONE,
+                NoteTasks.merge(previous?.items.orEmpty(), found),
+                attempts + 1,
+                model = _state.value.llmChoice.shortName,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            NoteExtraction(
+                revision.id, ExtractionStatus.FAILED, previous?.items.orEmpty(), attempts + 1,
+                error = e.message ?: "Couldn't read this note for tasks.",
+            )
+        }
+        // Only store it if the text didn't change while the model read it.
+        store.update(noteId) { if (it.revisions.lastOrNull()?.id == revision.id) it.copy(extraction = outcome) else it }
+    }
+
+    private fun updateTask(noteId: String, taskId: String, change: (NoteTask) -> NoteTask) = store.update(noteId) { note ->
+        val e = note.extraction ?: return@update note
+        note.copy(extraction = e.copy(items = e.items.map { if (it.id == taskId) change(it) else it }))
+    }
+
+    fun setTaskDone(noteId: String, taskId: String, done: Boolean) {
+        if (done) TaskReminders.cancel(context, noteId, taskId)
+        updateTask(noteId, taskId) { it.copy(done = done, reminderAt = if (done) null else it.reminderAt) }
+    }
+
+    fun dismissTask(noteId: String, taskId: String) {
+        TaskReminders.cancel(context, noteId, taskId)
+        updateTask(noteId, taskId) { it.copy(dismissed = true, reminderAt = null) }
+    }
+
+    /** Sets (or with null, clears) a reminder notification for a task at [at]. */
+    fun setTaskReminder(noteId: String, task: NoteTask, at: Long?) {
+        if (at == null) {
+            TaskReminders.cancel(context, noteId, task.id)
+        } else {
+            TaskReminders.schedule(context, noteId, task.id, task.text, at)
+        }
+        updateTask(noteId, task.id) { it.copy(reminderAt = at) }
     }
 
     /**
