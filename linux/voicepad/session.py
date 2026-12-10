@@ -31,10 +31,12 @@ PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than
 MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
 KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
-# Auto gain: target RMS level (~-20 dBFS) so quiet and loud mics are
-# normalised before the VAD and model.
-_TARGET_RMS = 0.1
-_AGC_RATE = 0.01  # how fast gain adapts per frame
+# Auto gain: target RMS level (~-16 dBFS) so quiet and loud mics reach the
+# VAD and model at a consistent level. Fast adaptation so quiet mics don't
+# miss the first several seconds of speech.
+_TARGET_RMS = 0.15
+_AGC_RATE_UP = 0.08    # how fast gain INCREASES (fast — quiet mics)
+_AGC_RATE_DOWN = 0.02  # how fast gain DECREASES (slow — avoids pumping)
 _MAX_GAIN = 8.0
 
 # Silence watchdog: restart the audio source when no speech is detected
@@ -113,8 +115,8 @@ class Session:
         self.auto_split = autosplit.OFF
         # Microphone sensitivity
         self.mic_sensitivity = mic_sensitivity
-        vad_threshold = 0.5 if mic_sensitivity == "normal" else 0.3
-        self._max_gain = 8.0 if mic_sensitivity == "normal" else 30.0
+        vad_threshold = 0.5 if mic_sensitivity == "normal" else 0.25
+        self._max_gain = 8.0 if mic_sensitivity == "normal" else 50.0
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
         self.separate_speakers = False
@@ -255,7 +257,8 @@ class Session:
             rms = float(np.sqrt(np.mean(samples * samples)))
             if rms > 1e-6:
                 target = _TARGET_RMS / max(rms, 1e-6)
-                self._gain += (target - self._gain) * _AGC_RATE
+                rate = _AGC_RATE_UP if target > self._gain else _AGC_RATE_DOWN
+                self._gain += (target - self._gain) * rate
                 self._gain = max(0.1, min(self._max_gain, self._gain))
                 samples = samples * self._gain
             # Recompute level for the UI after gain
