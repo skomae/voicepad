@@ -173,6 +173,8 @@ class ConversationController(
 
     companion object {
         private const val TICK_MS = 500L
+        /** How many times a turn's read-aloud is tried before it's given up on. */
+        private const val MAX_SPEAK_ATTEMPTS = 3
         private const val SR = AudioRecorder.SAMPLE_RATE
         /** Context kept either side of detected speech. */
         private const val PAD = SR / 4
@@ -470,6 +472,8 @@ class ConversationController(
     private var separationCount = 0
     /** Turns already read aloud (or that shouldn't be). */
     private val spokenTurns = mutableSetOf<Long>()
+    /** Read-aloud tries per turn: a line that didn't come out is retried a few times. */
+    private val speakAttempts = mutableMapOf<Long, Int>()
     /**
      * Stretches of the recording during which the phone was talking. Speech
      * found there is the phone's own voice coming back through the mic.
@@ -666,6 +670,9 @@ class ConversationController(
             releaseHeld()
             // Give translations of the last turns a moment to land in the note.
             withTimeoutOrNull(15_000) { translationJobs.values.toList().joinAll() }
+            // ... and read the last ones aloud too, if that's on: stopping the
+            // conversation shouldn't swallow the final lines.
+            if (settings.autoSpeak) speakSettled(s, recorder.sampleCount, ignoreGap = true)
             save(s)
             s.lanes.forEach { it.detector?.release() }
         }
@@ -898,16 +905,26 @@ class ConversationController(
     /**
      * Reads out translations of turns that are finished: translated, and no
      * longer able to continue (the speaker has been quiet long enough).
+     * [ignoreGap] skips the quiet wait — used once the session has ended,
+     * when no more words can come.
      */
-    private fun speakSettled(s: Session, now: Int) {
+    private fun speakSettled(s: Session, now: Int, ignoreGap: Boolean = false) {
         for (turn in _state.value.turns) {
             if (turn.session != s.number || turn.id in spokenTurns) continue
             val translation = turn.translation ?: continue
             // Held open for a thinking pause, or its translation is being redone: not finished yet.
             if (turn.held || turn.pending) continue
-            if (turn.id in translationJobs || now - turn.end < Turns.MAX_GAP_SECONDS * SR) continue
+            if (turn.id in translationJobs || (!ignoreGap && now - turn.end < Turns.MAX_GAP_SECONDS * SR)) continue
             spokenTurns += turn.id
-            speech.enqueue(speechId(turn.id, turn.target), translation, turn.target)
+            val done = speech.enqueue(speechId(turn.id, turn.target), translation, turn.target)
+            // A line that couldn't be spoken unmarks its turn so a later tick tries
+            // again — a voice that was still downloading, a synthesis that hiccuped.
+            // A phone that can never speak it is asked only a few times, not every tick.
+            val attempt = (speakAttempts[turn.id] ?: 0) + 1
+            speakAttempts[turn.id] = attempt
+            if (attempt <= MAX_SPEAK_ATTEMPTS) {
+                scope.launch { done.invokeOnCompletion { cause -> if (cause != null) spokenTurns -= turn.id } }
+            }
         }
     }
 
