@@ -59,12 +59,14 @@ with tempfile.TemporaryDirectory() as tmp:
     index.write_text(json.dumps(mac))
     store = NoteStore(base=Path(tmp))
     notes = store.all()
+    notes.sort(key=lambda n: n["createdAt"])
     check("a Mac notes.json loads, minus its rubbish entries", len(notes) == 2, str(len(notes)))
-    check("createdAt becomes milliseconds", notes[0]["createdAt"] == ms, str(notes[0]["createdAt"]))
+    first = next(n for n in notes if n["createdAt"] > 0)
+    check("createdAt becomes milliseconds", first["createdAt"] == ms, str(first["createdAt"]))
     check("the revision timestamp comes from `date`",
-          notes[0]["revisions"][0]["timestamp"] == timestamp_ms("2026-11-27T11:06:27Z"))
-    check("the text still reads", current_text(notes[0]) == "Sorry, I think say should work now.")
-    check("duration becomes durationSeconds", notes[0]["durationSeconds"] == 8.711625)
+          first["revisions"][0]["timestamp"] == timestamp_ms("2026-11-27T11:06:27Z"))
+    check("the text still reads", current_text(first) == "Sorry, I think say should work now.")
+    check("duration becomes durationSeconds", first["durationSeconds"] == 8.711625)
 
     # The list sorts newest first and divides by day: nothing here may raise.
     ordered = sorted(notes, key=lambda n: n["createdAt"], reverse=True)
