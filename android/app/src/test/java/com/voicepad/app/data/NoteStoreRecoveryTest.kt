@@ -137,4 +137,60 @@ class NoteStoreRecoveryTest {
         assertNull(s.note("j"))
         assertFalse(wav.exists())
     }
+
+    @Test
+    fun `notes are stored one file per UTC day under notes`() {
+        val s = store()
+        val first = 1_780_000_000_000L
+        val second = first + 36L * 60 * 60 * 1000 // the next UTC day
+        s.add(Note(id = "k", createdAt = first))
+        s.add(Note(id = "l", createdAt = second))
+
+        val dayFiles = File(tmp.root, "notes").listFiles()!!.filter { it.name.endsWith(".json") }
+        assertEquals(2, dayFiles.size)
+        assertTrue(dayFiles.all { it.name.matches(Regex("""\d{8}\.json""")) })
+        val firstDay = java.time.Instant.ofEpochMilli(first).atZone(java.time.ZoneOffset.UTC)
+            .toLocalDate().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"))
+        assertTrue(File(File(tmp.root, "notes"), "$firstDay.json").exists())
+
+        val reopened = store()
+        assertEquals(setOf("k", "l"), reopened.notes.value.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `a legacy notes json migrates to day files and is kept as deprecated`() {
+        val createdAt = 1_000L
+        val nextDay = createdAt + 24L * 60 * 60 * 1000
+        File(tmp.root, "notes.json").writeText(
+            """[{"id":"m","createdAt":$createdAt,"revisions":[{"text":"one","source":"TRANSCRIPTION"}]},
+               {"id":"n","createdAt":$nextDay,"revisions":[{"text":"two","source":"TRANSCRIPTION"}]}]"""
+        )
+        File(tmp.root, "notes.json.bak").writeText("[]")
+
+        val s = store()
+
+        assertEquals(setOf("m", "n"), s.notes.value.map { it.id }.toSet())
+        assertTrue(File(tmp.root, "notes.json.deprecated").exists())
+        assertFalse(File(tmp.root, "notes.json").exists())
+        assertFalse(File(tmp.root, "notes.json.bak").exists())
+        assertEquals(2, File(tmp.root, "notes").listFiles()!!.count { it.name.endsWith(".json") })
+        assertEquals("one", s.note("m")!!.currentText)
+    }
+
+    @Test
+    fun `a corrupt day file falls back to its backup`() {
+        val s = store()
+        val createdAt = 1_780_000_000_000L
+        s.add(Note(id = "p", createdAt = createdAt))
+        s.add(Note(id = "q", createdAt = createdAt)) // the second write leaves a .bak
+
+        val dayFile = File(tmp.root, "notes").listFiles()!!.single { it.name.endsWith(".json") }
+        assertTrue(File(dayFile.path + ".bak").exists())
+        dayFile.writeText("{ truncated")
+
+        val reopened = store()
+
+        assertNotNull(reopened.note("p"))
+        assertNull(reopened.note("q")) // only what the backup held
+    }
 }

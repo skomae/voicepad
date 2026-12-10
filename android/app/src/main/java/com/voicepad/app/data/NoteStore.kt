@@ -6,18 +6,32 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 /**
  * Persists notes as JSON and audio as WAV files under [baseDir].
  *
- * Every state change is written to disk immediately (atomically), so after a
- * crash [recoverAfterRestart] can tell exactly which recordings still need
- * transcription.
+ * Notes live in one file per UTC day (`notes/YYYYMMDD.json`, with a `.bak`
+ * sibling as crash backup), so a change only rewrites the day it touched
+ * instead of the whole history. Each change is written to disk before it is
+ * published, so after a crash [recoverAfterRestart] can tell exactly which
+ * recordings still need transcription.
+ *
+ * A `notes.json` from an older version (or from the Mac app) is migrated to
+ * day files once, on first start, and kept as `notes.json.deprecated`.
  */
 class NoteStore(baseDir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
-    private val indexFile = File(baseDir, "notes.json")
+    private val legacyIndex = File(baseDir, "notes.json")
+    private val notesDir = File(baseDir, "notes")
     val recordingsDir: File = File(baseDir, "recordings").apply { mkdirs() }
+
+    init {
+        migrateLegacyIndex()
+        notesDir.mkdirs()
+    }
 
     private val _notes = MutableStateFlow(load())
     val notes: StateFlow<List<Note>> = _notes.asStateFlow()
@@ -177,42 +191,106 @@ class NoteStore(baseDir: File) {
 
     @Synchronized
     private fun mutate(transform: (List<Note>) -> List<Note>) {
-        val updated = transform(_notes.value)
-        save(updated)
+        val previous = _notes.value
+        val updated = transform(previous)
+        save(previous, updated)
         _notes.value = updated
     }
 
-    private fun load(): List<Note> {
-        for (file in listOf(indexFile, File(indexFile.path + ".bak"))) {
-            if (!file.exists()) continue
-            try {
-                return json.decodeFromString<List<Note>>(file.readText())
-            } catch (_: Exception) {
-                // Corrupt: fall through to the backup rather than losing every note.
-            }
-        }
-        return emptyList()
+    // ------------------------------------------------------------------
+    // Migration from the old single notes.json
+    // ------------------------------------------------------------------
+
+    /**
+     * Splits a `notes.json` from an older version into day files, keeping it
+     * as `notes.json.deprecated` so a rollback still works. Never overwrites
+     * day files that already exist.
+     */
+    private fun migrateLegacyIndex() {
+        if (!legacyIndex.exists()) return
+        if (notesDir.isDirectory && notesDir.listFiles()?.any { it.name.endsWith(".json") } == true) return
+        // The old store kept the previous version as notes.json.bak: use it
+        // when the main file is torn rather than losing the whole history.
+        val legacy = decodeNotes(legacyIndex) ?: decodeNotes(File(legacyIndex.path + ".bak")) ?: return
+        notesDir.mkdirs()
+        legacy.groupBy { dayKey(it.createdAt) }.forEach { (day, dayNotes) -> writeDay(day, dayNotes) }
+        File(legacyIndex.path + ".deprecated").delete()
+        legacyIndex.renameTo(File(legacyIndex.path + ".deprecated"))
+        File(legacyIndex.path + ".bak").delete()
     }
 
-    private fun save(notes: List<Note>) {
-        val tmp = File(indexFile.path + ".tmp")
+    // ------------------------------------------------------------------
+    // Load / save
+    // ------------------------------------------------------------------
+
+    private fun load(): List<Note> {
+        val files = notesDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".json") && !it.name.endsWith(".bak") && !it.name.endsWith(".tmp") }
+            ?.sortedBy { it.name }
+            ?: return emptyList()
+        val out = mutableListOf<Note>()
+        for (file in files) {
+            // A corrupt day file falls back to its own backup, not to losing the day.
+            val dayNotes = decodeNotes(file) ?: decodeNotes(File(file.path + ".bak")) ?: continue
+            out += dayNotes
+        }
+        return out
+    }
+
+    private fun decodeNotes(file: File): List<Note>? {
+        if (!file.exists()) return null
+        return try {
+            json.decodeFromString<List<Note>>(file.readText())
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Writes every day whose notes changed between [previous] and [updated].
+     * Untouched days are never re-encoded, so a live commit costs one day's
+     * file rather than the whole history.
+     */
+    private fun save(previous: List<Note>, updated: List<Note>) {
+        val before = previous.groupBy { dayKey(it.createdAt) }
+        val after = updated.groupBy { dayKey(it.createdAt) }
+        val changed = (before.keys + after.keys).filter { before[it].orEmpty() != after[it].orEmpty() }
+        for (day in changed) writeDay(day, after[day].orEmpty())
+    }
+
+    /**
+     * Atomically writes one day's file (synchronously: a crash right after a
+     * change must leave the change on disk). The previous file becomes the
+     * `.bak` sibling by rename, which is as crash-safe as a copy and free.
+     */
+    private fun writeDay(day: String, dayNotes: List<Note>) {
+        val target = File(notesDir, "$day.json")
+        val bak = File(notesDir, "$day.json.bak")
+        if (dayNotes.isEmpty()) {
+            target.delete()
+            bak.delete()
+            return
+        }
+        val tmp = File(notesDir, "$day.json.tmp")
         tmp.outputStream().use { out ->
-            out.write(json.encodeToString(notes).toByteArray())
+            out.write(json.encodeToString(dayNotes).toByteArray())
             out.fd.sync()
         }
-        // Keep the previous file as the backup by renaming it, not copying it: the
-        // copy cost a full extra write of the whole history on every edit, and the
-        // rename is just as crash-safe (a missing notes.json falls back to .bak).
-        val bak = File(indexFile.path + ".bak")
-        if (indexFile.exists()) {
+        if (target.exists()) {
             bak.delete()
-            indexFile.renameTo(bak)
+            target.renameTo(bak)
         }
-        check(tmp.renameTo(indexFile)) { "Could not save notes." }
+        check(tmp.renameTo(target)) { "Could not save notes." }
     }
 
     companion object {
         const val MIN_SECONDS = 1.0
+
+        private val DAY_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd")
+
+        /** The UTC calendar day of [createdAt], as the day file's name. */
+        private fun dayKey(createdAt: Long): String =
+            Instant.ofEpochMilli(createdAt).atZone(ZoneOffset.UTC).toLocalDate().format(DAY_FORMAT)
     }
 }
 
