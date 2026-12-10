@@ -13,6 +13,7 @@ and microphone threads, so they only write to `_State`; a timer paints it on the
 UI thread.
 """
 
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -22,7 +23,7 @@ from rich.markup import escape
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.command import DiscoveryHit, Hit, Hits, Provider
@@ -323,7 +324,7 @@ class VoicepadApp(App):
                 yield NotesList(id="notes")
             with Vertical(id="main"):
                 yield Static(id="status")
-                with Vertical(id="selected-note"):
+                with VerticalScroll(id="selected-note"):
                     yield Static(id="selected-text")
                 with Vertical(id="live-note"):
                     yield Static(id="live-text")
@@ -595,35 +596,57 @@ class VoicepadApp(App):
             # that is no longer composed must not take the app down.
             return
 
+    @staticmethod
+    def _clock(ms: int) -> str:
+        return time.strftime("%H:%M", time.localtime(ms / 1000))
+
     def _refresh_panes(self, snapshot: dict | None = None):
-        """The right pane: selected note's full text above, live note below."""
+        """The right pane: all finished notes (transcript) above, live note below."""
         assert self.store is not None
         if snapshot is None:
             snapshot = self.state.snapshot()
+        viewport = self.query_one("#selected-note").size.width
+        width = max(20, viewport - 4) if viewport > 4 else 60
 
-        # --- top pane: selected note -------------------------------------------
-        note = self._shown_note()
-        top = self.query_one("#selected-text", Static)
-        if note:
-            text = current_text(note) or note.get("partialText") or ""
-            when = dates.absolute(note["createdAt"])
-            duration = note.get("durationSeconds") or 0
-            dur = f"{int(duration // 60)}:{int(duration % 60):02d}" if duration else ""
-            status = note.get("status") or ""
-            state = {"RECORDING": "listening", "PENDING": "waiting for the model",
-                     "IN_PROGRESS": "transcribing again", "DONE": "",
-                     "FAILED": "failed"}.get(status, status)
-            meta = f"[dim]{escape(when)}[/]"
-            if dur:
-                meta += f" [dim]· {dur}[/]"
-            if state:
-                meta += f" [dim]· {escape(state)}[/]"
-            if note.get("pinned"):
-                meta += " [yellow]★[/]"
-            body = escape(text) if text else "[dim](nothing said yet)[/]"
-            top.update(meta + "\n" + body)
-        else:
-            top.update("[dim]Press space to listen; notes appear on the left.[/]")
+        # --- top pane: transcript of all finished notes -----------------------
+        notes = self._notes_for_list()
+        recording = self._current_id()
+
+        top = Text()
+        group = None
+        for i, n in enumerate(notes):
+            if n["id"] == recording:
+                continue  # live note goes in the bottom pane
+            label = dates.day_label(n["createdAt"])
+            if label != group:
+                if top.plain:
+                    top.append("\n")
+                top.append(f"── {label} ", style="dim")
+                top.append("─" * 12, style="dim")
+                top.append("\n")
+                group = label
+            said = (current_text(n) or n.get("partialText") or "").replace("\n", " ")
+            top.append(self._clock(n["createdAt"]), style="dim")
+            top.append("  ")
+            if n.get("pinned"):
+                top.append("★ ", style="yellow")
+            if said:
+                wrapped = textwrap.wrap(said, width=width - 10) if len(said) > width - 10 else [said]
+                top.append(wrapped[0])
+                for line in wrapped[1:]:
+                    top.append("\n" + " " * 10 + line)
+            else:
+                top.append("(no speech)", style="dim")
+            top.append("\n\n")
+
+        if not top.plain:
+            top.append("No notes yet — press space to listen.", style="dim")
+
+        scroller = self.query_one("#selected-note", VerticalScroll)
+        self.query_one("#selected-text", Static).update(top)
+        # Scroll to the last finished note (or the top if none exist)
+        scroller.scroll_end(animate=False)
+        self.call_after_refresh(scroller.scroll_end, animate=False)
 
         # --- bottom pane: live note --------------------------------------------
         live_id = self._current_id()

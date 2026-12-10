@@ -104,6 +104,30 @@ class Settings:
     def waveform_style(self, value: str):
         self._set("waveformStyle", value)
 
+    @property
+    def record_shortcut(self) -> str:
+        return self._data.get("recordShortcut", "<Ctrl>R")
+
+    @record_shortcut.setter
+    def record_shortcut(self, value: str):
+        self._set("recordShortcut", value)
+
+    @property
+    def paste_shortcut(self) -> str:
+        return self._data.get("pasteShortcut", "")
+
+    @paste_shortcut.setter
+    def paste_shortcut(self, value: str):
+        self._set("pasteShortcut", value)
+
+    @property
+    def copy_shortcut(self) -> str:
+        return self._data.get("copyShortcut", "")
+
+    @copy_shortcut.setter
+    def copy_shortcut(self, value: str):
+        self._set("copyShortcut", value)
+
     # Automatic clean-up, with the Android app's keys.
     def cleanup_age(self, action: str) -> "cleanup.AutoAge":
         return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), _CLEANUP_DEFAULTS[action])

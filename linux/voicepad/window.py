@@ -277,6 +277,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
         GLib.timeout_add(80, self._tick)
         GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
         self.connect("close-request", self._on_close)
+        # Spacebar toggles recording when no text entry is focused
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_window_key)
+        self.add_controller(keys)
         self.set_focus(self.record_button)
         if self.settings.record_on_open:
             self.start_recording()
@@ -936,9 +940,16 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.list_box.append(self._note_card(n, text, live))
             shown += 1
         self.stack.set_visible_child_name("notes" if shown else "empty")
-        if self.query and not shown:
+        if self._pin_filter and not shown:
+            self.empty.set_title("No pinned notes")
+            self.empty.set_description("Pin a note and it'll appear here.")
+        elif self.query and not shown:
             self.empty.set_title("No matches")
             self.empty.set_description(None)
+        elif not shown:
+            self.empty.set_title("Say something")
+            self.empty.set_description("Speech is transcribed on this computer as you talk. "
+                                       "Pauses split it into sentences; nothing leaves the device.")
         if at_bottom and not self.query:
             GLib.idle_add(self._scroll_to_bottom)
 
@@ -1172,6 +1183,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
             GLib.idle_add(lambda: (app.release(), app.quit()))
 
         threading.Thread(target=finish, daemon=True).start()
+        return False
+
+    def _on_window_key(self, _controller, keyval, _keycode, state):
+        """Spacebar toggles recording when no text widget is focused."""
+        if keyval == Gdk.KEY_space:
+            focus = self.get_focus()
+            if not isinstance(focus, (Gtk.Entry, Gtk.SearchEntry, Gtk.TextView, Gtk.PasswordEntry)):
+                self.toggle_recording()
+                return True
         return False
 
 
