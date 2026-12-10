@@ -185,8 +185,8 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 | `space` | listen / stop |
 | `n` | split into the next note |
 | `c` `p` | copy / pin the selected note |
-| `a` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
-| `v` | type each finished note into the focused app (the same *Paste when done* setting) |
+| `A` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
+| `V` | paste each finished note into the focused app (the same *Paste when done* setting) |
 | `s` | separate speakers from the next note |
 | `r` | transcribe again |
 | `enter` | open the highlighted note |
