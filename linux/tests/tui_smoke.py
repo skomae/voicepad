@@ -144,14 +144,14 @@ async def scenario_basic() -> None:
         await pilot.pause(0.2)
         check("a clipboard that cannot work does not crash the app", app.is_running)
         restore()
-        await pilot.press("a")
+        await pilot.press("A")
         await pilot.pause(0.2)
         strip = str(app.query_one("#log", Static).content)
-        check("a turns auto-copy on", app.settings.copy_when_done is True and "Auto-copy on" in strip, strip)
-        await pilot.press("a")
+        check("A turns auto-copy on", app.settings.copy_when_done is True and "Auto-copy on" in strip, strip)
+        await pilot.press("A")
         await pilot.pause(0.2)
         strip = str(app.query_one("#log", Static).content)
-        check("a turns auto-copy off again",
+        check("A turns auto-copy off again",
               app.settings.copy_when_done is False and "Auto-copy off" in strip, strip)
         await pilot.press("p")
         await pilot.pause(0.5)
@@ -260,7 +260,9 @@ async def scenario_autocopy() -> None:
             check("auto-copy raises the same toast as a manual copy",
                   len(toasts) == 1 and "After early nightfall" in str(toasts[0].message),
                   str([str(t.message) for t in toasts]))
-            check("the top bar says auto-copy is on", app.sub_title == "auto-copy on", app.sub_title)
+            check("the top bar shows both delivery states",
+                  "auto-copy on" in app.sub_title and "paste into app off" in app.sub_title,
+                  app.sub_title)
             strip = str(app.query_one("#log", Static).content)
             check("auto-copy says so in the strip", "Copied" in strip, strip)
     finally:
@@ -268,7 +270,7 @@ async def scenario_autocopy() -> None:
 
 
 async def scenario_typing() -> None:
-    """`v` types a finished note into the focused app — once, with the note's text."""
+    """`V` pastes a finished note into the focused app — once, with the note's text."""
     data = Path(tempfile.mkdtemp(prefix="vp-tui-type-"))
     calls: list[str] = []
     real_type = typing_module.type_text
@@ -278,11 +280,13 @@ async def scenario_typing() -> None:
         app = make_app("speech.wav", data)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.2)
-            await pilot.press("v")
+            await pilot.press("V")
             await pilot.pause(0.1)
-            check("v turns typing-into-the-app on", app.settings.paste_when_done)
+            check("V turns paste-into-app on", app.settings.paste_when_done)
+            check("the top bar shows paste-into-app is on",
+                  "paste into app on" in app.sub_title, app.sub_title)
             strip = str(app.query_one("#log", Static).content)
-            check("v says where the text will go", "click into the app" in strip, strip)
+            check("V says where the text will go", "click into the app" in strip, strip)
             await pilot.press("space")
             done = await wait_for(pilot, lambda: done_notes(data), timeout=90)
             typed = await wait_for(pilot, lambda: bool(calls), timeout=15)
@@ -330,7 +334,7 @@ async def scenario_copy_while_listening() -> None:
 
 
 async def scenario_edit_note() -> None:
-    """e edits a note in $EDITOR and offers the words the edit brought in."""
+    """`E` edits a note in $EDITOR and offers the words the edit brought in."""
     import stat
 
     data = Path(tempfile.mkdtemp(prefix="vp-tui-edit-"))
@@ -348,7 +352,7 @@ async def scenario_edit_note() -> None:
                            "revisions": [{"id": "r0", "text": "the spoken voice pad note",
                                           "timestamp": 1, "source": "TRANSCRIPTION"}]})
             app.picked = "seed"
-            await pilot.press("e")
+            await pilot.press("E")
             await pilot.pause(0.5)
             note = app.store.get("seed")
             texts = [r["text"] for r in (note or {}).get("revisions", [])]
@@ -376,7 +380,7 @@ async def scenario_edit_note() -> None:
 
 
 async def scenario_edit_while_listening() -> None:
-    """e on the live note splits it, edits the finished text, and copies it back."""
+    """`E` on the live note splits it, edits the finished text, and copies it back."""
     import stat
 
     data = Path(tempfile.mkdtemp(prefix="vp-tui-editlive-"))
@@ -439,7 +443,7 @@ async def scenario_edit_while_listening() -> None:
                   app.session is not None and app.session.recording
                   and app.session.current_note == live_id,
                   f"{live_id} -> {app.session.current_note if app.session else None}")
-            await pilot.press("e")
+            await pilot.press("E")
             await pilot.pause(0.6)
             check("editing the live note split it",
                   app.session.current_note != live_id, f"{live_id} -> {app.session.current_note}")
@@ -475,16 +479,16 @@ async def scenario_edit_while_listening() -> None:
 
 
 async def scenario_split_timing() -> None:
-    """t asks for the pause that starts a new note, and remembers the answer."""
+    """`T` asks for the pause that starts a new note, and remembers the answer."""
     from voicepad.settings import Settings
 
     data = Path(tempfile.mkdtemp(prefix="vp-tui-timing-"))
     app = make_app("speech.wav", data)
     async with app.run_test(size=(120, 36)) as pilot:
         await pilot.pause(0.2)
-        await pilot.press("t")
+        await pilot.press("T")
         await pilot.pause(0.2)
-        check("t opens the split-timing prompt",
+        check("T opens the split-timing prompt",
               app.screen.__class__.__name__ == "_SplitScreen", app.screen.__class__.__name__)
         await pilot.press("7")
         await pilot.press("enter")
@@ -498,7 +502,7 @@ async def scenario_split_timing() -> None:
         check("the rule is the custom one", app.session.auto_split.key == autosplit.CUSTOM
               and app.session.auto_split.badge == "7s", str(app.session.auto_split))
         # A typo says so and leaves the rule alone.
-        await pilot.press("t")
+        await pilot.press("T")
         await pilot.pause(0.2)
         await pilot.press("x")
         await pilot.press("enter")
@@ -507,6 +511,59 @@ async def scenario_split_timing() -> None:
               str(app.session.auto_split))
         strip = str(app.query_one("#log", Static).content)
         check("a non-number says why", "whole number" in strip, strip)
+
+
+async def scenario_lower_guard() -> None:
+    """The four risky keys want Shift: a stray lowercase a, v, t or e must do
+    nothing at all — no toggle, no prompt, no editor."""
+    import stat
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-guard-"))
+    work = Path(tempfile.mkdtemp(prefix="vp-tui-guard-editor-"))
+    marker = work / "editor-ran"
+    tool = work / "fake-editor"
+    tool.write_text(f'#!/bin/sh\ntouch "{marker}"\nprintf "edited by accident\\n" > "$1"\n')
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    saved_editor = os.environ.get("EDITOR")
+    os.environ["EDITOR"] = str(tool)
+    app = make_app("speech.wav", data)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.store is not None
+            app.store.add({"id": "seed", "createdAt": int(time.time() * 1000), "status": "DONE",
+                           "revisions": [{"id": "r0", "text": "the spoken voice pad note",
+                                          "timestamp": 1, "source": "TRANSCRIPTION"}]})
+            app.picked = "seed"
+            for key in ("a", "v", "t", "e"):
+                await pilot.press(key)
+            await pilot.pause(0.3)
+            check("lowercase a does not toggle auto-copy", app.settings.copy_when_done is False)
+            check("lowercase v does not toggle paste-into-app", app.settings.paste_when_done is False)
+            strip = str(app.query_one("#log", Static).content)
+            check("the lowercase keys say nothing in the strip",
+                  "Auto-copy" not in strip and "Paste into app" not in strip, strip)
+            check("lowercase t does not open the split-timing prompt",
+                  app.screen.__class__.__name__ != "_SplitScreen", app.screen.__class__.__name__)
+            check("lowercase e does not run the editor", not marker.exists())
+            note = app.store.get("seed")
+            check("lowercase e leaves the note alone",
+                  len((note or {}).get("revisions", [])) == 1,
+                  str([r["text"] for r in (note or {}).get("revisions", [])]))
+            # The capitals still work, and the top bar shows both states at once.
+            await pilot.press("A")
+            await pilot.press("V")
+            await pilot.pause(0.2)
+            check("A and V still toggle their settings",
+                  app.settings.copy_when_done is True and app.settings.paste_when_done is True)
+            check("the top bar shows both states on",
+                  "auto-copy on" in app.sub_title and "paste into app on" in app.sub_title,
+                  app.sub_title)
+    finally:
+        if saved_editor is None:
+            os.environ.pop("EDITOR", None)
+        else:
+            os.environ["EDITOR"] = saved_editor
 
 
 async def scenario_search_and_help() -> None:
@@ -557,6 +614,7 @@ async def main():
     await scenario_edit_while_listening()
     await scenario_edit_note()
     await scenario_split_timing()
+    await scenario_lower_guard()
     await scenario_search_and_help()
     print("tui smoke test passed")
 
