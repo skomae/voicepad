@@ -104,17 +104,22 @@ class _Recording:
 
 class Session:
     def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
-                 listener: Listener | None = None, language: str = ""):
+                 listener: Listener | None = None, language: str = "",
+                 mic_sensitivity: str = "normal"):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
         self.language = language
         self.auto_split = autosplit.OFF
+        # Microphone sensitivity
+        self.mic_sensitivity = mic_sensitivity
+        vad_threshold = 0.5 if mic_sensitivity == "normal" else 0.3
+        self._max_gain = 8.0 if mic_sensitivity == "normal" else 30.0
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
         self.separate_speakers = False
         self._vad_path = vad_path
-        self._detector = SpeechDetector(vad_path)
+        self._detector = SpeechDetector(vad_path, vad_threshold)
         self._spectrum = spectrum.Spectrum()
         self._lock = threading.Lock()
         self._current: _Recording | None = None
@@ -251,7 +256,7 @@ class Session:
             if rms > 1e-6:
                 target = _TARGET_RMS / max(rms, 1e-6)
                 self._gain += (target - self._gain) * _AGC_RATE
-                self._gain = max(0.1, min(_MAX_GAIN, self._gain))
+                self._gain = max(0.1, min(self._max_gain, self._gain))
                 samples = samples * self._gain
             # Recompute level for the UI after gain
             rms = float(np.sqrt(np.mean(samples * samples)))

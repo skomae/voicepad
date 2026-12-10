@@ -16,10 +16,10 @@ class SpeechDetector:
     Not thread-safe: one instance per stream.
     """
 
-    def __init__(self, model_path: str):
+    def __init__(self, model_path: str, threshold: float = 0.5):
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = model_path
-        config.silero_vad.threshold = 0.5
+        config.silero_vad.threshold = threshold
         # A quarter-second gap ends an utterance: short enough to keep a switch
         # between languages out of one model call, long enough not to cut
         # between words.

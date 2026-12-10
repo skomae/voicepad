@@ -128,6 +128,16 @@ class Settings:
     def copy_shortcut(self, value: str):
         self._set("copyShortcut", value)
 
+    @property
+    def mic_sensitivity(self) -> str:
+        """\"normal\" or \"high\" — high sensitivity lowers VAD threshold and
+        raises the auto gain ceiling for quiet microphones."""
+        return self._data.get("micSensitivity", "normal")
+
+    @mic_sensitivity.setter
+    def mic_sensitivity(self, value: str):
+        self._set("micSensitivity", value)
+
     # Automatic clean-up, with the Android app's keys.
     def cleanup_age(self, action: str) -> "cleanup.AutoAge":
         return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), _CLEANUP_DEFAULTS[action])

@@ -311,7 +311,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
-                               _UiListener(self), language=self.settings.language)
+                               _UiListener(self), language=self.settings.language,
+                               mic_sensitivity=self.settings.mic_sensitivity)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so
@@ -872,6 +873,20 @@ class VoicePadWindow(Adw.ApplicationWindow):
         speak.add(sep)
         page.add(speak)
 
+        mic = Adw.PreferencesGroup(
+            title="Microphone",
+            description="How sensitively VoicePad listens. High mode helps quiet "
+                        "lavalier or distant microphones by boosting gain and "
+                        "lowering the voice detection threshold.")
+        mic_labels = Gtk.StringList.new(["Normal", "High sensitivity"])
+        mic_row = Adw.ComboRow(title="Sensitivity", model=mic_labels, subtitle_lines=0,
+                               subtitle="Normal for desktop mics; High for lavaliers")
+        current = self.settings.mic_sensitivity
+        mic_row.set_selected(0 if current == "normal" else 1)
+        mic_row.connect("notify::selected", self._mic_sensitivity_changed)
+        mic.add(mic_row)
+        page.add(mic)
+
         vis = Adw.PreferencesGroup(
             title="Visualizer",
             description="The animated bar that shows your voice level during recording.")
@@ -895,6 +910,17 @@ class VoicePadWindow(Adw.ApplicationWindow):
         style = "level" if row.get_selected() == 0 else "spectrum"
         self.settings.waveform_style = style
         self.waveform.set_style(style)
+
+    def _mic_sensitivity_changed(self, row, _pspec):
+        value = "normal" if row.get_selected() == 0 else "high"
+        self.settings.mic_sensitivity = value
+        # Recreate session with new sensitivity
+        self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
+                               _UiListener(self), language=self.settings.language,
+                               mic_sensitivity=value)
+        self.session.auto_split = self.settings.auto_split
+        if self.settings.separate_speakers:
+            self.session.set_separate_speakers(True)
 
     # --- paste when done ----------------------------------------------------
 

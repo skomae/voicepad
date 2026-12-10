@@ -347,7 +347,8 @@ class VoicepadApp(App):
         if self.data_root is not None:
             dictionary.use_base(self.data_root)
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
-                               self.listener, language=self.settings.language)
+                               self.listener, language=self.settings.language,
+                               mic_sensitivity=self.settings.mic_sensitivity)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             self.session.set_separate_speakers(True)
