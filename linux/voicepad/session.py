@@ -318,7 +318,11 @@ class Session:
             else:
                 self._speech_debounce = max(0, getattr(self, "_speech_debounce", 0) - 2)
             split_speech = self._speech_debounce > 10
-            if split_speech:
+            # Only update last_voice_at at the START of a new utterance
+            # (transition from silent → speech), so the split timer counts
+            # from the last real speech, not from continuous VAD chatter.
+            was_speech = getattr(self, "_was_split_speech", False)
+            if split_speech and not was_speech:
                 rec.last_voice_at = sample_now
                 self._last_speech_time = now
             self.listener.on_level(level, speaking)
@@ -339,6 +343,8 @@ class Session:
                 if elapsed >= _SILENCE_WATCHDOG_SECONDS:
                     self._last_speech_time = now  # reset to avoid spamming
                     self.listener.on_source_stalled()
+            # Store VAD state for next frame's utterance-start detection
+            self._was_split_speech = split_speech
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""
