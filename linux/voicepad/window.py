@@ -317,11 +317,22 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
         header.pack_end(self.search_button)
 
+        # One click to copy each finished note to the clipboard automatically.
+        self.copy_button = Gtk.ToggleButton(icon_name="edit-copy-symbolic",
+                                            active=self.settings.copy_when_done,
+                                            tooltip_text="Auto-copy: each finished note goes to the clipboard")
+        self.copy_button.connect("toggled", lambda b: self._toggle_setting(
+            self.lookup_action("copy-when-done"),
+            GLib.Variant.new_boolean(b.get_active()), "copy_when_done"))
+        self.copy_button.connect("notify::active", lambda *_: self._update_copy_button())
+        self._update_copy_button()
+        header.pack_end(self.copy_button)
+
         # One click to paste into the app you're using — visible from the
         # accent colour when it's on, so you know a note just spoken will
         # appear where you're typing. The first click explains the one-time
         # Remote Desktop permission; every toggle after that is instant.
-        self.paste_button = Gtk.ToggleButton(icon_name="edit-paste-symbolic", active=self.settings.paste_when_done,
+        self.paste_button = Gtk.ToggleButton(icon_name="input-keyboard-symbolic", active=self.settings.paste_when_done,
                                              tooltip_text="Paste into app: type each finished note "
                                                           "into the window you're using")
         self.paste_button.connect("toggled", self._toggle_paste)
@@ -872,6 +883,17 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.paste_button.remove_css_class("toggle-on")
             self.paste_button.set_tooltip_text("Paste into app is off. Click to type each finished "
                                                "note into the window you're using.")
+
+    def _update_copy_button(self):
+        """Accent colour while on, plain while off."""
+        if self.copy_button.get_active():
+            self.copy_button.add_css_class("toggle-on")
+            self.copy_button.set_tooltip_text("Auto-copy is ON: each finished note goes to the "
+                                             "clipboard. Click to turn off.")
+        else:
+            self.copy_button.remove_css_class("toggle-on")
+            self.copy_button.set_tooltip_text("Auto-copy is off. Click to copy each finished "
+                                             "note to the clipboard.")
 
     def _paste_connected(self, error):
         if error:
