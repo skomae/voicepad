@@ -138,6 +138,40 @@ class Settings:
     def mic_sensitivity(self, value: str):
         self._set("micSensitivity", value)
 
+    # --- debug / tuning knobs ----------------------------------------------------
+
+    @property
+    def debug_vad_threshold(self) -> float:
+        return float(self._data.get("debugVadThreshold", 0.0))
+
+    @debug_vad_threshold.setter
+    def debug_vad_threshold(self, value: float):
+        self._set("debugVadThreshold", round(value, 3))
+
+    @property
+    def debug_target_rms(self) -> float:
+        return float(self._data.get("debugTargetRms", 0.0))
+
+    @debug_target_rms.setter
+    def debug_target_rms(self, value: float):
+        self._set("debugTargetRms", round(value, 3))
+
+    @property
+    def debug_max_gain(self) -> float:
+        return float(self._data.get("debugMaxGain", 0.0))
+
+    @debug_max_gain.setter
+    def debug_max_gain(self, value: float):
+        self._set("debugMaxGain", round(value, 1))
+
+    @property
+    def debug_agc_rate_up(self) -> float:
+        return float(self._data.get("debugAgcRateUp", 0.0))
+
+    @debug_agc_rate_up.setter
+    def debug_agc_rate_up(self, value: float):
+        self._set("debugAgcRateUp", round(value, 3))
+
     # Automatic clean-up, with the Android app's keys.
     def cleanup_age(self, action: str) -> "cleanup.AutoAge":
         return cleanup.AGE_BY_KEY.get(self._data.get(_CLEANUP_KEYS[action], ""), _CLEANUP_DEFAULTS[action])

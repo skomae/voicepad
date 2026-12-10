@@ -8,6 +8,8 @@ note at that instant and starts the next without stopping the stream.
 Listener callbacks arrive on background threads; the UI hops to the main loop.
 """
 
+from __future__ import annotations
+
 import collections
 import queue
 import threading
@@ -107,16 +109,27 @@ class _Recording:
 class Session:
     def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
                  listener: Listener | None = None, language: str = "",
-                 mic_sensitivity: str = "normal"):
+                 mic_sensitivity: str = "normal", settings: "Settings | None" = None):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
         self.language = language
         self.auto_split = autosplit.OFF
-        # Microphone sensitivity
+        # Microphone sensitivity and debug overrides
         self.mic_sensitivity = mic_sensitivity
         vad_threshold = 0.5 if mic_sensitivity == "normal" else 0.25
         self._max_gain = 8.0 if mic_sensitivity == "normal" else 50.0
+        self._target_rms = _TARGET_RMS
+        self._agc_up = _AGC_RATE_UP
+        if settings is not None:
+            if settings.debug_vad_threshold:
+                vad_threshold = settings.debug_vad_threshold
+            if settings.debug_max_gain:
+                self._max_gain = settings.debug_max_gain
+            if settings.debug_target_rms:
+                self._target_rms = settings.debug_target_rms
+            if settings.debug_agc_rate_up:
+                self._agc_up = settings.debug_agc_rate_up
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
         self.separate_speakers = False
@@ -256,8 +269,8 @@ class Session:
         if samples.size:
             rms = float(np.sqrt(np.mean(samples * samples)))
             if rms > 1e-6:
-                target = _TARGET_RMS / max(rms, 1e-6)
-                rate = _AGC_RATE_UP if target > self._gain else _AGC_RATE_DOWN
+                target = self._target_rms / max(rms, 1e-6)
+                rate = self._agc_up if target > self._gain else _AGC_RATE_DOWN
                 self._gain += (target - self._gain) * rate
                 self._gain = max(0.1, min(self._max_gain, self._gain))
                 samples = samples * self._gain

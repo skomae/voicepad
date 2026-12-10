@@ -312,7 +312,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
                                _UiListener(self), language=self.settings.language,
-                               mic_sensitivity=self.settings.mic_sensitivity)
+                               mic_sensitivity=self.settings.mic_sensitivity,
+                               settings=self.settings)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so
@@ -898,6 +899,24 @@ class VoicePadWindow(Adw.ApplicationWindow):
         viz_row.connect("notify::selected", self._visualizer_changed)
         vis.add(viz_row)
         page.add(vis)
+
+        debug = Adw.PreferencesGroup(
+            title="Debug — tune audio pipeline",
+            description="Changes take effect on the next recording or restart.")
+        def _add_slider(group, label, low, high, step, setting_key):
+            row = Adw.ActionRow(title=label, subtitle=f"({low}–{high})")
+            spin = Gtk.SpinButton.new_with_range(low, high, step)
+            current = getattr(self.settings, setting_key, 0.0)
+            spin.set_value(current if current else low)
+            spin.set_activates_default(True)
+            spin.connect("value-changed", lambda s, k=setting_key: setattr(self.settings, k, s.get_value()))
+            row.add_suffix(spin)
+            group.add(row)
+        _add_slider(debug, "VAD threshold", 0.01, 0.99, 0.01, "debug_vad_threshold")
+        _add_slider(debug, "AGC target RMS", 0.01, 0.5, 0.01, "debug_target_rms")
+        _add_slider(debug, "Max gain (×)", 1.0, 100.0, 1.0, "debug_max_gain")
+        _add_slider(debug, "AGC attack rate", 0.01, 0.5, 0.01, "debug_agc_rate_up")
+        page.add(debug)
 
         dialog.add(page)
         dialog.present(self)
