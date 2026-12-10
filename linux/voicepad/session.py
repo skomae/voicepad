@@ -34,11 +34,11 @@ MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
 KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
 # Auto gain: target RMS level (~-16 dBFS) so quiet and loud mics reach the
-# VAD and model at a consistent level. Fast adaptation so quiet mics don't
-# miss the first several seconds of speech.
+# VAD and model at a consistent level. Asymmetric rates: gain rises fast
+# enough to catch quiet speech but decays slowly to avoid pumping.
 _TARGET_RMS = 0.15
-_AGC_RATE_UP = 0.08    # how fast gain INCREASES (fast — quiet mics)
-_AGC_RATE_DOWN = 0.02  # how fast gain DECREASES (slow — avoids pumping)
+_AGC_RATE_UP = 0.04    # how fast gain INCREASES (4%/frame — catches quiet mics in ~2s)
+_AGC_RATE_DOWN = 0.01  # how fast gain DECREASES (1%/frame — slow to avoid wobble)
 _MAX_GAIN = 8.0
 
 # Silence watchdog: restart the audio source when no speech is detected
@@ -121,6 +121,7 @@ class Session:
         self._max_gain = 8.0 if mic_sensitivity == "normal" else 50.0
         self._target_rms = _TARGET_RMS
         self._agc_up = _AGC_RATE_UP
+        self._settings = settings
         if settings is not None:
             if settings.debug_vad_threshold:
                 vad_threshold = settings.debug_vad_threshold
@@ -250,6 +251,18 @@ class Session:
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
+        if samples.size:
+            # Debug overrides: read live from settings so the user can adjust
+            # sliders in Preferences without restarting.
+            if self._settings is not None:
+                if self._settings.debug_vad_threshold:
+                    pass  # VAD threshold needs detector reset — handled elsewhere
+                if self._settings.debug_max_gain:
+                    self._max_gain = self._settings.debug_max_gain
+                if self._settings.debug_target_rms:
+                    self._target_rms = self._settings.debug_target_rms
+                if self._settings.debug_agc_rate_up:
+                    self._agc_up = self._settings.debug_agc_rate_up
         if samples.size:
             # High-pass filter at ~80 Hz (first-order IIR) to remove subsonic
             # rumble and P-pops before the VAD and model.
