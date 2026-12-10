@@ -1047,6 +1047,13 @@ private fun ConversationSettingsSheet(
                 onChange = onToggleGlasses,
             )
             if (settings.glasses) {
+                Text(
+                    "Leaving conversation mode blanks the display but leaves the glasses connected; after a minute " +
+                        "with nothing new they say they're turning the display off to save power, and the next " +
+                        "words bring it back. Only turning this off releases them.",
+                    style = MaterialTheme.typography.bodySmall, color = muted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     GlassesScope.entries.forEach { scope ->
                         FilterChip(

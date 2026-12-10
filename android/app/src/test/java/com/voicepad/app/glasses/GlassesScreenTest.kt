@@ -238,6 +238,21 @@ class GlassesScreenTest {
     // endregion
 
     @Test
+    fun `blank page is five empty lines`() {
+        assertEquals(GlassesScreen.LINES, GlassesScreen.blank.size)
+        assertTrue("every line of a blank page is empty", GlassesScreen.blank.all { it.isEmpty() })
+        assertFits(GlassesScreen.blank)
+    }
+
+    @Test
+    fun `the power-save notice says what it is doing and fits the display`() {
+        val page = GlassesScreen.powerSave()
+        assertFits(page)
+        assertTrue(page.any { it.trim() == "turning off display" })
+        assertTrue(page.any { it.trim() == "to save power" })
+    }
+
+    @Test
     fun `chinese counts two columns, so a line holds twenty characters`() {
         val chinese = "今天我们去看电影吧好吗".repeat(4) // 44 characters
         val lines = GlassesScreen.wrap(chinese, 40)

@@ -380,7 +380,8 @@ class ConversationController(
         lastTranslationLanguage = null
         speech.stop()
         releaseHeld()
-        glasses.stop()
+        // The glasses stay connected; the display just goes blank until the next conversation.
+        glasses.leave()
         notes.leaveConversation()
     }
 

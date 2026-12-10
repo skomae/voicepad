@@ -48,6 +48,16 @@ object GlassesScreen {
     /** Marks a turn of your own. */
     private const val ME = "- "
 
+    /** An empty display: five blank lines, so the glasses show nothing but stay in use. */
+    val blank: List<String> = List(LINES) { "" }
+
+    /**
+     * What the glasses say just before they turn the display off to save power,
+     * after a minute with nothing new to show. Two centred lines, five in all.
+     */
+    fun powerSave(): List<String> =
+        listOf("", "", centre("turning off display"), centre("to save power"), "")
+
     /**
      * ICU transliterator: converts Chinese characters to pinyin with tone marks.
      * Null below API 29, where the class doesn't exist — the glasses then show the
