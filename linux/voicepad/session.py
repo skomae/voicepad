@@ -313,6 +313,12 @@ class Session:
             if speaking:
                 rec.last_voice_at = sample_now
                 self._last_speech_time = now
+                self._speech_debounce = getattr(self, "_speech_debounce", 0) + 1
+            else:
+                self._speech_debounce = max(0, getattr(self, "_speech_debounce", 0) - 2)
+            # For auto-split: only count sustained speech (debounce > 10 frames = ~0.5s)
+            # so brief noise-triggered VAD activations don't reset the split timer.
+            split_speech = self._speech_debounce > 10
             self.listener.on_level(level, speaking)
             bands = self._spectrum.push(samples)
             if bands is not None:
@@ -321,7 +327,7 @@ class Session:
                 # Silence is never needed again beyond what the detector may
                 # still backdate a starting utterance to.
                 rec.buffer.drop_before(rec.buffer.end - KEEP_IN_SILENCE)
-            if self.auto_split.should_split(0, sample_now, speaking, rec.last_voice_at, SAMPLE_RATE):
+            if self.auto_split.should_split(0, sample_now, split_speech, rec.last_voice_at, SAMPLE_RATE):
                 self._finish(rec)
                 self._begin()
             # Silence watchdog: if no speech for a while, the microphone may
