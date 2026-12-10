@@ -281,6 +281,15 @@ class _UiListener(Listener):
         """Microphone seems dead — restart the audio pipeline."""
         GLib.idle_add(self.win._restart_mic)
 
+    def suggest_lighter_model(self):
+        """Model is falling behind — show a hint in the banner."""
+        GLib.idle_add(self.win.banner.set_title,
+                      "Model is falling behind — switch to a lighter model in Preferences")
+        GLib.idle_add(self.win.banner.set_revealed, True)
+        GLib.idle_add(self.win.banner.set_button_label, "Preferences")
+        GLib.idle_add(self.win.banner.connect, "button-clicked",
+                      lambda *_: self.win._preferences())
+
 
 class VoicePadWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):

@@ -234,6 +234,10 @@ class TuiListener(Listener):
         self.state.mark_dirty()
         self.state.update(error="Microphone stalled — restarting")
 
+    def suggest_lighter_model(self):
+        """Call from the worker thread: hop to UI to show the hint."""
+        self.state.update(error="Model falling behind — switch to a lighter model in Settings")
+
 
 class DictionaryProvider(Provider):
     """Offers dictionary.txt editing in the command palette (Ctrl+P)."""

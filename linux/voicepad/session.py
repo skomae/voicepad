@@ -41,6 +41,10 @@ _MAX_GAIN = 8.0
 # for this many seconds while recording is active (microphone hot-switch).
 _SILENCE_WATCHDOG_SECONDS = 15
 
+# Performance: if the model falls this many seconds behind, suggest a lighter one.
+_LAG_THRESHOLD = 30
+_LAG_CONSECUTIVE = 5  # how many ticks in a row before suggesting
+
 
 class Listener:
     def on_level(self, level: float, speech: bool): ...
@@ -52,6 +56,7 @@ class Listener:
     def on_note_changed(self, note_id: str): ...
     def on_engine_state(self, state: str, progress: float, message: str): ...
     def on_source_stalled(self) -> None: ...
+    def suggest_lighter_model(self) -> None: ...
 
 
 class _Buffer:
@@ -127,6 +132,9 @@ class Session:
         self._busy = threading.Event()
         self._gain: float = 1.0          # auto gain state
         self._last_speech_time: float = 0.0  # time.monotonic() of last speech
+        self._lag_count: int = 0      # consecutive behind- > threshold ticks
+        self._lag_suggested: bool = False  # already offered to downgrade
+        self._hp_prev: float = 0.0   # previous sample for high-pass filter
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._jobs.put(("engine", choice))
@@ -146,7 +154,16 @@ class Session:
         """Seconds of finished speech the model has not transcribed yet, or 0
         while it keeps up; shown so a stalled model can't pass for a quiet room."""
         oldest = self._waiting[0] if self._waiting else None
-        return backlog.behind_seconds(time.monotonic(), oldest)
+        lag = backlog.behind_seconds(time.monotonic(), oldest)
+        # Track consecutive lag and suggest a lighter model
+        if lag >= _LAG_THRESHOLD and not self._lag_suggested:
+            self._lag_count += 1
+            if self._lag_count >= _LAG_CONSECUTIVE:
+                self._lag_suggested = True
+                self.listener.suggest_lighter_model()
+        else:
+            self._lag_count = 0
+        return lag
 
     def start(self) -> str:
         with self._lock:
@@ -213,6 +230,17 @@ class Session:
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
+        if samples.size:
+            # High-pass filter at ~80 Hz (first-order IIR) to remove subsonic
+            # rumble and P-pops before the VAD and model.
+            hp_alpha = 0.97  # ~80 Hz at 16 kHz
+            hp = np.empty_like(samples)
+            prev = self._hp_prev
+            for i in range(samples.size):
+                hp[i] = samples[i] - prev + hp_alpha * (hp[i - 1] if i > 0 else 0.0)
+                prev = samples[i]
+            self._hp_prev = prev
+            samples = hp
         # Auto gain: normalise level so quiet and loud mics reach the VAD
         # and model at a consistent level.
         if samples.size:
