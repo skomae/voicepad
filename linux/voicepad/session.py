@@ -135,9 +135,6 @@ class Session:
         self._lag_count: int = 0      # consecutive behind- > threshold ticks
         self._lag_suggested: bool = False  # already offered to downgrade
         self._hp_prev: float = 0.0   # previous sample for high-pass filter
-        self._noise_floor: float = 1e-5   # running RMS estimate of background noise
-        self._gate_open = False     # noise gate state
-        self._gate_hold = 0
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._jobs.put(("engine", choice))
@@ -184,8 +181,6 @@ class Session:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._spectrum.reset()
-        self._gate_open = False
-        self._noise_floor = 1e-5
         audio = self.store.audio_path(note)
         if audio is None:  # new_note() always names a file, but the type says maybe
             raise RuntimeError("a new note has no audio file")
@@ -246,30 +241,9 @@ class Session:
                 prev = samples[i]
             self._hp_prev = prev
             samples = hp
-            # Gentle noise gate: only silences frames that are barely above
-            # digital silence. The VAD handles speech/noise discrimination;
-            # this just catches hiss and fan when nobody is speaking.
-            rms = float(np.sqrt(np.mean(samples * samples)))
-            GATE_RATIO = 1.1        # barely above floor = passes through
-            FLOOR_LEARN_UP = 0.002
-            FLOOR_LEARN_DOWN = 0.05
-            if rms < 1e-4:          # below -80 dBFS = essentially silence
-                samples[:] = 0.0
-            elif not self._gate_open:
-                if rms < self._noise_floor:
-                    self._noise_floor += (rms - self._noise_floor) * FLOOR_LEARN_DOWN
-                else:
-                    self._noise_floor += (rms - self._noise_floor) * FLOOR_LEARN_UP
-                self._noise_floor = max(1e-7, min(0.5, self._noise_floor))
-                if rms > self._noise_floor * GATE_RATIO:
-                    self._gate_open = True
-                    self._gate_hold = 5
-            else:
-                self._gate_hold = max(0, self._gate_hold - 1)
-                if self._gate_hold == 0 and rms < self._noise_floor * 1.0:
-                    self._gate_open = False
-            if not self._gate_open:
-                samples[:] = 0.0
+            # No separate noise gate — the Silero VAD rejects silence and
+            # non-speech audio better than any pre-filter can, and a gate
+            # would only risk cutting quiet speech.
         # Auto gain: normalise level so quiet and loud mics reach the VAD
         # and model at a consistent level.
         if samples.size:
