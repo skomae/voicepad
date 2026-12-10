@@ -285,9 +285,11 @@ copied, edited, re-transcribed and rolled back through its revision history.
   revision and text recovered from unfinished transcriptions. All terms must
   match; `"quoted phrases"` match as written; case and accents are ignored.
   Matches are highlighted.
-- Notes are stored in `notes.json` (with a `.bak` copy) and audio as 16 kHz
-  WAV files in the app's private storage. **Uninstalling the app deletes
-  them** — share anything you want to keep first.
+- Notes are stored as one JSON file per UTC day under `notes/` (`notes/YYYYMMDD.json`,
+  each with a `.bak` copy) and audio as 16 kHz WAV files in the app's private
+  storage. A `notes.json` from an older version is migrated on first start and
+  kept as `notes.json.deprecated`. **Uninstalling the app deletes them** —
+  share anything you want to keep first.
 
 ## Build
 

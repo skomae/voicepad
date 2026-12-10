@@ -399,10 +399,19 @@ class RecordingController(
         /** Context kept either side of detected speech. */
         private const val PAD_SECONDS = 0.25
         private val MAX_CHUNK = (MAX_CHUNK_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
+        /**
+         * How far behind the model may fall before live text is given up for the
+         * rest of the note. Audio keeps recording to disk; the note finishes as
+         * PENDING and is transcribed from the complete WAV afterwards, so a slow
+         * model costs live text rather than an ever-growing heap.
+         */
+        private const val MAX_CATCH_UP = 10 * 60 * AudioRecorder.SAMPLE_RATE
         private val PAD = (PAD_SECONDS * AudioRecorder.SAMPLE_RATE).toInt()
         private const val TICK_MS = 1200L
         /** How often the "behind" notice is refreshed; independent of model calls. */
         private const val BACKLOG_TICK_MS = 500L
+        /** No new audio for this long while recording means capture has stalled. */
+        private const val NO_AUDIO_RESTART_MS = 15_000L
         const val MAX_AUTO_ATTEMPTS = 3
         /** Below this peak the microphone was hearing a room, not a voice: -40 dBFS. */
         private const val SILENT_PEAK = 0.01f
@@ -657,6 +666,12 @@ class RecordingController(
         var lastQuietAt = origin
         /** Speakers told apart for this note (null: the option was off when it started). */
         val speakers: SpeakerTranscript? = if (_state.value.separateSpeakers) SpeakerTranscript() else null
+        /**
+         * The model fell so far behind that live text was abandoned for this
+         * note: audio is only written to disk, and the note is transcribed from
+         * its complete WAV when it finishes.
+         */
+        var recordOnly = false
     }
 
     private var session: LiveSession? = null
@@ -1109,15 +1124,38 @@ class RecordingController(
             // and by the time the call returned its audio would be committed and
             // the count back at 0. A child, so stopping cancels it with the rest.
             launch {
+                // Watchdog state: a stalled AudioRecord keeps its state but
+                // delivers nothing, and only a new one brings the audio back.
+                var lastCount = recorder.sampleCount
+                var lastAdvanceAt = android.os.SystemClock.elapsedRealtime()
                 while (isActive) {
                     delay(BACKLOG_TICK_MS)
                     session?.let { publishBacklog(it) }
+                    val count = recorder.sampleCount
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (count != lastCount) {
+                        lastCount = count
+                        lastAdvanceAt = nowMs
+                    } else if (nowMs - lastAdvanceAt >= NO_AUDIO_RESTART_MS &&
+                        _state.value.isRecording && recorder.isRunning && !recorder.isPaused
+                    ) {
+                        DebugLog.w(TAG, "no audio for ${NO_AUDIO_RESTART_MS / 1000} s — restarting capture")
+                        // Retries at most once per interval: the clock is reset
+                        // below even if the restart itself fails to help.
+                        lastAdvanceAt = nowMs
+                        withContext(Dispatchers.IO) { recorder.restartCapture() }
+                    }
                 }
             }
             while (isActive) {
                 delay(TICK_MS)
                 val current = session ?: continue
-                if (engineReady) processLive(current) else feedDetector(current, recorder.sampleCount, final = false)
+                when {
+                    // Live text was given up for this note: keep its memory bounded.
+                    current.recordOnly -> freeCommittedAudio()
+                    engineReady -> processLive(current)
+                    else -> feedDetector(current, recorder.sampleCount, final = false)
+                }
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
             }
@@ -1462,8 +1500,10 @@ class RecordingController(
                 store.delete(noteId)
                 return
             }
-            if (!engineReady) {
-                // Audio is safe on disk; it is transcribed once the model is ready.
+            if (!engineReady || s.recordOnly) {
+                // Audio is safe on disk; it is transcribed once the model is ready
+                // (or, after a record-only stretch, from the complete WAV: the
+                // live text was given up because the model fell too far behind).
                 store.update(noteId) {
                     it.copy(status = TranscriptionStatus.PENDING, durationSeconds = duration, partialText = s.committedText.ifBlank { null })
                 }
@@ -1586,6 +1626,21 @@ class RecordingController(
     private suspend fun processLive(s: LiveSession, final: Boolean = false): String? {
         return try {
             val now = s.end ?: recorder.sampleCount
+            if (!final && !s.recordOnly && now - s.committedUpTo > MAX_CATCH_UP) {
+                // The model is more than ten minutes behind. Stop chasing live
+                // text: drop the pending utterances and let this note's audio go
+                // to the WAV only. finishSession marks it PENDING and the queue
+                // transcribes the complete file, which is far better than an
+                // ever-growing heap of audio waiting for a slow model.
+                s.recordOnly = true
+                s.pending.clear()
+                s.committedUpTo = now
+                s.detectedUpTo = now
+                _state.update { it.copy(behindSeconds = 0) }
+                freeCommittedAudio()
+                DebugLog.w(TAG, "model ${MAX_CATCH_UP / AudioRecorder.SAMPLE_RATE} s behind — recording audio only")
+                return null
+            }
             val vad = s.detector
             feedDetector(s, now, final)
 
@@ -1953,6 +2008,9 @@ class RecordingController(
     /** Splits the note being recorded when the auto-split rule says so. */
     private fun maybeAutoSplit(s: LiveSession) {
         if (s !== session || !_state.value.isRecording) return
+        // A record-only session never hears its speech, so lastVoiceAt is stale
+        // and would split it for no reason.
+        if (s.recordOnly) return
         // Never splits a note that's open in the live editor.
         if (s.noteId == _state.value.liveEditNoteId) return
         val speaking = s.detector?.inSpeech ?: true
@@ -2033,8 +2091,11 @@ class RecordingController(
 
     /** Drops audio from memory that no live or finishing note still needs. */
     private fun freeCommittedAudio() {
-        val needed = (finishing + listOfNotNull(session)).minOfOrNull { it.committedUpTo } ?: return
-        recorder.discardBefore(needed - PAD)
+        // A record-only session keeps no text, so everything captured up to now
+        // is free; the others still need what they haven't committed yet.
+        val need = (finishing + listOfNotNull(session))
+            .minOfOrNull { if (it.recordOnly) recorder.sampleCount else it.committedUpTo } ?: return
+        recorder.discardBefore(need - PAD)
     }
 
     // Live translation: each committed utterance is translated once, as soon as
