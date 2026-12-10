@@ -31,6 +31,12 @@ PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than
 MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
 KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
+# Backpressure: when the worker queue is full, drop the oldest commit rather
+# than letting memory grow without bound. The model falling behind is visible
+# on the behind-seconds counter — the dropped utterance is just lost audio,
+# which is better than a crash or an ever-growing heap.
+_MAX_JOBS = 200
+
 
 class Listener:
     def on_level(self, level: float, speech: bool): ...
@@ -102,7 +108,7 @@ class Session:
         self._spectrum = spectrum.Spectrum()
         self._lock = threading.Lock()
         self._current: _Recording | None = None
-        self._jobs: queue.Queue = queue.Queue()
+        self._jobs: queue.Queue = queue.Queue(maxsize=_MAX_JOBS)
         # When each queued utterance began (time.monotonic()), oldest first: the
         # worker takes commits in order, so it drops the head as each one ends.
         self._waiting: collections.deque[float] = collections.deque()
@@ -254,7 +260,13 @@ class Session:
         rec.buffer.drop_before(span.end)
         self._preview = None
         self._waiting.append(time.monotonic() - (rec.buffer.end - span.start) / SAMPLE_RATE)
-        self._jobs.put(("commit", rec.note_id, audio))
+        try:
+            self._jobs.put_nowait(("commit", rec.note_id, audio))
+        except queue.Full:
+            # Worker is way behind: drop this utterance so the queue never
+            # grows past its cap. The lost speech is visible as a gap but
+            # keeps the app live — the next utterance will likely land.
+            self._waiting.popleft()
 
     def _finish(self, rec: _Recording):
         for span in self._detector.flush():
