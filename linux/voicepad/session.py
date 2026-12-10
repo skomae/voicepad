@@ -278,20 +278,12 @@ class Session:
             # non-speech audio better than any pre-filter can, and a gate
             # would only risk cutting quiet speech.
         # Auto gain: normalise level so quiet and loud mics reach the VAD
-        # and model at a consistent level.
+        # and model at a consistent level. Gain is only updated between notes
+        # (at the start of each recording), not mid-utterance.
         if samples.size:
             rms = float(np.sqrt(np.mean(samples * samples)))
-            if rms > 1e-6:
-                # Freeze auto gain during active speech — the model needs
-                # consistent levels within an utterance. Use the previous
-                # frame's speech state (VAD runs on the samples below).
-                was_speaking = getattr(self, "_prev_speech", False)
-                if not was_speaking:
-                    target = self._target_rms / max(rms, 1e-6)
-                    rate = self._agc_up if target > self._gain else _AGC_RATE_DOWN
-                    self._gain += (target - self._gain) * rate
-                    self._gain = max(0.1, min(self._max_gain, self._gain))
-                samples = samples * self._gain
+            # Apply current gain
+            samples = samples * min(self._gain, self._max_gain)
             # Recompute level for the UI after gain
             rms = float(np.sqrt(np.mean(samples * samples)))
             db = 20 * np.log10(max(rms, 1e-6))
@@ -332,8 +324,6 @@ class Session:
                 if elapsed >= _SILENCE_WATCHDOG_SECONDS:
                     self._last_speech_time = now  # reset to avoid spamming
                     self.listener.on_source_stalled()
-            # Store speech state for next frame's AGC freeze decision
-            self._prev_speech = speaking
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""
@@ -368,6 +358,19 @@ class Session:
         self.store.update(rec.note_id, durationSeconds=rec.wav.samples / SAMPLE_RATE, status=PENDING)
         self._preview = None
         self._jobs.put(("finish", rec.note_id))
+        # Estimate gain for the next note from this note's audio.
+        # Read the first ~1s of the recording (before speech starts) to
+        # measure the silence RMS, then set gain to reach target.
+        try:
+            raw = rec.wav.path.read_bytes()
+            if len(raw) > 16000 * 2:  # at least 1s of 16-bit audio
+                pcm = np.frombuffer(raw[44:44 + 16000 * 2], dtype="<i2").astype(np.float32) / 32768.0
+                silent_rms = float(np.sqrt(np.mean(pcm * pcm)))
+                if silent_rms > 1e-6:
+                    new_gain = self._target_rms / silent_rms
+                    self._gain = max(0.1, min(self._max_gain, new_gain))
+        except Exception:
+            pass
 
     # --- model control ------------------------------------------------------
 
