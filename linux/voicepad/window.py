@@ -380,9 +380,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
         left_box = Gtk.Box(spacing=2)
         self.split_label = Gtk.Label(label="", css_classes=["split-timer"], xalign=0)
         left_box.append(self.split_label)
-        self.pin_toggle = Gtk.ToggleButton(icon_name="view-pin-symbolic", css_classes=["flat", "circular"],
+        self.pin_toggle = Gtk.ToggleButton(css_classes=["flat", "circular"],
                                            active=self._pin_filter,
-                                           label="", tooltip_text="Show only pinned notes")
+                                           tooltip_text="Show only pinned notes")
+        pin_box = Gtk.Box(spacing=1)
+        self.pin_count = Gtk.Label(label="")
+        pin_box.append(self.pin_count)
+        pin_box.append(Gtk.Image(icon_name="view-pin-symbolic"))
+        self.pin_toggle.set_child(pin_box)
         self.pin_toggle.connect("toggled", self._toggle_pin_filter)
         left_box.append(self.pin_toggle)
         row.set_start_widget(left_box)
@@ -513,9 +518,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.refresh()
 
     def _update_pin_label(self):
-        """Set the pin button label to the number of pinned notes."""
+        """Set the pin button label to the number of pinned notes (left of the icon)."""
         count = sum(1 for n in (self.store.all() if self.store else []) if n.get("pinned"))
-        self.pin_toggle.set_label(str(count) if count else "")
+        self.pin_count.set_text(str(count) if count else "")
 
     def _toggle_separate_speakers(self, action, value):
         action.set_state(value)
