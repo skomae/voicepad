@@ -32,8 +32,7 @@ CSS = """
 .bottom-bar { padding: 10px 16px 14px 16px; }
 .toggle-on { background: @accent_bg_color; color: @accent_fg_color; }
 .toggle-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
-.elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
-.split-timer { font-variant-numeric: tabular-nums; font-size: 0.9em; opacity: 0.7; }
+.record-ring { background: transparent; }
 .day-divider { font-size: 0.85em; font-weight: bold; opacity: 0.75; }
 """
 
@@ -210,6 +209,44 @@ class Waveform(Gtk.DrawingArea):
             cr.fill()
 
 
+class SplitRing(Gtk.DrawingArea):
+    """A circular countdown ring around the record button. Fills clockwise from
+    the bottom as the auto-split timer counts down."""
+
+    def __init__(self, size: int = 72):
+        super().__init__(content_height=size, content_width=size, css_classes=["record-ring"], hexpand=False)
+        self._ratio = 0.0   # 0 = full, 1 = empty (about to split)
+        self._active = False
+        self.set_draw_func(self._draw)
+
+    def update(self, ratio: float, active: bool):
+        self._ratio = max(0.0, min(1.0, ratio))
+        self._active = active
+        self.queue_draw()
+
+    def _draw(self, _area, cr, width, height):
+        if not self._active or self._ratio <= 0:
+            return
+        cx, cy = width / 2, height / 2
+        r = min(cx, cy) - 3
+        line_w = max(2.5, r * 0.12)
+        # Start from the bottom (-pi/2), sweep clockwise negative for GTK/Cairo
+        start_angle = -1.5708  # 12 o'clock in screen coords
+        sweep = -self._ratio * 6.2832  # full circle clockwise
+        # Colour: green at 0, yellow in middle, red near the end
+        if self._ratio < 0.5:
+            t = self._ratio / 0.5
+            r_c, g_c, b_c = t, 0.8 - t * 0.3, 0.1
+        else:
+            t = (self._ratio - 0.5) / 0.5
+            r_c, g_c, b_c = 1.0, 0.5 - t * 0.5, 0.1
+        cr.set_source_rgba(r_c, g_c, b_c, 0.85)
+        cr.set_line_width(line_w)
+        cr.set_line_cap(1)  # round cap
+        cr.arc(cx, cy, r, start_angle, start_angle + sweep)
+        cr.stroke()
+
+
 class _UiListener(Listener):
     """Moves session callbacks onto the GTK main loop."""
 
@@ -378,8 +415,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
         row = Gtk.CenterBox()
         left_box = Gtk.Box(spacing=2)
-        self.split_label = Gtk.Label(label="", css_classes=["split-timer"], xalign=0)
-        left_box.append(self.split_label)
         self.pin_toggle = Gtk.ToggleButton(css_classes=["flat", "circular"],
                                            active=self._pin_filter,
                                            tooltip_text="Show only pinned notes")
@@ -391,9 +426,16 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.pin_toggle.connect("toggled", self._toggle_pin_filter)
         left_box.append(self.pin_toggle)
         row.set_start_widget(left_box)
-        self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
+        # Record button with split countdown ring behind it
+        self.split_ring = SplitRing(size=72)
+        self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)",
+                                        valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         self.record_button.connect("clicked", lambda *_: self.toggle_recording())
-        row.set_center_widget(self.record_button)
+        ring_overlay = Gtk.Overlay()
+        ring_overlay.set_child(self.split_ring)
+        ring_overlay.add_overlay(self.record_button)
+        ring_overlay.set_measure_overlay(self.record_button, True)
+        row.set_center_widget(ring_overlay)
         self.split_button = Gtk.Button(icon_name="edit-cut-symbolic", css_classes=["circular", "flat"],
                                        tooltip_text="Split: end this note and start the next (Ctrl+Enter)",
                                        valign=Gtk.Align.CENTER)
@@ -646,7 +688,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.record_button.add_css_class("rec-dot")
             self.view.remove_css_class("recording-frame")
             self.state_label.set_label("Not recording")
-            self.split_label.set_label("")
+            self.split_ring.update(0.0, False)
             self.title.set_subtitle(self._engine_subtitle())
         self.split_button.set_sensitive(rec)
 
@@ -669,20 +711,17 @@ class VoicePadWindow(Adw.ApplicationWindow):
                 label = self._recording_label()
                 if self.state_label.get_label() != label:
                     self.state_label.set_label(label)
-                # Auto-split countdown
+                # Auto-split countdown ring
                 remaining = self.session.seconds_to_split()
-                if remaining is not None and remaining > 0:
-                    secs = max(0, int(remaining + 0.5))
-                    if secs >= 60:
-                        self.split_label.set_label(f"split {secs // 60}:{secs % 60:02d}")
-                    else:
-                        self.split_label.set_label(f"split {secs}s")
+                total = self.session.split_total()
+                if remaining is not None and total > 0:
+                    self.split_ring.update(remaining / total, True)
                 else:
-                    self.split_label.set_label("")
+                    self.split_ring.update(0.0, False)
             else:
-                self.split_label.set_label("")
+                self.split_ring.update(0.0, False)
         else:
-            self.split_label.set_label("")
+            self.split_ring.update(0.0, False)
         return True
 
     def _preview_tick(self):
