@@ -151,11 +151,12 @@ class Session:
         self._engine = None
         self._engine_choice: models.EngineChoice | None = None
         self._busy = threading.Event()
-        self._gain: float = 1.0          # auto gain state
+        self._gain: float = 1.0          # will be set by _begin from debug settings or previous note
         self._last_speech_time: float = 0.0  # time.monotonic() of last speech
         self._lag_count: int = 0      # consecutive behind- > threshold ticks
         self._lag_suggested: bool = False  # already offered to downgrade
         self._hp_prev: float = 0.0   # previous sample for high-pass filter
+        self._last_vad_threshold: float = vad_threshold  # track for live changes
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._jobs.put(("engine", choice))
@@ -202,6 +203,11 @@ class Session:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._spectrum.reset()
+        # Reset gain per note using debug settings as baseline
+        if self._settings is not None and self._settings.debug_max_gain:
+            self._gain = min(self._max_gain, self._settings.debug_max_gain * 0.5)
+        else:
+            self._gain = max(1.0, self._max_gain * 0.3)
         audio = self.store.audio_path(note)
         if audio is None:  # new_note() always names a file, but the type says maybe
             raise RuntimeError("a new note has no audio file")
@@ -255,8 +261,9 @@ class Session:
             # Debug overrides: read live from settings so the user can adjust
             # sliders in Preferences without restarting.
             if self._settings is not None:
-                if self._settings.debug_vad_threshold:
-                    pass  # VAD threshold needs detector reset — handled elsewhere
+                if self._settings.debug_vad_threshold and self._settings.debug_vad_threshold != self._last_vad_threshold:
+                    self._last_vad_threshold = self._settings.debug_vad_threshold
+                    self._detector = SpeechDetector(self._vad_path, self._last_vad_threshold)
                 if self._settings.debug_max_gain:
                     self._max_gain = self._settings.debug_max_gain
                 if self._settings.debug_target_rms:
