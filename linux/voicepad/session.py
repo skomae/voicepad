@@ -135,6 +135,8 @@ class Session:
         self._lag_count: int = 0      # consecutive behind- > threshold ticks
         self._lag_suggested: bool = False  # already offered to downgrade
         self._hp_prev: float = 0.0   # previous sample for high-pass filter
+        self._noise_floor: float = 0.01  # running RMS estimate of background noise
+        self._gate_open: bool = False     # noise gate state
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._jobs.put(("engine", choice))
@@ -181,6 +183,8 @@ class Session:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._spectrum.reset()
+        self._gate_open = False
+        self._noise_floor = 0.01
         audio = self.store.audio_path(note)
         if audio is None:  # new_note() always names a file, but the type says maybe
             raise RuntimeError("a new note has no audio file")
@@ -241,6 +245,22 @@ class Session:
                 prev = samples[i]
             self._hp_prev = prev
             samples = hp
+            # Noise gate: silence frames below the estimated noise floor.
+            # Updated during silence so it adapts to the room.
+            rms = float(np.sqrt(np.mean(samples * samples)))
+            GATE_RATIO = 2.5        # signal must be 2.5x noise floor to open
+            GATE_HYSTERESIS = 0.7   # close when it drops below 70% of threshold
+            FLOOR_LEARN = 0.02      # how fast the floor adapts during silence
+            if not self._gate_open:
+                self._noise_floor += (rms - self._noise_floor) * FLOOR_LEARN
+                self._noise_floor = max(1e-6, min(0.5, self._noise_floor))
+                if rms > self._noise_floor * GATE_RATIO:
+                    self._gate_open = True
+            else:
+                if rms < self._noise_floor * GATE_RATIO * GATE_HYSTERESIS:
+                    self._gate_open = False
+            if not self._gate_open:
+                samples = np.zeros_like(samples)
         # Auto gain: normalise level so quiet and loud mics reach the VAD
         # and model at a consistent level.
         if samples.size:
