@@ -246,19 +246,16 @@ class Session:
                 prev = samples[i]
             self._hp_prev = prev
             samples = hp
-            # Noise gate: silence frames below the estimated noise floor.
-            # Gentle: the VAD already handles silence rejection; this just
-            # catches constant hiss and fan noise.
+            # Gentle noise gate: only silences frames that are barely above
+            # digital silence. The VAD handles speech/noise discrimination;
+            # this just catches hiss and fan when nobody is speaking.
             rms = float(np.sqrt(np.mean(samples * samples)))
-            GATE_RATIO = 1.8        # signal must exceed floor by this to open
-            GATE_HYSTERESIS = 0.4   # close when signal drops below this fraction of threshold
-            FLOOR_LEARN_UP = 0.002  # how fast the floor adapts upward (slow)
-            FLOOR_LEARN_DOWN = 0.05 # how fast it adapts downward (fast — tracks minima)
-            # Hold the gate open for at least 10 frames so speech isn't
-            # clipped mid-word.
-            if not self._gate_open:
-                # Track the noise floor as a slow upward, fast downward estimate
-                # (min-follower, like a quasi-peak meter turned upside-down).
+            GATE_RATIO = 1.1        # barely above floor = passes through
+            FLOOR_LEARN_UP = 0.002
+            FLOOR_LEARN_DOWN = 0.05
+            if rms < 1e-4:          # below -80 dBFS = essentially silence
+                samples[:] = 0.0
+            elif not self._gate_open:
                 if rms < self._noise_floor:
                     self._noise_floor += (rms - self._noise_floor) * FLOOR_LEARN_DOWN
                 else:
@@ -266,10 +263,10 @@ class Session:
                 self._noise_floor = max(1e-7, min(0.5, self._noise_floor))
                 if rms > self._noise_floor * GATE_RATIO:
                     self._gate_open = True
-                    self._gate_hold = 10
+                    self._gate_hold = 5
             else:
                 self._gate_hold = max(0, self._gate_hold - 1)
-                if self._gate_hold == 0 and rms < self._noise_floor * max(1.0, GATE_RATIO * GATE_HYSTERESIS):
+                if self._gate_hold == 0 and rms < self._noise_floor * 1.0:
                     self._gate_open = False
             if not self._gate_open:
                 samples[:] = 0.0
