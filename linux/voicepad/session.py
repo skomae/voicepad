@@ -282,10 +282,15 @@ class Session:
         if samples.size:
             rms = float(np.sqrt(np.mean(samples * samples)))
             if rms > 1e-6:
-                target = self._target_rms / max(rms, 1e-6)
-                rate = self._agc_up if target > self._gain else _AGC_RATE_DOWN
-                self._gain += (target - self._gain) * rate
-                self._gain = max(0.1, min(self._max_gain, self._gain))
+                # Freeze auto gain during active speech — the model needs
+                # consistent levels within an utterance. Use the previous
+                # frame's speech state (VAD runs on the samples below).
+                was_speaking = getattr(self, "_prev_speech", False)
+                if not was_speaking:
+                    target = self._target_rms / max(rms, 1e-6)
+                    rate = self._agc_up if target > self._gain else _AGC_RATE_DOWN
+                    self._gain += (target - self._gain) * rate
+                    self._gain = max(0.1, min(self._max_gain, self._gain))
                 samples = samples * self._gain
             # Recompute level for the UI after gain
             rms = float(np.sqrt(np.mean(samples * samples)))
@@ -327,6 +332,8 @@ class Session:
                 if elapsed >= _SILENCE_WATCHDOG_SECONDS:
                     self._last_speech_time = now  # reset to avoid spamming
                     self.listener.on_source_stalled()
+            # Store speech state for next frame's AGC freeze decision
+            self._prev_speech = speaking
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""
