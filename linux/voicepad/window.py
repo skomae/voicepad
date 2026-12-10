@@ -303,12 +303,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
         row = Gtk.CenterBox()
-        left_box = Gtk.Box(spacing=6)
-        self.elapsed = Gtk.Label(label="", css_classes=["elapsed"], width_chars=7, xalign=0)
-        left_box.append(self.elapsed)
         self.split_label = Gtk.Label(label="", css_classes=["split-timer"], xalign=0)
-        left_box.append(self.split_label)
-        row.set_start_widget(left_box)
+        row.set_start_widget(self.split_label)
         self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
         self.record_button.connect("clicked", lambda *_: self.toggle_recording())
         row.set_center_widget(self.record_button)
@@ -555,7 +551,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.record_button.add_css_class("rec-dot")
             self.view.remove_css_class("recording-frame")
             self.state_label.set_label("Not recording")
-            self.elapsed.set_label("")
+            self.split_label.set_label("")
             self.title.set_subtitle(self._engine_subtitle())
         self.split_button.set_sensitive(rec)
 
@@ -571,11 +567,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     def _tick(self):
         if self.started_at is not None:
-            el = _fmt_duration(time.monotonic() - self.started_at)
-            self.elapsed.set_label(el)
-            part = f" · part {self.part + 1}" if self.part else ""
             behind = self.session.behind_seconds()
-            self.title.set_subtitle(f"● REC {el}{part}" + (f" · {behind}s behind" if behind else ""))
+            part = f" · part {self.part + 1}" if self.part else ""
+            self.title.set_subtitle("● REC" + part + (f" · {behind}s behind" if behind else ""))
             if self.session.recording:
                 label = self._recording_label()
                 if self.state_label.get_label() != label:
