@@ -277,6 +277,10 @@ class _UiListener(Listener):
     def on_engine_state(self, state, progress, message):
         GLib.idle_add(self.win.on_engine_state, state, progress, message)
 
+    def on_source_stalled(self):
+        """Microphone seems dead — restart the audio pipeline."""
+        GLib.idle_add(self.win._restart_mic)
+
 
 class VoicePadWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
@@ -674,6 +678,12 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _mic_failed(self, message):
         self.stop_recording()
         self.toast(f"Microphone unavailable: {message}")
+
+    def _restart_mic(self):
+        """Restart the microphone — called when the session detects a stall."""
+        self.stop_recording()
+        self.start_recording()
+        self.toast("Microphone restarted")
 
     def _update_record_ui(self):
         rec = self.session.recording if hasattr(self, "session") else False

@@ -229,6 +229,11 @@ class TuiListener(Listener):
             self.state.update(engine_message=message, engine_ready=False)
         self.state.mark_dirty()
 
+    def on_source_stalled(self):
+        """Microphone seems dead — restart recording."""
+        self.state.mark_dirty()
+        self.state.update(error="Microphone stalled — restarting")
+
 
 class DictionaryProvider(Provider):
     """Offers dictionary.txt editing in the command palette (Ctrl+P)."""
@@ -440,6 +445,12 @@ class VoicepadApp(App):
         self._last_note_id = current
         snapshot = self.state.snapshot()
         self._drain_finished()
+        # If the microphone stalled, restart recording
+        if snapshot.get("error") and "stalled" in snapshot["error"].lower():
+            self.say("Microphone stalled — restarting")
+            self._stop_recording()
+            self._start_recording()
+            self.state.update(error="")
         if snapshot or self._rec_started is not None:
             self._refresh_status(snapshot)
         if self.session is not None and self.session.recording and time.monotonic() - self._last_note_paint > 0.2:

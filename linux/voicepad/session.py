@@ -31,6 +31,16 @@ PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than
 MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
 KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
+# Auto gain: target RMS level (~-20 dBFS) so quiet and loud mics are
+# normalised before the VAD and model.
+_TARGET_RMS = 0.1
+_AGC_RATE = 0.01  # how fast gain adapts per frame
+_MAX_GAIN = 8.0
+
+# Silence watchdog: restart the audio source when no speech is detected
+# for this many seconds while recording is active (microphone hot-switch).
+_SILENCE_WATCHDOG_SECONDS = 15
+
 
 class Listener:
     def on_level(self, level: float, speech: bool): ...
@@ -41,6 +51,7 @@ class Listener:
     def on_note_finished(self, note_id: str, text: str): ...
     def on_note_changed(self, note_id: str): ...
     def on_engine_state(self, state: str, progress: float, message: str): ...
+    def on_source_stalled(self) -> None: ...
 
 
 class _Buffer:
@@ -114,6 +125,8 @@ class Session:
         self._engine = None
         self._engine_choice: models.EngineChoice | None = None
         self._busy = threading.Event()
+        self._gain: float = 1.0          # auto gain state
+        self._last_speech_time: float = 0.0  # time.monotonic() of last speech
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._jobs.put(("engine", choice))
@@ -200,11 +213,21 @@ class Session:
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
-        level = 0.0
+        # Auto gain: normalise level so quiet and loud mics reach the VAD
+        # and model at a consistent level.
         if samples.size:
+            rms = float(np.sqrt(np.mean(samples * samples)))
+            if rms > 1e-6:
+                target = _TARGET_RMS / max(rms, 1e-6)
+                self._gain += (target - self._gain) * _AGC_RATE
+                self._gain = max(0.1, min(_MAX_GAIN, self._gain))
+                samples = samples * self._gain
+            # Recompute level for the UI after gain
             rms = float(np.sqrt(np.mean(samples * samples)))
             db = 20 * np.log10(max(rms, 1e-6))
             level = min(1.0, max(0.0, (db + 60) / 60))
+        else:
+            level = 0.0
         with self._lock:
             rec = self._current
             if rec is None:
@@ -216,9 +239,11 @@ class Session:
                 self._commit(rec, span)
                 rec.last_voice_at = max(rec.last_voice_at or 0, span.end)
             speaking = self._detector.in_speech
-            now = rec.wav.samples
+            sample_now = rec.wav.samples
+            now = time.monotonic()
             if speaking:
-                rec.last_voice_at = now
+                rec.last_voice_at = sample_now
+                self._last_speech_time = now
             self.listener.on_level(level, speaking)
             bands = self._spectrum.push(samples)
             if bands is not None:
@@ -227,9 +252,16 @@ class Session:
                 # Silence is never needed again beyond what the detector may
                 # still backdate a starting utterance to.
                 rec.buffer.drop_before(rec.buffer.end - KEEP_IN_SILENCE)
-            if self.auto_split.should_split(0, now, speaking, rec.last_voice_at, SAMPLE_RATE):
+            if self.auto_split.should_split(0, sample_now, speaking, rec.last_voice_at, SAMPLE_RATE):
                 self._finish(rec)
                 self._begin()
+            # Silence watchdog: if no speech for a while, the microphone may
+            # have been disconnected or switched. Signal the UI to restart.
+            if rec.last_voice_at is not None and not speaking:
+                elapsed = now - self._last_speech_time
+                if elapsed >= _SILENCE_WATCHDOG_SECONDS:
+                    self._last_speech_time = now  # reset to avoid spamming
+                    self.listener.on_source_stalled()
 
     def preview_tick(self):
         """Queues the sentence in progress for a fast re-transcription."""
