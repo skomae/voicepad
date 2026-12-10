@@ -117,5 +117,11 @@ class NoteTasksTest {
         // An edit makes the reading stale.
         assertTrue(read.copy(revisions = listOf(rev, rev.copy(id = "r2"))).needsExtraction(3))
         assertFalse(pinned.copy(extraction = NoteExtraction("r1", ExtractionStatus.FAILED, attempts = 3)).needsExtraction(3))
+        // With the scan-all setting on, unpinned notes are read too — but not
+        // archived ones and not notes without finished text.
+        val unpinned = pinned.copy(pinned = false)
+        assertTrue(unpinned.needsExtraction(3, includeUnpinned = true))
+        assertFalse(unpinned.copy(archived = true).needsExtraction(3, includeUnpinned = true))
+        assertFalse(unpinned.copy(revisions = listOf(rev.copy(text = "   "))).needsExtraction(3, includeUnpinned = true))
     }
 }
