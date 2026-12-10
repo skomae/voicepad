@@ -30,6 +30,27 @@ class TranslationTest {
     }
 
     @Test
+    fun `inline pinyin puts the reading after each character, words grouped`() {
+        assertEquals("汉hàn语yǔ是shì", romanizer.pinyinInline("汉语是"))
+        // 银行 is one PINYIN_WORDS entry: the reading covers the whole word.
+        assertEquals("去qù银行yín háng", romanizer.pinyinInline("去银行"))
+    }
+
+    @Test
+    fun `inline pinyin keeps punctuation and spacing of the original`() {
+        assertEquals("你nǐ好hǎo，世shì界jiè", romanizer.pinyinInline("你好，世界"))
+        assertEquals("你nǐ好hǎo。", romanizer.pinyinInline("你好。"))
+    }
+
+    @Test
+    fun `inline pinyin is null without Chinese to annotate`() {
+        assertNull(romanizer.pinyinInline("Hello world"))
+        assertNull(romanizer.pinyinInline("こんにちは"))
+        assertNull(romanizer.pinyinInline(""))
+        assertNull(romanizer.pinyinInline("   "))
+    }
+
+    @Test
     fun `other scripts are transliterated, latin-script languages and cantonese are not`() {
         assertEquals("annyeonghaseyo", romanizer.romanize("ko", "안녕하세요"))
         assertEquals("privet", romanizer.romanize("ru", "привет"))

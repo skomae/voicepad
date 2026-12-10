@@ -268,6 +268,8 @@ class RecordingController(
         val typingDestination: TypingDestination = TypingDestination.ON_DEVICE,
         /** When the floating widget shows over other apps. */
         val widgetMode: WidgetMode = WidgetMode.OFF,
+        /** The widget annotates Chinese characters with inline pinyin, e.g. 汉hàn. */
+        val widgetPinyin: Boolean = true,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -460,6 +462,7 @@ class RecordingController(
             widgetMode = prefs.getString("widgetMode", null)
                 ?.let { runCatching { WidgetMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs.getBoolean("shizukuTyping", false)) WidgetMode.ALWAYS else WidgetMode.OFF,
+            widgetPinyin = prefs.getBoolean("widgetPinyin", true),
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -1730,6 +1733,12 @@ class RecordingController(
         if (widgetWanted()) showTypingBubble() else hideTypingBubble()
     }
 
+    /** Show pinyin in the widget next to the Chinese characters, e.g. 汉hàn. */
+    fun setWidgetPinyin(enabled: Boolean) {
+        prefs.edit { putBoolean("widgetPinyin", enabled) }
+        _state.update { it.copy(widgetPinyin = enabled) }
+    }
+
     private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
         WidgetMode.OFF -> false
         WidgetMode.ALWAYS -> true
@@ -1773,10 +1782,20 @@ class RecordingController(
                 // While conversation mode holds the microphone, notes aren't
                 // recording; the widget shows the live conversation turn instead.
                 val conversing = conversationActive
+                val s = _state.value
+                // Note recording: the live translation when auto-translate is on and it differs
+                // from the original (an English recording shouldn't repeat itself).
+                val noteTranslation = if (!conversing && s.autoTranslate) {
+                    s.liveTranslation?.takeIf {
+                        it.status != TranslationStatus.NOT_NEEDED &&
+                            !TextSimilarity.nearlySame(it.english, s.liveText)
+                    }?.english
+                } else null
                 TypingBubble.update(
-                    recording = if (conversing) true else _state.value.isRecording,
-                    text = if (conversing) _state.value.conversationLiveText else _state.value.liveText,
-                    translation = if (conversing) _state.value.conversationLiveTranslation else null,
+                    recording = if (conversing) true else s.isRecording,
+                    text = if (conversing) s.conversationLiveText else s.liveText,
+                    translation = if (conversing) s.conversationLiveTranslation else noteTranslation,
+                    pinyin = s.widgetPinyin,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,

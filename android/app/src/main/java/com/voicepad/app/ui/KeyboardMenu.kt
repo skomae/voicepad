@@ -42,8 +42,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
-import com.voicepad.app.WidgetMode
 import com.voicepad.app.RecordingController.LlmStatus
+import com.voicepad.app.WidgetMode
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.transmit.AutoSend
 import com.voicepad.app.transmit.SinkStatus
@@ -125,6 +125,19 @@ fun KeyboardMenu(
             Spacer(Modifier.height(12.dp))
             Text("Floating widget", style = MaterialTheme.typography.titleSmall)
             WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Pinyin with characters")
+                    Text(
+                        "In the widget, as 汉hàn.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = state.widgetPinyin, onCheckedChange = controller::setWidgetPinyin)
+            }
 
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
@@ -255,6 +268,31 @@ fun Modifier.doubleTapToType(text: String): Modifier {
     return this.pointerInput(text, type) { detectTapGestures(onDoubleTap = { type(text) }) }
 }
 
+/** Off / always / while recording, with a line on what the widget does. */
+@Composable
+fun WidgetModeChooser(current: WidgetMode, onSelect: (WidgetMode) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+    ) {
+        WidgetMode.entries.forEach { mode ->
+            FilterChip(selected = current == mode, onClick = { onSelect(mode) }, label = { Text(mode.label) })
+        }
+    }
+    Text(
+        when (current) {
+            WidgetMode.OFF -> "No widget over other apps."
+            WidgetMode.ALWAYS -> "A small capsule floats over other apps: live text, cut, stop, and where typing goes " +
+                "(this phone or the Bluetooth computer). Between recordings it shrinks to a tap-to-record pill. " +
+                "With translation on, the translation shows under the live text."
+            WidgetMode.WHILE_RECORDING -> "The capsule floats over other apps only while recording " +
+                "(conversation mode counts), and goes away when you stop."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** No auto send / on copy / after the LLM prompt. */
 @Composable
 fun AutoSendChooser(current: AutoSend, onSelect: (AutoSend) -> Unit) {
@@ -363,27 +401,4 @@ fun KeyboardConnectionControls(
             modifier = Modifier.padding(top = 8.dp),
         )
     }
-}
-
-/** Off / always / while recording, with a line on what the widget does. */
-@Composable
-fun WidgetModeChooser(current: WidgetMode, onSelect: (WidgetMode) -> Unit) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
-    ) {
-        WidgetMode.entries.forEach { mode ->
-            FilterChip(selected = current == mode, onClick = { onSelect(mode) }, label = { Text(mode.label) })
-        }
-    }
-    Text(
-        when (current) {
-            WidgetMode.OFF -> "No widget over other apps."
-            WidgetMode.ALWAYS -> "A small capsule floats over other apps: live text, cut, stop, and where typing goes. " +
-                "Between recordings it shrinks to a tap-to-record pill."
-            WidgetMode.WHILE_RECORDING -> "The capsule floats over other apps only while recording, and goes away when you stop."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }

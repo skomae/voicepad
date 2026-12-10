@@ -65,6 +65,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.voicepad.app.transcription.DeviceRomanizer
 import com.voicepad.app.ui.ThemeMode
 import com.voicepad.app.ui.VoicePadTheme
 import kotlinx.coroutines.delay
@@ -73,12 +74,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * A floating capsule drawn over other apps for Shizuku typing. While recording
- * it shows the live text, a bar draining toward the next auto-split, and two
- * actions — cut now (split) and stop; holding the cut and dragging picks the
- * split-silence seconds. When recording stops it collapses to a small "tap to
- * record" pill instead of disappearing. Tap the text to return to the app in
- * its live editor; drag the grip to move it. Needs "Display over other apps".
+ * A floating capsule drawn over other apps. Whether it shows is a setting
+ * (Off / While recording / Always); while recording it shows the live text
+ * and, when a translation is active, the translation beneath it, plus a bar
+ * draining toward the next auto-split and two actions — cut now (split) and
+ * stop; holding the cut and dragging picks the split-silence seconds. When
+ * recording stops, Always keeps a small "tap to record" pill; While recording
+ * removes the capsule. Tap the text to return to the app in its live editor;
+ * drag the grip to move it. Needs "Display over other apps".
  */
 object TypingBubble {
 
@@ -94,10 +97,14 @@ object TypingBubble {
         val recording: Boolean = false,
         val text: String = "",
         /**
-         * Conversation mode's translation of [text], shown as a second, smaller
-         * line under it; null/blank in note recording, which shows [text] alone.
+         * The translation of [text], shown as a second, smaller line under it;
+         * null/blank when there is none to show. Conversation mode's translation
+         * of the live turn, and — in note recording — the live translation when
+         * auto-translate is on and it differs from [text].
          */
         val translation: String? = null,
+        /** Annotate the text's Chinese characters with inline pinyin, e.g. 汉hàn. */
+        val pinyin: Boolean = false,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
@@ -179,6 +186,7 @@ object TypingBubble {
         recording: Boolean,
         text: String,
         translation: String? = null,
+        pinyin: Boolean = false,
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
@@ -192,6 +200,7 @@ object TypingBubble {
             recording = recording,
             text = text,
             translation = translation,
+            pinyin = pinyin,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
@@ -370,8 +379,13 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             // be edited while the mic keeps running.
             // A short tail so the newest words stay visible: maxLines truncates from
             // the end, so a longer window would show its older part instead.
-            // In conversation mode a second, smaller line carries the translation.
+            // Under it, when there is one, the translation: a second, smaller line.
             val translation = ui.translation?.takeIf { it.isNotBlank() }
+            // The tail with inline pinyin when the setting is on; Chinese-free text is unchanged.
+            val shown = remember(text, ui.pinyin) {
+                val tail = text.takeLast(90)
+                if (ui.pinyin) DeviceRomanizer.inlinePinyin(tail) ?: tail else tail
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -379,7 +393,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
                     .padding(vertical = 4.dp),
             ) {
                 Text(
-                    text.takeLast(90),
+                    shown,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White,
                     maxLines = 3,
