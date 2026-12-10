@@ -169,6 +169,31 @@ class NoteStore:
         self._flush_dirty()
         self._save_timer = time.monotonic()
 
+    def flush_if_due(self) -> bool:
+        """Writes dirty days once the debounce window has passed with no
+        mutation to trigger a save. The app's UI tick calls this: the debounce
+        may delay a write, never swallow one — a finished note sitting unflushed
+        is lost if the process ends before the next mutation lands."""
+        with self._lock:
+            if not self._dirty_days:
+                return False
+            if time.monotonic() - self._save_timer < self.SAVE_DEBOUNCE:
+                return False
+            self._save_timer = time.monotonic()
+            self._flush_dirty()
+            return True
+
+    def close(self) -> None:
+        """Final write on exit: flush whatever the debounce still holds."""
+        with self._lock:
+            self._save_now()
+
+    def flush_now(self) -> None:
+        """Synchronous write for user-initiated changes that must not wait for
+        the debounce — an edit lost to a crash in the next second is data loss."""
+        with self._lock:
+            self._save_now()
+
     def _flush_dirty(self):
         """Write every day that has changed since the last save."""
         if not self._dirty_days:

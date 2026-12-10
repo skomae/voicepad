@@ -370,6 +370,8 @@ class VoicepadApp(App):
         if self.session is not None:
             self.session.stop()
             self.session.wait_idle()  # last note's text is already queued; keep it
+        if self.store is not None:
+            self.store.close()  # a note finished within the debounce window must not die with the app
 
     # --- audio -------------------------------------------------------------
 
@@ -438,6 +440,8 @@ class VoicepadApp(App):
     # --- tick --------------------------------------------------------------
 
     def _tick(self):
+        if self.store is not None:
+            self.store.flush_if_due()  # the debounce may delay a write, never swallow one
         current = self._current_id()
         if current and (self.following or current != self._last_note_id):
             self._selected = current  # the live note (or a new one) takes the selection
@@ -547,19 +551,26 @@ class VoicepadApp(App):
             view.append(item)
             self._rows.append(None)
             return
+        pinned = [n for n in notes if n.get("pinned")]
+        rest = [n for n in notes if not n.get("pinned")]
         wanted_index = 0
-        last_day = None
-        for note in notes:
-            day = dates.day_label(note["createdAt"])
-            if day != last_day:
-                last_day = day
-                view.append(ListItem(Label(f"[b]{escape(day)}[/]", markup=True), disabled=True))
-                self._rows.append(None)
-            row = self._note_row(note)
-            if note["id"] == self._selected or (self._selected is None and note["id"] == self._current_id()):
-                wanted_index = len(self._rows)
-            view.append(ListItem(Label(row, markup=True)))
-            self._rows.append(note["id"])
+        for group, label in ((pinned, "Pinned"), (rest, None)):
+            last_day = None
+            for note in group:
+                if label == "Pinned" and note is group[0]:
+                    view.append(ListItem(Label("[b]Pinned[/]", markup=True), disabled=True))
+                    self._rows.append(None)
+                if label is None:
+                    day = dates.day_label(note["createdAt"])
+                    if day != last_day:
+                        last_day = day
+                        view.append(ListItem(Label(f"[b]{escape(day)}[/]", markup=True), disabled=True))
+                        self._rows.append(None)
+                row = self._note_row(note)
+                if note["id"] == self._selected or (self._selected is None and note["id"] == self._current_id()):
+                    wanted_index = len(self._rows)
+                view.append(ListItem(Label(row, markup=True)))
+                self._rows.append(note["id"])
         if not any(self._rows):
             return
         try:
@@ -791,6 +802,7 @@ class VoicepadApp(App):
         # Marks the note as corrected, so the transcript that was still on its
         # way does not land on top of the user's words.
         self.store.update(note["id"], editedAt=now_ms())
+        self.store.flush_now()  # a user's words beat the debounce
         self._refresh_list()
         self._refresh_note()
         self.say("Edited")
@@ -834,14 +846,31 @@ class VoicepadApp(App):
         paste = "paste into app on" if self.settings.paste_when_done else "paste into app off"
         self.sub_title = f"{copy} · {paste}"
 
+    def _last_finished(self) -> dict | None:
+        """The most recent note that finished transcribing, before the live one."""
+        if self.store is None:
+            return None
+        live = self.session.current_note if self.session is not None else None
+        best: dict | None = None
+        for note in self.store.all():
+            if note["id"] == live or note.get("status") != DONE or not current_text(note):
+                continue
+            if best is None or note["createdAt"] >= best["createdAt"]:
+                best = note
+        return best
+
     def action_copy_note(self):
         note = self._shown_note()
-        if not note:
-            self.say("Nothing to copy")
-            return
-        text = current_text(note) or note.get("partialText") or ""
+        text = (current_text(note) or note.get("partialText") or "") if note else ""
+        live = self.session.current_note if self.session is not None else None
+        if live and (note is None or note["id"] == live):
+            # While listening, the live note is half written: copy the note that
+            # did finish — that is the text worth pasting anywhere.
+            previous = self._last_finished()
+            if previous is not None:
+                text = current_text(previous)
         if not text:
-            self.say("That note has no text yet")
+            self.say("Nothing to copy" if note is None else "That note has no text yet")
             return
         self._copy_text(text)
 

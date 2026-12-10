@@ -651,6 +651,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         return f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
 
     def _tick(self):
+        self.store.flush_if_due()  # the debounce may delay a write, never swallow one
         if self.started_at is not None:
             behind = self.session.behind_seconds()
             part = f" · part {self.part + 1}" if self.part else ""
