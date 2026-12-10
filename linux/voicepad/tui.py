@@ -25,6 +25,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.command import DiscoveryHit, Hit, Hits, Provider
 from textual.widgets import Footer, Header, Input, Label, ListItem, ListView, Static
 
 from . import SAMPLE_RATE, autosplit, clipboard, dates, dictionary, editor, models, paths
@@ -228,9 +229,27 @@ class TuiListener(Listener):
         self.state.mark_dirty()
 
 
+class DictionaryProvider(Provider):
+    """Offers dictionary.txt editing in the command palette (Ctrl+P)."""
+
+    async def search(self, query: str) -> Hits:
+        matcher = self.matcher(query)
+        if (match := matcher.match("edit dictionary")) > 0:
+            yield Hit(match, matcher.highlight("Edit dictionary"),
+                      self.edit_dictionary, help="Open dictionary.txt in $EDITOR")
+
+    async def discover(self) -> Hits:
+        yield DiscoveryHit("Edit dictionary", self.edit_dictionary,
+                          help="Open dictionary.txt in $EDITOR")
+
+    def edit_dictionary(self) -> None:
+        self.app.action_edit_dictionary()
+
+
 class VoicepadApp(App):
     TITLE = "VoicePad"
     SUB_TITLE = "on-device voice notes"
+    COMMANDS = {DictionaryProvider}
     CSS = """
     Screen { background: $surface; border: round black; }
     #body { height: 1fr; }
@@ -255,7 +274,6 @@ class VoicepadApp(App):
         Binding("space", "toggle_record", "Listen"),
         Binding("n", "split", "Split"),
         Binding("c", "copy_note", "Copy"),
-        Binding("d", "edit_dictionary", "Dictionary"),
         Binding("a", "toggle_autocopy", "Auto-copy"),
         Binding("v", "toggle_type", "Into app"),
         Binding("t", "split_timing", "Split after…"),
