@@ -102,9 +102,10 @@ def _quartz_available() -> bool:
 
 
 def wayland(env=None) -> bool:
-    """A Wayland session with no X11 to fall back to."""
+    """A Wayland session (including XWayland). Synthetic keystrokes via xdotool
+    don't reach native Wayland windows, so typing is unavailable."""
     env = os.environ if env is None else env
-    return bool(env.get("WAYLAND_DISPLAY")) and not env.get("DISPLAY")
+    return bool(env.get("WAYLAND_DISPLAY"))
 
 
 def _terminal_name() -> str:

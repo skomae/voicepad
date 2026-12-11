@@ -32,7 +32,7 @@ CSS = """
 .bottom-bar { padding: 10px 16px 14px 16px; }
 .toggle-on { background: @accent_bg_color; color: @accent_fg_color; }
 .toggle-on:hover { background: mix(@accent_bg_color, @accent_fg_color, 0.1); }
-.elapsed { font-variant-numeric: tabular-nums; font-weight: bold; }
+.record-ring { background: transparent; }
 .day-divider { font-size: 0.85em; font-weight: bold; opacity: 0.75; }
 """
 
@@ -43,26 +43,38 @@ def _fmt_duration(seconds: float) -> str:
 
 
 class Waveform(Gtk.DrawingArea):
-    """A braille spectrum, like a Winamp analyser: each column is a frequency
-    band, its height in dots is that band's level in dB, green through amber to
-    red, with peak dots that fall back. The bands come from Session
-    (spectrum.py); this widget only draws them."""
+    """A visual voice level indicator. Two styles:
+    - "spectrum": braille spectrum analyser with frequency bands (the old one)
+    - "level": simple VU bar — height = current level, colour = green→yellow→red
+    """
 
     STEP = 33          # ms between repaints, about 30 fps
     HOLD_FALL = 0.02   # how far the peak dots drop per repaint
 
-    def __init__(self):
-        super().__init__(content_height=60, hexpand=True)
+    def __init__(self, style: str = "level"):
+        super().__init__(content_height=60 if style == "spectrum" else 24, hexpand=True)
+        self._style = style
+        self._level = 0.0
+        self._speech = False
         self._bands: list[float] = []
         self._hold: list[float] = []
         self.set_draw_func(self._draw)
         self._timer = None
 
+    def set_style(self, style: str):
+        """Switch between \"spectrum\" and \"level\" at runtime."""
+        self._style = style
+        self.set_content_height(60 if style == "spectrum" else 24)
+        self.stop()
+        self.start()
+
     def push(self, level: float, speech: bool):
-        """Kept for the listener signature; a spectrum does not need the level."""
+        """Called from the session callback with the RMS level and whether speech."""
+        self._level = level
+        self._speech = speech
 
     def set_bands(self, bands):
-        """Any thread: the latest spectrum, 0..1 per band."""
+        """Any thread: the latest spectrum, 0..1 per band (only used by \"spectrum\")."""
         self._bands = [float(v) for v in bands]
 
     def start(self):
@@ -76,20 +88,22 @@ class Waveform(Gtk.DrawingArea):
             GLib.source_remove(self._timer)
             self._timer = None
         self._bands, self._hold = [], []
+        self._level = 0.0
         self.queue_draw()
 
     def _advance(self):
-        if self._bands:
-            if len(self._hold) != len(self._bands):
-                self._hold = list(self._bands)
-            else:
-                self._hold = [max(v, h - self.HOLD_FALL) for v, h in zip(self._bands, self._hold)]
+        if self._style == "spectrum":
+            if self._bands:
+                if len(self._hold) != len(self._bands):
+                    self._hold = list(self._bands)
+                else:
+                    self._hold = [max(v, h - self.HOLD_FALL) for v, h in zip(self._bands, self._hold)]
         self.queue_draw()
         return True
 
+    # For spectrum style
     @staticmethod
     def _resample(values, count: int) -> list[float]:
-        """The bands as `count` columns (fewer bands than columns, or more)."""
         data = list(values)
         if not data:
             return [0.0] * count
@@ -104,28 +118,72 @@ class Waveform(Gtk.DrawingArea):
         return out
 
     def _draw(self, _area, cr, width, height):
-        # The plate: dark glass, so the dots read the same in light and dark themes.
+        if self._style == "spectrum":
+            self._draw_spectrum(cr, width, height)
+        else:
+            self._draw_level(cr, width, height)
+
+    def _draw_level(self, cr, width, height):
+        """Simple VU-style bar: a single bar whose height = level, green→yellow→red."""
+        if height < 1 or width < 1:
+            return
+        # Background: dark rounded plate
+        r = height / 2
+        cr.set_source_rgba(0.1, 0.1, 0.1, 0.6)
+        cr.move_to(r, 0)
+        cr.arc(width - r, 0, r, -1.5708, 0)
+        cr.arc(width - r, height, r, 0, 1.5708)
+        cr.arc(r, height, r, 1.5708, 3.14159)
+        cr.arc(r, 0, r, 3.14159, 4.71239)
+        cr.close_path()
+        cr.fill()
+
+        bar_h = max(2, int(height * self._level))
+        if bar_h < 1:
+            return
+        # Colour gradient: green → yellow → red
+        lvl = self._level
+        if lvl < 0.4:
+            r, g, b = lvl / 0.4 * 0.5, 0.7 + lvl / 0.4 * 0.3, 0.1
+        elif lvl < 0.7:
+            t = (lvl - 0.4) / 0.3
+            r, g, b = 0.5 + t * 0.5, 1.0 - t * 0.3, 0.1
+        else:
+            t = (lvl - 0.7) / 0.3
+            r, g, b = 1.0, 0.7 - t * 0.7, 0.1
+        cr.set_source_rgba(r, g, b, 0.9)
+        y = height - bar_h
+        cr.move_to(r, y)
+        cr.arc(width - r, y, r, -1.5708, 0)
+        cr.line_to(width, height - r)
+        cr.arc(width - r, height - bar_h, r, 0, 1.5708)
+        cr.arc(r, height - bar_h, r, 1.5708, 3.14159)
+        cr.close_path()
+        cr.fill()
+
+    def _draw_spectrum(self, cr, width, height):
+        """The full braille spectrum analyser."""
         cr.set_source_rgba(0.04, 0.05, 0.045, 1.0)
         cr.rectangle(0, 0, width, height)
         cr.fill()
         if not self._bands:
             return
-        rows = max(2, int(round(height / 14.0)))     # braille cells stacked up
+        rows = max(2, int(round(height / 14.0)))
         cell_h = height / rows
-        dx = cell_h / 4                               # dot pitch
-        cell_w = 2 * dx + dx * 0.5                    # two columns and a gap
+        dx = cell_h / 4
+        cell_w = 2 * dx + dx * 0.5
         cells = max(1, int((width - dx * 0.5) // cell_w))
         values = self._resample(self._bands, cells)
         holds = self._resample(self._hold, cells) if self._hold else [0.0] * cells
-        dots = rows * 4                               # dot rows per column
+        dots = rows * 4
         size = max(1.4, dx * 0.72)
         off, green, amber, red, peak = [], [], [], [], []
         for index, value in enumerate(values):
             x0 = index * cell_w + dx * 0.5
             lit = int(value * dots + 0.5)
-            for step in range(dots):                 # 0 is the bottom dot
-                row = rows - 1 - step // 4
-                y = row * cell_h + (3 - (step % 4) + 0.5) * dx
+            for step in range(dots):
+                row_n = rows - 1 - step // 4
+                y = row_n * cell_h + (3 - (step % 4) + 0.5) * dx
                 if step < lit:
                     bucket = green if step < dots * 0.62 else amber if step < dots * 0.9 else red
                 else:
@@ -134,8 +192,8 @@ class Waveform(Gtk.DrawingArea):
                 bucket.append((x0 + dx, y))
             held = int(holds[index] * dots)
             if held:
-                row = rows - 1 - min(dots - 1, held) // 4
-                y = row * cell_h + (3 - (min(dots - 1, held) % 4) + 0.5) * dx
+                row_n = rows - 1 - min(dots - 1, held) // 4
+                y = row_n * cell_h + (3 - (min(dots - 1, held) % 4) + 0.5) * dx
                 peak.append((x0, y))
                 peak.append((x0 + dx, y))
         for points, colour in ((off, (1.0, 1.0, 1.0, 0.07)),
@@ -149,6 +207,44 @@ class Waveform(Gtk.DrawingArea):
             for x, y in points:
                 cr.rectangle(x - size / 2, y - size / 2, size, size)
             cr.fill()
+
+
+class SplitRing(Gtk.DrawingArea):
+    """A circular countdown ring around the record button. Fills clockwise from
+    the bottom as the auto-split timer counts down."""
+
+    def __init__(self, size: int = 72):
+        super().__init__(content_height=size, content_width=size, css_classes=["record-ring"], hexpand=False)
+        self._ratio = 0.0   # 0 = full, 1 = empty (about to split)
+        self._active = False
+        self.set_draw_func(self._draw)
+
+    def update(self, ratio: float, active: bool):
+        self._ratio = max(0.0, min(1.0, ratio))
+        self._active = active
+        self.queue_draw()
+
+    def _draw(self, _area, cr, width, height):
+        if not self._active or self._ratio <= 0:
+            return
+        cx, cy = width / 2, height / 2
+        r = min(cx, cy) - 3
+        line_w = max(2.5, r * 0.12)
+        # Start from the bottom (-pi/2), sweep clockwise negative for GTK/Cairo
+        start_angle = -1.5708  # 12 o'clock in screen coords
+        sweep = -self._ratio * 6.2832  # full circle clockwise
+        # Colour: green at 0, yellow in middle, red near the end
+        if self._ratio < 0.5:
+            t = self._ratio / 0.5
+            r_c, g_c, b_c = t, 0.8 - t * 0.3, 0.1
+        else:
+            t = (self._ratio - 0.5) / 0.5
+            r_c, g_c, b_c = 1.0, 0.5 - t * 0.5, 0.1
+        cr.set_source_rgba(r_c, g_c, b_c, 0.85)
+        cr.set_line_width(line_w)
+        cr.set_line_cap(1)  # round cap
+        cr.arc(cx, cy, r, start_angle, start_angle + sweep)
+        cr.stroke()
 
 
 class _UiListener(Listener):
@@ -194,6 +290,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.part = 0
         self.engine_state = ("loading", 0.0, "")
         self.query = ""
+        self._pin_filter = False
         self.player = Player(lambda: GLib.idle_add(self.refresh))
         self.mic = Microphone(self._on_frames, lambda msg: GLib.idle_add(self._mic_failed, msg))
         self.typist = Typist(lambda: self.settings.paste_token,
@@ -217,6 +314,10 @@ class VoicePadWindow(Adw.ApplicationWindow):
         GLib.timeout_add(80, self._tick)
         GLib.timeout_add(int(PREVIEW_SECONDS * 1000), self._preview_tick)
         self.connect("close-request", self._on_close)
+        # Spacebar toggles recording when no text entry is focused
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_window_key)
+        self.add_controller(keys)
         self.set_focus(self.record_button)
         if self.settings.record_on_open:
             self.start_recording()
@@ -253,17 +354,24 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.search_button = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search notes")
         header.pack_end(self.search_button)
 
-        # One click to tell voices apart, and its state is visible from the
-        # accent colour, like the paste button.
-        self.speaker_button = Gtk.ToggleButton(icon_name="system-users-symbolic",
-                                               active=self.settings.separate_speakers)
-        self.speaker_button.connect("toggled", self._speaker_toggled)
-        self._style_speaker_button(self.settings.separate_speakers)
-        header.pack_end(self.speaker_button)
+        # One click to copy each finished note to the clipboard automatically.
+        self.copy_button = Gtk.ToggleButton(icon_name="edit-copy-symbolic",
+                                            active=self.settings.copy_when_done,
+                                            tooltip_text="Auto-copy: each finished note goes to the clipboard")
+        self.copy_button.connect("toggled", lambda b: self._toggle_setting(
+            self.lookup_action("copy-when-done"),
+            GLib.Variant.new_boolean(b.get_active()), "copy_when_done"))
+        self.copy_button.connect("notify::active", lambda *_: self._update_copy_button())
+        self._update_copy_button()
+        header.pack_end(self.copy_button)
 
-        self.paste_button = Gtk.ToggleButton(icon_name="edit-paste-symbolic", active=self.settings.paste_when_done,
-                                             tooltip_text="Paste when done: type each finished note "
-                                                          "into the app you're using")
+        # One click to paste into the app you're using — visible from the
+        # accent colour when it's on, so you know a note just spoken will
+        # appear where you're typing. The first click explains the one-time
+        # Remote Desktop permission; every toggle after that is instant.
+        self.paste_button = Gtk.ToggleButton(icon_name="input-keyboard-symbolic", active=self.settings.paste_when_done,
+                                             tooltip_text="Paste into app: type each finished note "
+                                                          "into the window you're using")
         self.paste_button.connect("toggled", self._toggle_paste)
         self.paste_button.connect("notify::active", lambda *_: self._update_paste_button())
         self._update_paste_button()
@@ -306,11 +414,28 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["bottom-bar"])
         row = Gtk.CenterBox()
-        self.elapsed = Gtk.Label(label="", css_classes=["elapsed"], width_chars=7, xalign=0)
-        row.set_start_widget(self.elapsed)
-        self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)")
+        left_box = Gtk.Box(spacing=2)
+        self.pin_toggle = Gtk.ToggleButton(css_classes=["flat", "circular"],
+                                           active=self._pin_filter,
+                                           tooltip_text="Show only pinned notes")
+        pin_box = Gtk.Box(spacing=1)
+        self.pin_count = Gtk.Label(label="")
+        pin_box.append(self.pin_count)
+        pin_box.append(Gtk.Image(icon_name="view-pin-symbolic"))
+        self.pin_toggle.set_child(pin_box)
+        self.pin_toggle.connect("toggled", self._toggle_pin_filter)
+        left_box.append(self.pin_toggle)
+        row.set_start_widget(left_box)
+        # Record button with split countdown ring behind it
+        self.split_ring = SplitRing(size=72)
+        self.record_button = Gtk.Button(css_classes=["record-button", "circular"], tooltip_text="Record (Ctrl+R)",
+                                        valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
         self.record_button.connect("clicked", lambda *_: self.toggle_recording())
-        row.set_center_widget(self.record_button)
+        ring_overlay = Gtk.Overlay()
+        ring_overlay.set_child(self.split_ring)
+        ring_overlay.add_overlay(self.record_button)
+        ring_overlay.set_measure_overlay(self.record_button, True)
+        row.set_center_widget(ring_overlay)
         self.split_button = Gtk.Button(icon_name="edit-cut-symbolic", css_classes=["circular", "flat"],
                                        tooltip_text="Split: end this note and start the next (Ctrl+Enter)",
                                        valign=Gtk.Align.CENTER)
@@ -324,7 +449,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
         split_box.append(self.auto_button)
         row.set_end_widget(split_box)
         bottom.append(row)
-        self.waveform = Waveform()
+        self.waveform = Waveform(style=self.settings.waveform_style)
         bottom.append(self.waveform)
         self.state_label = Gtk.Label(label="Not recording", css_classes=["dim-label"])
         bottom.append(self.state_label)
@@ -430,46 +555,35 @@ class VoicePadWindow(Adw.ApplicationWindow):
         action.set_state(value)
         setattr(self.settings, attr, value.get_boolean())
 
+    def _toggle_pin_filter(self, button):
+        self._pin_filter = button.get_active()
+        self.refresh()
+
+    def _update_pin_label(self):
+        """Set the pin button label to the number of pinned notes (left of the icon)."""
+        count = sum(1 for n in (self.store.all() if self.store else []) if n.get("pinned"))
+        self.pin_count.set_text(str(count) if count else "")
+
     def _toggle_separate_speakers(self, action, value):
         action.set_state(value)
         self._apply_separate_speakers(value.get_boolean())
 
-    def _speaker_toggled(self, button):
-        self._apply_separate_speakers(button.get_active())
-
     def _apply_separate_speakers(self, on: bool):
-        """Persists the setting and tells the session; the toolbar button, the
-        menu checkbox and the Preferences switch all follow it. Nothing is
-        labelled in a note already being recorded: it applies from the next one."""
+        """Persists the setting and tells the session; the menu checkbox and the
+        Preferences switch both follow it. Nothing is labelled in a note already
+        being recorded: it applies from the next one."""
         if on == self.settings.separate_speakers:
             return
         self.settings.separate_speakers = on
         self.session.set_separate_speakers(on)
-        self._sync_speaker_controls()
+        action = self.lookup_action("separate-speakers")
+        if action is not None and action.get_state().get_boolean() != on:
+            action.set_state(GLib.Variant.new_boolean(on))
         self.toast("Separate speakers: on. Applies from the next note" if on
                    else "Separate speakers: off")
 
     def _speakers_switched(self, switch, _pspec):
         self._apply_separate_speakers(switch.get_active())
-
-    def _sync_speaker_controls(self):
-        on = self.settings.separate_speakers
-        if self.speaker_button.get_active() != on:
-            self.speaker_button.set_active(on)  # no loop: _apply returns when they're equal
-        self._style_speaker_button(on)
-        action = self.lookup_action("separate-speakers")
-        if action is not None and action.get_state().get_boolean() != on:
-            action.set_state(GLib.Variant.new_boolean(on))
-
-    def _style_speaker_button(self, on: bool):
-        if on:
-            self.speaker_button.add_css_class("toggle-on")
-            self.speaker_button.set_tooltip_text("Separate speakers is ON: new notes are labelled "
-                                                 "Speaker 1, Speaker 2… Click to turn off.")
-        else:
-            self.speaker_button.remove_css_class("toggle-on")
-            self.speaker_button.set_tooltip_text("Separate speakers is off. Click to tell voices apart "
-                                                 "in new notes (downloads a 28 MB voice model once).")
 
     def _model_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -574,7 +688,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.record_button.add_css_class("rec-dot")
             self.view.remove_css_class("recording-frame")
             self.state_label.set_label("Not recording")
-            self.elapsed.set_label("")
+            self.split_ring.update(0.0, False)
             self.title.set_subtitle(self._engine_subtitle())
         self.split_button.set_sensitive(rec)
 
@@ -590,15 +704,24 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     def _tick(self):
         if self.started_at is not None:
-            el = _fmt_duration(time.monotonic() - self.started_at)
-            self.elapsed.set_label(el)
-            part = f" · part {self.part + 1}" if self.part else ""
             behind = self.session.behind_seconds()
-            self.title.set_subtitle(f"● REC {el}{part}" + (f" · {behind}s behind" if behind else ""))
+            part = f" · part {self.part + 1}" if self.part else ""
+            self.title.set_subtitle("● REC" + part + (f" · {behind}s behind" if behind else ""))
             if self.session.recording:
                 label = self._recording_label()
                 if self.state_label.get_label() != label:
                     self.state_label.set_label(label)
+                # Auto-split countdown ring
+                remaining = self.session.seconds_to_split()
+                total = self.session.split_total()
+                if remaining is not None and total > 0:
+                    self.split_ring.update(remaining / total, True)
+                else:
+                    self.split_ring.update(0.0, False)
+            else:
+                self.split_ring.update(0.0, False)
+        else:
+            self.split_ring.update(0.0, False)
         return True
 
     def _preview_tick(self):
@@ -730,12 +853,29 @@ class VoicePadWindow(Adw.ApplicationWindow):
         speak.add(sep)
         page.add(speak)
 
+        vis = Adw.PreferencesGroup(
+            title="Visualizer",
+            description="The animated bar that shows your voice level during recording.")
+        viz_labels = Gtk.StringList.new(["Level bar (simple)", "Spectrum analyser (detailed)"])
+        viz_row = Adw.ComboRow(title="Style", subtitle="How the microphone level is shown",
+                               model=viz_labels, subtitle_lines=0)
+        current = self.settings.waveform_style
+        viz_row.set_selected(0 if current == "level" else 1)
+        viz_row.connect("notify::selected", self._visualizer_changed)
+        vis.add(viz_row)
+        page.add(vis)
+
         dialog.add(page)
         dialog.present(self)
 
     def _cleanup_changed(self, row, _pspec, action):
         self.settings.set_cleanup_age(action, cleanup.AGES[row.get_selected()])
         self.run_cleanup()
+
+    def _visualizer_changed(self, row, _pspec):
+        style = "level" if row.get_selected() == 0 else "spectrum"
+        self.settings.waveform_style = style
+        self.waveform.set_style(style)
 
     # --- paste when done ----------------------------------------------------
 
@@ -786,12 +926,23 @@ class VoicePadWindow(Adw.ApplicationWindow):
         """Accent colour while on, plain while off, so the state is visible at a glance."""
         if self.paste_button.get_active():
             self.paste_button.add_css_class("toggle-on")
-            self.paste_button.set_tooltip_text("Paste when done is ON: finished notes are typed into "
-                                               "the app you're using. Click to turn off.")
+            self.paste_button.set_tooltip_text("Paste into app is ON: each finished note is typed "
+                                               "into the window you're using. Click to turn off.")
         else:
             self.paste_button.remove_css_class("toggle-on")
-            self.paste_button.set_tooltip_text("Paste when done is off. Click to type each finished "
-                                               "note into the app you're using.")
+            self.paste_button.set_tooltip_text("Paste into app is off. Click to type each finished "
+                                               "note into the window you're using.")
+
+    def _update_copy_button(self):
+        """Accent colour while on, plain while off."""
+        if self.copy_button.get_active():
+            self.copy_button.add_css_class("toggle-on")
+            self.copy_button.set_tooltip_text("Auto-copy is ON: each finished note goes to the "
+                                             "clipboard. Click to turn off.")
+        else:
+            self.copy_button.remove_css_class("toggle-on")
+            self.copy_button.set_tooltip_text("Auto-copy is off. Click to copy each finished "
+                                             "note to the clipboard.")
 
     def _paste_connected(self, error):
         if error:
@@ -843,7 +994,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.list_box.remove(child)
             child = nxt
         notes = self.store.all()
-        notes.sort(key=lambda n: (not n.get("pinned"), n["createdAt"] if not n.get("pinned") else -(n.get("pinnedAt") or 0)))
+        if self._pin_filter:
+            notes = [n for n in notes if n.get("pinned")]
+        notes.sort(key=lambda n: n["createdAt"])
         shown = 0
         group = None
         for n in notes:
@@ -858,11 +1011,19 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.list_box.append(self._note_card(n, text, live))
             shown += 1
         self.stack.set_visible_child_name("notes" if shown else "empty")
-        if self.query and not shown:
+        if self._pin_filter and not shown:
+            self.empty.set_title("No pinned notes")
+            self.empty.set_description("Pin a note and it'll appear here.")
+        elif self.query and not shown:
             self.empty.set_title("No matches")
             self.empty.set_description(None)
+        elif not shown:
+            self.empty.set_title("Say something")
+            self.empty.set_description("Speech is transcribed on this computer as you talk. "
+                                       "Pauses split it into sentences; nothing leaves the device.")
         if at_bottom and not self.query:
             GLib.idle_add(self._scroll_to_bottom)
+        self._update_pin_label()
 
     @staticmethod
     def _when_text(n: dict) -> str:
@@ -1094,6 +1255,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
             GLib.idle_add(lambda: (app.release(), app.quit()))
 
         threading.Thread(target=finish, daemon=True).start()
+        return False
+
+    def _on_window_key(self, _controller, keyval, _keycode, state):
+        """Spacebar toggles recording when no text widget is focused."""
+        if keyval == Gdk.KEY_space:
+            focus = self.get_focus()
+            if not isinstance(focus, (Gtk.Entry, Gtk.SearchEntry, Gtk.TextView, Gtk.PasswordEntry)):
+                self.toggle_recording()
+                return True
         return False
 
 
