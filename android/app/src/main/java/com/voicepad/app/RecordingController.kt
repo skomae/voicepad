@@ -32,6 +32,7 @@ import com.voicepad.app.data.NoteTask
 import com.voicepad.app.data.NoteTasks
 import com.voicepad.app.llm.TaskPrompt
 import com.voicepad.app.tasks.TaskReminders
+import com.voicepad.app.tasks.TaskSignals
 import com.voicepad.app.data.NoteRewrite
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoSpeechText
@@ -3750,7 +3751,9 @@ class RecordingController(
     /**
      * Reads notes for to-dos, reminders and events, one at a time, when the
      * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
-     * on, every finished note. Never while recording or in a conversation: the
+     * on, every finished note. Newest first, and notes that sound like commands
+     * ("remind me to", 提醒) go to the front of the queue (see [TaskSignals]).
+     * Never while recording or in a conversation: the
      * model and the speech model share the phone's memory, and the microphone
      * comes first. The next change to the notes (a recording saved) starts it
      * again.
@@ -3759,10 +3762,12 @@ class RecordingController(
         if (!_state.value.llmEnabled || extractJob?.isActive == true) return
         extractJob = scope.launch {
             while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
-                val next = store.notes.value.firstOrNull {
-                    (it.id + ":" + it.revisions.lastOrNull()?.id) !in extractionTried &&
-                        it.needsExtraction(MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes)
-                } ?: break
+                val next = TaskSignals.nextToScan(
+                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes,
+                ) ?: break
+                if (TaskSignals.hasCommandPhrase(next.currentText)) {
+                    DebugLog.i(TAG, "tasks: prioritized note ${next.id} (${TaskSignals.signalsIn(next.currentText).joinToString()})")
+                }
                 extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
                 extractTasks(next.id)
             }

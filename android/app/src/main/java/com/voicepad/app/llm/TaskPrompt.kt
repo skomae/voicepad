@@ -25,6 +25,7 @@ object TaskPrompt {
             "TODO: a task with no particular time\n" +
             "REMINDER: something the speaker wants to be reminded of at a time\n" +
             "EVENT: an appointment, meeting or plan on a day or at a time\n" +
+            "Phrases that sound like commands — \"remind me to\", \"don't forget\", \"I have an appointment\", \"a new event\", \"schedule a meeting\" — are the strongest signals that the note holds something to do or remember: never skip what they ask for.\n" +
             "If the note says when, end the line with \" | \" and the time words copied exactly as said " +
             "(\"tomorrow at 3\", \"next Friday\"). Never work out a date yourself.\n" +
             "Write each item as a short instruction in the language of the note, using the speaker's own words " +
