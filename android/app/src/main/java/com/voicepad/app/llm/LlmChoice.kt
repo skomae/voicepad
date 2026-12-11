@@ -17,6 +17,13 @@ enum class LlmChoice(
     val explainer: String,
     /** True for models that would otherwise spend the whole reply thinking. */
     val noThinking: Boolean = false,
+    /**
+     * True when this model does better with a second worked example *as a chat turn* whose
+     * answer is NONE ("the stream is starting, live chat says hi"). Measured on the 35-note
+     * bench: Gemma 4 E4B 27→32 items, Qwen 3.5 2B 28→32, the 1.2B 29→25. The 1.2B gets the
+     * same lesson inline in the system text instead (31/37).
+     */
+    val usesNegativeExampleTurn: Boolean = false,
 ) {
     /**
      * Liquid AI's edge-first hybrid: 16 layers, 32k context, under 1 GB of RAM,
@@ -70,6 +77,21 @@ enum class LlmChoice(
         "The newest small model: multilingual, and quick once thinking is off.",
         noThinking = true,
     ),
+    /**
+     * Google's QAT 4-bit Gemma 4. The one model on the bench that both finds things and
+     * refuses notes with nothing in them (2 of 14 empty notes produced an item, against 9 of
+     * 14 for the 1.2B). Costs 5 GB of storage and about 5.6 GB of RAM.
+     */
+    GEMMA_4_E4B(
+        "Gemma 4 E4B (QAT)",
+        "Gemma 4 E4B",
+        "gemma-4-E4B_q4_0-it.gguf",
+        "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/resolve/main/gemma-4-E4B_q4_0-it.gguf",
+        5150,
+        5.6,
+        "Fewest wrong items of any model tested, at the cost of the biggest download and RAM.",
+        usesNegativeExampleTurn = true,
+    ),
     QWEN3_5_2B(
         "Qwen3.5 2B Instruct",
         "Qwen3.5 2B",
@@ -77,8 +99,9 @@ enum class LlmChoice(
         "https://huggingface.co/PalatineVision/Qwen3.5-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
         1280,
         1.6,
-        "Qwen3.5's larger tier: better rewrites than the 0.8B, more RAM.",
+        "Qwen3.5's larger tier: best task extraction per gigabyte — 32 of 37 bench items, and it ignores empty notes.",
         noThinking = true,
+        usesNegativeExampleTurn = true,
     );
 
     val approximateSize: String get() = "~$downloadSizeMb MB download"

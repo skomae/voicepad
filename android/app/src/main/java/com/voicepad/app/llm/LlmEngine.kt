@@ -44,6 +44,9 @@ interface LlmEngine {
         user: String,
         maxTokens: Int,
         grammar: String,
+        /** A second worked example, used when its right answer is "nothing here". */
+        example2In: String = "",
+        example2Out: String = "",
     ): String
 
     fun release()

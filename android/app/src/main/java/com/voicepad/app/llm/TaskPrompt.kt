@@ -45,6 +45,35 @@ object TaskPrompt {
             "REMINDER: Send the invoice | tomorrow morning\n" +
             "EVENT: Team lunch | Thursday at noon\n"
 
+    /** A note with nothing to do, said the way the user actually records them. */
+    val EXAMPLE_NONE_IN = user(
+        "Speaker 1: oh the stream is starting. look at that tiny hand on the monitor. " +
+            "Speaker 2: yeah Stacy is watching too, we're in trouble. live chat says hi",
+    )
+
+    /** The answer to [EXAMPLE_NONE_IN]. */
+    const val EXAMPLE_NONE_OUT = NONE
+
+    /**
+     * [SYSTEM] plus the same negative example folded in as text, for models that do better
+     * seeing a note with nothing in it. Gemma 4 E4B finds 32 of 37 bench items with this
+     * against 27 without, while the 1.2B gets worse — so it is chosen per model
+     * ([com.voicepad.app.llm.LlmChoice.prefersNegativeExample]), not applied globally.
+     */
+    val SYSTEM_INLINE_NONE =
+        SYSTEM + "\n\nFor instance, a note saying \"the stream is starting, look at that tiny hand " +
+            "on the monitor, Stacy is watching too, live chat says hi\" contains nothing to do, " +
+            "so the reply is $NONE: nobody in it is asked to do anything, even though it mentions " +
+            "people and events."
+
+    /**
+     * The system text for a model that wants the "nothing here" lesson as a chat turn
+     * ([usesExampleTurn] — what the picker sets). Models without it get the lesson inline
+     * instead: measured, the 1.2B does better that way (31/37 against 25/37 as a chat turn),
+     * while Gemma and Qwen 3.5 both prefer the turn (32/37).
+     */
+    fun systemFor(usesExampleTurn: Boolean): String = if (usesExampleTurn) SYSTEM else SYSTEM_INLINE_NONE
+
     /**
      * GBNF the reply is held to: NONE, or lines of `KIND: text` with an optional
      * `| time words`. Text can't contain "|" or a line break, so a line always splits,
