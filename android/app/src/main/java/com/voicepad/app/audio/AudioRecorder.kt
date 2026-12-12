@@ -102,6 +102,9 @@ class AudioRecorder {
     /** Samples recorded so far (including ones discarded from memory). */
     val sampleCount: Int get() = synchronized(lock) { offset + count }
 
+    /** Audio still held in memory (the rest is on disk); what a cut gives back. */
+    val bufferedSamples: Int get() = synchronized(lock) { count }
+
     /** Copy of captured samples in [from, to) (recording positions), clamped to what is still in memory. */
     fun samples(from: Int, to: Int): FloatArray = synchronized(lock) {
         val lower = (from - offset).coerceIn(0, count)
@@ -162,6 +165,8 @@ class AudioRecorder {
         synchronized(lock) {
             count = 0
             offset = 0
+            // A session that grew a big buffer gives the memory back here.
+            if (samples.size > SAMPLE_RATE * 60) samples = FloatArray(SAMPLE_RATE * 60)
             perChannel = if (channelCount > 1) Array(channelCount) { FloatArray(samples.size) } else null
         }
         level = 0f

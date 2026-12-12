@@ -236,6 +236,11 @@ class RecordingController(
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
         val captureTuning: CaptureTuning = CaptureTuning.NEAR_FIELD,
+        /**
+         * The model conversation mode runs on, when it differs from [engineChoice]
+         * (SenseVoice for an East Asian pair). Null outside conversation mode.
+         */
+        val conversationEngine: EngineChoice? = null,
         /** Light, dark, pure black (OLED), or follow the phone. */
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         /** What a single tap on a note bubble does. */
@@ -377,8 +382,12 @@ class RecordingController(
         /** True when a rewrite was asked for and the model failed (or isn't loaded). */
         val pendingRewriteFailed: Boolean = false,
     ) {
-        /** The model actually in use: Whisper turbo while background voices is on. */
-        val activeEngine: EngineChoice get() = if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
+        /**
+         * The model actually in use: the conversation's own pick while conversation
+         * mode runs, Whisper turbo while background voices is on.
+         */
+        val activeEngine: EngineChoice
+            get() = conversationEngine ?: if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
 
         /**
          * Keyboard mode: Bluetooth keyboard turned on (connected or on its way). Recording
@@ -2215,20 +2224,47 @@ class RecordingController(
     }
 
     /** Hands the microphone and the model to conversation mode, saving any note being recorded. */
-    fun enterConversation() {
-        if (conversationActive) return
+    fun enterConversation(myLanguage: String? = null, theirLanguage: String? = null) {
+        if (conversationActive) {
+            if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
+            return
+        }
         resumeAfterConversation = _state.value.isRecording
         if (_state.value.isRecording) stop()
         conversationActive = true
+        if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
         // The widget stays up while conversation mode runs (no note is recording).
         if (widgetWanted()) showTypingBubble()
         if (engine == null && loadJob?.isActive != true) loadEngine()
+    }
+
+    /**
+     * Conversation mode runs on the model that suits the pair, not on the one picked
+     * for notes: Whisper turbo misses too much Mandarin and Cantonese to hold a
+     * live conversation, so an East Asian pair goes to SenseVoice while it's open.
+     * The note model loads again in [leaveConversation].
+     */
+    private fun fitConversationEngine(a: String, b: String) {
+        val selected = _state.value.engineChoice
+        // Ask the disk: installedEngines is only filled in once a model has loaded.
+        val installed = EngineChoice.entries.filter(models::isInstalled).toSet()
+        _state.update { it.copy(installedEngines = installed) }
+        val chosen = EngineChoice.conversationFor(a, b, selected, installed)
+        val wanted = chosen.takeIf { it != selected }
+        if (wanted == _state.value.conversationEngine) return
+        _state.update { it.copy(conversationEngine = wanted) }
+        loadEngine()
     }
 
     /** Back to notes: recording resumes if it was on before conversation mode. */
     fun leaveConversation() {
         if (!conversationActive) return
         conversationActive = false
+        // The pair's model was only for the conversation; the note model comes back.
+        if (_state.value.conversationEngine != null) {
+            _state.update { it.copy(conversationEngine = null) }
+            loadEngine()
+        }
         setConversationLive("", null)
         if (resumeAfterConversation) start()
         processQueue()
@@ -2237,8 +2273,20 @@ class RecordingController(
 
     val isEngineReady: Boolean get() = engineReady
 
-    /** One model call for conversation mode (shares the loaded model with notes). */
-    suspend fun transcribeForConversation(samples: FloatArray): Transcript = transcribe(samples, normalize = false)
+    /**
+     * One model call for conversation mode (shares the loaded model with notes).
+     * Conversation mode may still be swapping to the pair's model when the first
+     * phrase ends (see fitConversationEngine), so wait for it rather than failing
+     * the phrase: an absent engine means a load in progress here, not an error.
+     */
+    suspend fun transcribeForConversation(samples: FloatArray): Transcript {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (engineMutex.withLock { engine != null }) break
+            delay(50)
+        }
+        return transcribe(samples, normalize = false)
+    }
 
     /** The chosen microphone for conversation mode (null = phone's default), with a Bluetooth headset switched on. */
     fun beginConversationInput(): android.media.AudioDeviceInfo? = inputs.beginRecording(_state.value.selectedInputKey)
