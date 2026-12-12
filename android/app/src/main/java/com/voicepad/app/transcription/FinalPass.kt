@@ -5,19 +5,26 @@ import android.content.SharedPreferences
 import android.os.BatteryManager
 import android.os.PowerManager
 import androidx.core.content.edit
+import com.voicepad.app.CrashGuard
 import com.voicepad.app.DebugLog
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -38,8 +45,8 @@ object FinalPassCheck {
     const val MIN_SECONDS = 2.0
 
     /**
-     * Notes longer than this keep their live text without trying: on a phone's
-     * CPU Qwen3-ASR 0.6B needs roughly 0.4–0.7 s per second of audio, so
+     * Notes longer than this keep their live text without trying (the NPU
+     * manages longer ones, see [Qwen3NpuEngine.MAX_SECONDS]): on a phone's CPU Qwen3-ASR 0.6B needs roughly 0.4–0.7 s per second of audio, so
      * past ~20 s it would miss [FinalPass.TIMEOUT_MS] and only spend battery.
      */
     const val MAX_SECONDS = 20.0
@@ -52,11 +59,26 @@ object FinalPassCheck {
         else -> null
     }
 
+    /**
+     * Why [final] can't replace [live] when someone changed language part-way, or null if
+     * it can. Qwen3-ASR sometimes leaves out everything said in one of them, and
+     * when that's the shorter part, the count in [problem] doesn't notice.
+     */
+    fun lostLanguage(live: String, final: String): String? {
+        fun lost(words: (String) -> Int) = words(live) >= MIN_LANGUAGE_WORDS && words(final) * 4 < words(live)
+        return if (lost(::cjkWords) || lost { wordCount(it) - cjkWords(it) }) "the final pass left out one of the languages" else null
+    }
+
+    /** A word or two in another script may be the live model mishearing. */
+    private const val MIN_LANGUAGE_WORDS = 4
+
+    private fun cjkWords(text: String) = text.codePoints().filter(::isCjk).count().toInt()
+
     /** Why a note of [seconds] with [liveWords] live words isn't worth a final pass, or null if it is. */
-    fun skip(seconds: Double, liveWords: Int): String? = when {
+    fun skip(seconds: Double, liveWords: Int, maxSeconds: Double = MAX_SECONDS): String? = when {
         liveWords == 0 -> "nothing heard live"
         seconds < MIN_SECONDS -> "too short"
-        seconds > MAX_SECONDS -> "long note"
+        seconds > maxSeconds -> "long note"
         else -> null
     }
 
@@ -107,6 +129,17 @@ object FinalPassCheck {
     }
 }
 
+/** A model the final pass can run. Not thread-safe; [FinalPass] serialises access. */
+interface FinalPassEngine {
+    /** Longest note it transcribes well within [FinalPass.TIMEOUT_MS]. */
+    val maxSeconds: Double
+    /** Whether [transcribe] can give up part-way, so it may run while the note is still being recorded. */
+    val stoppable: Boolean
+    /** Throws [CancellationException] if [stop] turned true before it was done. */
+    fun transcribe(samples: FloatArray, stop: AtomicBoolean? = null): Transcript
+    fun release()
+}
+
 /**
  * The "final pass" (ported from the Mac app): when a note finishes, its whole
  * recording is transcribed again by Qwen3-ASR — more accurate than the live
@@ -117,12 +150,18 @@ object FinalPassCheck {
  * [FinalPassCheck.problem]).
  *
  * Easy on the battery: only while charging by default, never in Battery
- * Saver, and only for notes up to [FinalPassCheck.MAX_SECONDS].
+ * Saver, and only for notes up to [maxSeconds].
+ *
+ * Where [NpuGate] allows it the model can run on the phone's NPU instead of its
+ * CPU: several times faster, so longer notes get a final pass too, and it
+ * starts at each pause ([early]) so the text is mostly ready when the note ends.
  */
 class FinalPass(
     context: Context,
     private val models: ModelManager,
     private val scope: CoroutineScope,
+    /** Returns once a download of this name and size in MB may start (see [DownloadGate]). */
+    private val clearDownload: suspend (String, Int) -> Unit = { _, _ -> },
 ) {
     sealed interface Status {
         /** Not in memory (loads when the final pass is turned on). */
@@ -139,6 +178,8 @@ class FinalPass(
         val polishing: Set<String> = emptySet(),
         /** What the last note's final pass did, e.g. "Polished" or "Kept live text: too slow". */
         val lastResult: String? = null,
+        /** Whether the model runs on the NPU; null on a phone whose NPU can't run it. */
+        val useNpu: Boolean? = null,
     )
 
     /** What [polish] decided for one note. */
@@ -163,13 +204,49 @@ class FinalPass(
 
     /** One model call at a time; a call that timed out keeps it until the model returns. */
     private val engineMutex = Mutex()
-    @Volatile private var engine: Qwen3AsrEngine? = null
+    @Volatile private var engine: FinalPassEngine? = null
     private var loadJob: Job? = null
+    private val earlyPasses = EarlyPasses(scope, engineMutex)
 
     /** Debug log of every final pass and of how the user corrected those notes (Settings shows totals). */
     val log = FinalPassLog(File(appContext.filesDir, "final-pass-log.jsonl"))
 
-    val isInstalled: Boolean get() = models.isInstalled(Qwen3AsrEngine.ARCHIVE)
+    private val onNpu: Boolean get() = _state.value.useNpu == true
+    private val archive: String get() = if (onNpu) Qwen3NpuEngine.ARCHIVE else Qwen3AsrEngine.ARCHIVE
+
+    val isInstalled: Boolean get() = models.isInstalled(archive)
+
+    /** Longest note that gets a final pass. */
+    val maxSeconds: Double get() = if (onNpu) Qwen3NpuEngine.MAX_SECONDS else FinalPassCheck.MAX_SECONDS
+
+    init {
+        scope.launch { findNpu() }
+    }
+
+    /** Asks once, off the main thread, whether the NPU can run the model. */
+    private suspend fun findNpu() {
+        if (_state.value.useNpu != null || heldBack()) return
+        if (!withContext(Dispatchers.Default) { NpuGate.isSupported(appContext) }) return
+        // The NPU needs its own copy of the model. Someone who already has the CPU's
+        // keeps using it until they choose the NPU, rather than get a surprise 1 GB download.
+        val use = if (prefs.contains(NPU_KEY)) prefs.getBoolean(NPU_KEY, true)
+        else models.isInstalled(Qwen3NpuEngine.ARCHIVE) || !models.isInstalled(Qwen3AsrEngine.ARCHIVE)
+        _state.update { if (it.useNpu == null) it.copy(useNpu = use) else it }
+    }
+
+    /** The app closed while using the NPU, and the user hasn't said yet whether to go on with it. */
+    private fun heldBack() = CrashGuard.Risky.NPU_ASR in CrashGuard.crashedDuring
+
+    /** Runs the model on the NPU or the CPU; each has its own download. */
+    fun setUseNpu(on: Boolean) {
+        prefs.edit { putBoolean(NPU_KEY, on) }
+        // Not looked for yet (held back after a crash): [findNpu] reads the choice just saved.
+        val now = _state.value.useNpu ?: return
+        if (on == now) return
+        unload()
+        _state.update { it.copy(useNpu = on, status = Status.Idle) }
+        prepare()
+    }
 
     fun setMode(mode: FinalPassMode) {
         prefs.edit { putString(MODE_KEY, mode.name) }
@@ -200,37 +277,66 @@ class FinalPass(
     /** Downloads (the first time) and loads the model, unless it's off, loaded or loading. */
     fun prepare() {
         if (_state.value.mode == FinalPassMode.OFF || engine != null || loadJob?.isActive == true) return
+        if (heldBack()) return // MainActivity calls again once the user has answered
         loadJob = scope.launch {
+            findNpu()
+            val npu = onNpu
+            val archive = archive
             val downloading = !isInstalled
+            var unclaimed: FinalPassEngine? = null
             _state.update { it.copy(status = Status.Loading(0.0, downloading)) }
             try {
-                models.install(
-                    Qwen3AsrEngine.ARCHIVE, Qwen3AsrEngine.DOWNLOAD_URL, Qwen3AsrEngine::keep,
-                    required = Qwen3AsrEngine.REQUIRED,
-                ) { p ->
-                    _state.update { it.copy(status = Status.Loading(p, true)) }
+                val progress = { p: Double -> _state.update { it.copy(status = Status.Loading(p, true)) } }
+                if (npu) {
+                    models.installFiles(
+                        archive, Qwen3NpuEngine.FILES,
+                        beforeNetwork = { clearDownload(Qwen3AsrEngine.DISPLAY_NAME, Qwen3NpuEngine.SIZE_MB) },
+                        progress = progress,
+                    )
+                } else {
+                    models.install(
+                        archive, Qwen3AsrEngine.DOWNLOAD_URL, Qwen3AsrEngine::keep,
+                        beforeNetwork = { clearDownload(Qwen3AsrEngine.DISPLAY_NAME, Qwen3AsrEngine.SIZE_MB) },
+                        required = Qwen3AsrEngine.REQUIRED, progress = progress,
+                    )
                 }
                 _state.update { it.copy(status = Status.Loading(1.0, false)) }
                 val started = System.nanoTime()
-                val loaded = withContext(Dispatchers.Default) {
-                    Qwen3AsrEngine(models.directory(Qwen3AsrEngine.ARCHIVE))
+                // Native loading can't be interrupted, so this may be cancelled (switched off, or
+                // off and on) while it waits or loads. The model must then go before the mutex
+                // does: on the NPU each copy holds about 2 GB, and loads waiting their turn would
+                // pile up until Android closed the app. [unclaimed] covers a cancel after that.
+                val job = currentCoroutineContext().job
+                withContext(NonCancellable + Dispatchers.Default) {
+                    engineMutex.withLock {
+                        if (!job.isActive) return@withLock
+                        val dir = models.directory(archive)
+                        val loaded = if (npu) Qwen3NpuEngine.create(appContext, dir) else Qwen3AsrEngine(dir)
+                        if (job.isActive) unclaimed = loaded else loaded.release()
+                    }
                 }
-                if (_state.value.mode == FinalPassMode.OFF) {
-                    // Turned off while loading.
-                    loaded.release()
+                job.ensureActive()
+                if (_state.value.mode == FinalPassMode.OFF || onNpu != npu) {
+                    // Turned off, or moved between the NPU and the CPU, while loading.
                     _state.update { it.copy(status = Status.Idle) }
                     return@launch
                 }
-                engine = loaded
+                engine = unclaimed
+                unclaimed = null
                 _state.update { it.copy(status = Status.Ready) }
-                DebugLog.i(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} loaded in ${seconds(System.nanoTime() - started)}")
+                DebugLog.i(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} loaded on the ${if (npu) "NPU" else "CPU"} in ${seconds(System.nanoTime() - started)}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // A broken download should not stick around.
-                models.discard(Qwen3AsrEngine.ARCHIVE)
+                // A broken download should not stick around. The NPU's files were checked
+                // as they arrived, so a failure there is the NPU's, not the download's.
+                if (!npu) models.discard(archive)
                 _state.update { it.copy(status = Status.Failed(e.message ?: e.toString())) }
                 DebugLog.w(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} failed to load", e)
+            } finally {
+                unclaimed?.let { left ->
+                    withContext(NonCancellable + Dispatchers.Default) { engineMutex.withLock { left.release() } }
+                }
             }
         }
     }
@@ -241,6 +347,7 @@ class FinalPass(
     }
 
     private fun unload() {
+        earlyPasses.dropAll()
         loadJob?.cancel()
         loadJob = null
         val old = engine
@@ -253,25 +360,52 @@ class FinalPass(
         }
     }
 
+    /** Whether a note still being recorded, [seconds] long, may get an early pass: its whole audio is needed for that. */
+    fun wantsAudio(seconds: Double): Boolean = engine?.stoppable == true && seconds <= maxSeconds && isActive
+
+    /**
+     * The note being recorded has gone quiet: starts its final pass now, in case it
+     * ends here. [heardUpTo] is where speech was last heard; the same value given to
+     * [polish] says nothing was said since. Does nothing when that pass already runs.
+     */
+    fun early(noteId: String, heardUpTo: Int, seconds: Double, live: String, audio: () -> FloatArray?) {
+        if (earlyPasses.has(noteId, heardUpTo) || !wantsAudio(seconds)) return
+        if (FinalPassCheck.skip(seconds, FinalPassCheck.wordCount(live), maxSeconds) != null) return
+        val current = engine ?: return
+        // Busy: the next call tries again. Looked at first, to not copy the audio for nothing.
+        if (engineMutex.isLocked) return dropEarly(noteId)
+        val samples = audio() ?: return
+        if (earlyPasses.start(noteId, heardUpTo) { stop -> current.transcribe(samples, stop) }) {
+            DebugLog.i(TAG, "started at a pause, ${"%.1f".format(seconds)} s in")
+        }
+    }
+
+    /** More was said in the note, or it ended without [polish]: its early pass is no use. */
+    fun dropEarly(noteId: String) = earlyPasses.drop(noteId)
+
     /**
      * The final-pass transcript of a finished note [seconds] long, or why the
      * [live] text stays. [audio] reads the note's 16 kHz mono samples, only
      * once the note is known to be worth it. Returns within [TIMEOUT_MS]
      * (plus the read) whatever the model does, so the copy or keyboard send
-     * is never held up for long.
+     * is never held up for long. [heardUpTo]: see [early].
      */
     suspend fun polish(
         noteId: String,
         seconds: Double,
         live: String,
         liveEngine: String?,
+        heardUpTo: Int? = null,
         audio: suspend () -> FloatArray,
     ): Outcome {
+        val early = earlyPasses.take(noteId, heardUpTo)
         if (!isActive) return Outcome.Kept(null)
         val liveWords = FinalPassCheck.wordCount(live)
         fun record(outcome: String, reason: String?, final: String? = null, elapsedMs: Long? = null) =
             log.pass(noteId, outcome, reason, seconds, liveWords, live, liveEngine, final, elapsedMs)
-        FinalPassCheck.skip(seconds, liveWords)?.let { why ->
+        // The silence before the split can take a note past the limit after its pass began.
+        FinalPassCheck.skip(seconds, liveWords, if (early == null) maxSeconds else Double.MAX_VALUE)?.let { why ->
+            early?.let(earlyPasses::stop)
             DebugLog.i(TAG, "skipped (${"%.1f".format(seconds)} s, $liveWords live words): $why")
             record(FinalPassLog.SKIPPED, why)
             // Silence isn't worth a message; a long note is.
@@ -281,20 +415,23 @@ class FinalPass(
         // Never hold up the copy for a model that's still loading: this note
         // keeps its live text, and the model carries on loading for the next.
         val current = engine ?: run {
+            early?.let(earlyPasses::stop)
             prepare()
             DebugLog.i(TAG, "not ready yet — live text used")
             report("Kept live text: model not ready yet")
             record(FinalPassLog.NOT_READY, "model loading")
             return Outcome.NotReady
         }
+        // This finished note comes before an early pass on the one being recorded now.
+        if (early == null) earlyPasses.makeRoom(MAKE_ROOM_MS)
         // The previous note's call is still running (it timed out): don't queue behind it.
-        if (!engineMutex.tryLock()) {
+        if (early == null && !engineMutex.tryLock()) {
             report("Kept live text: still busy with the last note")
             record(FinalPassLog.KEPT, "busy")
             return Outcome.Kept("busy")
         }
         _state.update { it.copy(polishing = it.polishing + noteId) }
-        val samples = try {
+        val samples = if (early != null) null else try {
             audio()
         } catch (e: Throwable) {
             engineMutex.unlock()
@@ -305,12 +442,11 @@ class FinalPass(
             return Outcome.Kept("audio unreadable")
         }
         val started = System.nanoTime()
-        // The native decode can't be interrupted, so it runs on its own and
-        // releases the lock when it returns, even after a timeout. ATOMIC: it
-        // always starts, so the lock is always released.
-        val work = scope.async(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
+        // The call runs on its own and releases the lock when it returns, even
+        // after a timeout. ATOMIC: it always starts, so the lock is always released.
+        val work = early?.result ?: scope.async(Dispatchers.Default, start = CoroutineStart.ATOMIC) {
             try {
-                current.transcribe(samples)
+                current.transcribe(samples!!)
             } finally {
                 engineMutex.unlock()
             }
@@ -320,8 +456,10 @@ class FinalPass(
         } finally {
             _state.update { it.copy(polishing = it.polishing - noteId) }
         }
-        val elapsedMs = (System.nanoTime() - started) / 1_000_000
-        val elapsed = seconds(System.nanoTime() - started)
+        val waited = System.nanoTime() - started
+        // The log is about the model's speed, so an early pass counts its whole run.
+        val elapsedMs = early?.tookMs ?: (waited / 1_000_000)
+        val elapsed = if (early == null) seconds(waited) else "${seconds(elapsedMs * 1_000_000)} (started early, waited ${seconds(waited)})"
         val length = "%.1f s".format(seconds)
         return when {
             outcome == null -> {
@@ -347,7 +485,7 @@ class FinalPass(
             else -> {
                 val result = outcome.getOrThrow()
                 val finalWords = FinalPassCheck.wordCount(result.text)
-                val problem = FinalPassCheck.problem(liveWords, finalWords)
+                val problem = FinalPassCheck.problem(liveWords, finalWords) ?: FinalPassCheck.lostLanguage(live, result.text)
                 if (problem != null) {
                     DebugLog.i(TAG, "live text kept — $problem (live $liveWords words, final $finalWords) after $elapsed on $length")
                     report("Kept live text: $problem")
@@ -368,9 +506,12 @@ class FinalPass(
     companion object {
         private const val TAG = "FinalPass"
         private const val MODE_KEY = "finalPass"
+        private const val NPU_KEY = "finalPassNpu"
 
         /** Longest the copy waits for the final pass. */
         const val TIMEOUT_MS = 10_000L
+        /** How long a finished note waits for an early pass on the next one to stop. */
+        private const val MAKE_ROOM_MS = 2_000L
 
         private fun seconds(nanos: Long) = "%.1f s".format(nanos / 1e9)
     }

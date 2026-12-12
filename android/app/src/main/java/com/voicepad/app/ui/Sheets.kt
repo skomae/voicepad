@@ -98,6 +98,7 @@ import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.FinalPassCheck
 import com.voicepad.app.transcription.FinalPassMode
 import com.voicepad.app.transcription.Qwen3AsrEngine
+import com.voicepad.app.transcription.Qwen3NpuEngine
 import java.util.Date
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.Check
@@ -312,8 +313,8 @@ private fun FinalPassSection(finalPass: FinalPass) {
             "accurate, and it understands Mandarin and English mixed in one sentence — and that text is " +
             "copied and typed instead of the live words. The live text stays in the note's history, and is " +
             "used if the final pass takes over ${FinalPass.TIMEOUT_MS / 1000} seconds or looks wrong. Notes " +
-            "over ${FinalPassCheck.MAX_SECONDS.toInt()} seconds keep their live text. Never runs in Battery " +
-            "Saver. The model is a one-time ${Qwen3AsrEngine.APPROXIMATE_SIZE} and needs about 1 GB of memory " +
+            "over ${finalPass.maxSeconds.toInt()} seconds keep their live text. Never runs in Battery " +
+            "Saver. The model is a one-time ${if (state.useNpu == true) Qwen3NpuEngine.APPROXIMATE_SIZE else Qwen3AsrEngine.APPROXIMATE_SIZE} and needs about 1 GB of memory " +
             "while turned on.",
     )
     SettingSummary("A more accurate model re-transcribes each note when it finishes.")
@@ -328,6 +329,15 @@ private fun FinalPassSection(finalPass: FinalPass) {
         }
     }
     if (state.mode != FinalPassMode.OFF) {
+        state.useNpu?.let { useNpu ->
+            SwitchSetting(
+                "Run on the NPU",
+                checked = useNpu,
+                onCheckedChange = finalPass::setUseNpu,
+                summary = "Faster, and covers notes up to ${Qwen3NpuEngine.MAX_SECONDS.toInt()} seconds instead of " +
+                    "${FinalPassCheck.MAX_SECONDS.toInt()}. Uses its own copy of the model (${Qwen3NpuEngine.APPROXIMATE_SIZE}).",
+            )
+        }
         when (val status = state.status) {
             FinalPass.Status.Idle -> Unit
             is FinalPass.Status.Loading -> Column {

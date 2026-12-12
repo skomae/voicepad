@@ -50,6 +50,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.VoicePad">
 
+        <!-- The Snapdragon NPU's driver: apps must declare it to load it. Other phones lack it. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

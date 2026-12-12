@@ -33,6 +33,9 @@ class AudioRecorder {
         /** Most channels recorded at once (USB interfaces can offer many). */
         const val MAX_CHANNELS = 8
 
+        /** The NPU test app puts its recordings in place of the microphone's sound here; never set otherwise. */
+        @Volatile internal var testAudio: ((FloatArray) -> Unit)? = null
+
         /**
          * Microphone setting for the capture tuning: close speech uses the
          * noise-suppressing voice-recognition source; background uses raw,
@@ -470,6 +473,7 @@ class AudioRecorder {
                 continue
             }
             failures = 0
+            testAudio?.invoke(buffer)
             val read = readValues / n
             if (read == 0) continue
 

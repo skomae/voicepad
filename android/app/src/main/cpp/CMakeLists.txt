@@ -30,17 +30,19 @@ endif()
 
 add_subdirectory(${LLAMA_CPP_DIR} build-llama)
 
-add_library(voicepad_llm SHARED llama_jni.cpp)
+add_library(voicepad_llm SHARED llama_jni.cpp npu_asr_jni.cpp)
 
 target_include_directories(voicepad_llm PRIVATE
         ${LLAMA_CPP_DIR}
         ${LLAMA_CPP_DIR}/common
         ${LLAMA_CPP_DIR}/include
         ${LLAMA_CPP_DIR}/ggml/include
+        ${LLAMA_CPP_DIR}/tools/mtmd
         ${LLAMA_CPP_DIR}/ggml/src)
 
 target_link_libraries(voicepad_llm
         llama
         llama-common
+        mtmd
         android
         log)

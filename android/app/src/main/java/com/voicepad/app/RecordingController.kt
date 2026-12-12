@@ -456,7 +456,7 @@ class RecordingController(
     private val recorder = AudioRecorder()
     private val models = ModelManager(context)
     /** Qwen3-ASR re-transcribing each finished note before it's copied (Settings > Final pass). */
-    val finalPass = FinalPass(context, models, scope).also { pass ->
+    val finalPass = FinalPass(context, models, scope, downloads::clear).also { pass ->
         // Which model the user's corrections side with, for the final-pass log.
         store.onUserRevision = { note -> scope.launch(Dispatchers.IO) { pass.log.userCorrected(note) } }
     }
@@ -1166,6 +1166,8 @@ class RecordingController(
                     engineReady -> processLive(current)
                     else -> feedDetector(current, recorder.sampleCount, final = false)
                 }
+                // Again after [processLive]: a short note may only now have its first words.
+                considerEarlyPass(current)
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
             }
@@ -1494,6 +1496,7 @@ class RecordingController(
         }
         heldNotes -= noteId
         deferredSends -= noteId
+        finalPass.dropEarly(noteId)
         store.delete(noteId)
         DebugLog.i(TAG, "discarded the note the New note action began")
     }
@@ -1545,7 +1548,7 @@ class RecordingController(
                 }
             }
             // The final pass's text, when it's better, replaces the live one before it's copied.
-            if (error == null && s.speakers == null) applyFinalPass(noteId, text, duration)
+            if (error == null && s.speakers == null) applyFinalPass(noteId, text, duration, s.lastVoiceAt)
             // Every finished part is copied: after Stop, a manual split or an auto-split.
             if (error == null) finishOrConfirm(noteId, sendNow = s.snipConfirmed)
             // The words that just left the live view keep their rewrite on the note.
@@ -1553,6 +1556,7 @@ class RecordingController(
             dropAudioIfImmediate(noteId)
         } finally {
             s.detector?.release()
+            finalPass.dropEarly(noteId)
             unmarkFinishing(s)
             processQueue()
         }
@@ -1565,11 +1569,11 @@ class RecordingController(
      * text when the final pass is off, paused, not ready, too slow, or its
      * text looks wrong. Skipped with speaker labels, which it can't produce.
      */
-    private suspend fun applyFinalPass(noteId: String, live: String, seconds: Double) {
+    private suspend fun applyFinalPass(noteId: String, live: String, seconds: Double, heardUpTo: Int?) {
         if (!finalPass.isActive) return
         val note = store.note(noteId) ?: return
         val file = store.audioFile(note)?.takeIf { it.exists() && it.extension == "wav" } ?: return
-        val outcome = finalPass.polish(noteId, seconds, live, note.revisions.lastOrNull()?.engine) {
+        val outcome = finalPass.polish(noteId, seconds, live, note.revisions.lastOrNull()?.engine, heardUpTo) {
             withContext(Dispatchers.IO) {
                 val samples = WavFile.read(file)
                 if (note.backgroundVoices) AudioLevel.normalize(samples) else samples
@@ -1653,6 +1657,8 @@ class RecordingController(
             }
             val vad = s.detector
             feedDetector(s, now, final)
+            // Before the commit, not after: that can take the CPU a second, and the pass runs on the NPU.
+            if (!final) considerEarlyPass(s)
 
             val batchReady = when {
                 final -> true
@@ -2015,6 +2021,24 @@ class RecordingController(
         _state.update { it.copy(customSilenceSeconds = clamped, autoSplit = AutoSplit.CUSTOM) }
     }
 
+    /**
+     * At a pause, starts the final pass on the note so far, so its text is ready if
+     * the note ends here; once more is said, stops it. See [FinalPass.early].
+     */
+    private fun considerEarlyPass(s: LiveSession) {
+        if (s !== session || s.recordOnly || s.speakers != null || !_state.value.isRecording) return
+        val heardUpTo = s.lastVoiceAt ?: return // nothing said yet
+        // While it's open in the live editor the note can't end by itself.
+        if (s.detector?.inSpeech != false || s.noteId == _state.value.liveEditNoteId) return finalPass.dropEarly(s.noteId)
+        val end = recorder.sampleCount
+        val live = join(s.committedText, s.tail.text)
+        finalPass.early(s.noteId, heardUpTo, (end - s.origin).toDouble() / AudioRecorder.SAMPLE_RATE, live) {
+            // Only whole notes: some of it may already have left memory (see freeCommittedAudio).
+            recorder.samples(s.origin, end).takeIf { it.size == end - s.origin }
+                ?.let { if (store.note(s.noteId)?.backgroundVoices == true) AudioLevel.normalize(it) else it }
+        }
+    }
+
     /** Splits the note being recorded when the auto-split rule says so. */
     private fun maybeAutoSplit(s: LiveSession) {
         if (s !== session || !_state.value.isRecording) return
@@ -2104,7 +2128,15 @@ class RecordingController(
         // A record-only session keeps no text, so everything captured up to now
         // is free; the others still need what they haven't committed yet.
         val need = (finishing + listOfNotNull(session))
-            .minOfOrNull { if (it.recordOnly) recorder.sampleCount else it.committedUpTo } ?: return
+            .minOfOrNull {
+                when {
+                    it.recordOnly -> recorder.sampleCount
+                    // An early final pass hears the note from its start.
+                    it === session && it.speakers == null &&
+                        finalPass.wantsAudio((recorder.sampleCount - it.origin).toDouble() / AudioRecorder.SAMPLE_RATE) -> it.origin
+                    else -> it.committedUpTo
+                }
+            } ?: return
         recorder.discardBefore(need - PAD)
     }
 

@@ -279,6 +279,10 @@ Java_com_voicepad_app_llm_LlamaJni_create(JNIEnv * env, jclass, jstring path, ji
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;  // CPU-only for now.
+    // Said explicitly: once the final pass has registered the NPU, llama.cpp would
+    // otherwise pick it as a GPU and open a session for this model too.
+    ggml_backend_dev_t no_devices[1] = {nullptr};
+    mp.devices = no_devices;
 
     llama_model * model = llama_model_load_from_file(p.c_str(), mp);
     if (!model) return 0;

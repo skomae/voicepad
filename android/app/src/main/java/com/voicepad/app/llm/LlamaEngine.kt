@@ -135,6 +135,17 @@ class LlamaEngine private constructor(
             runCatching { System.loadLibrary("voicepad_llm") }.exceptionOrNull()
         }
 
+        /** Loads the native library and its CPU backends from [nativeLibDir], or throws why it can't. */
+        fun loadNative(nativeLibDir: String) {
+            nativeLoadError?.let { throw IllegalStateException("On-device LLM isn't available in this build.", it) }
+            if (!LlamaJni.init(nativeLibDir)) {
+                throw IllegalStateException(
+                    "llama.cpp found no CPU backend in $nativeLibDir" +
+                        LlamaJni.lastError().takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty(),
+                )
+            }
+        }
+
         /**
          * Loads [modelFile], using the CPU backend libraries in
          * [nativeLibDir]. Throws [ModelLoadException] if llama.cpp rejects
@@ -146,13 +157,7 @@ class LlamaEngine private constructor(
             threads: Int = DEFAULT_THREADS,
             noThinking: Boolean = false,
         ): LlamaEngine {
-            nativeLoadError?.let { throw IllegalStateException("On-device LLM isn't available in this build.", it) }
-            if (!LlamaJni.init(nativeLibDir)) {
-                throw IllegalStateException(
-                    "llama.cpp found no CPU backend in $nativeLibDir" +
-                        LlamaJni.lastError().takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty(),
-                )
-            }
+            loadNative(nativeLibDir)
             if (!modelFile.exists()) throw ModelLoadException("Model file is missing.")
             val handle = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaJni.create(modelFile.absolutePath, threads) }
             if (handle == 0L) {

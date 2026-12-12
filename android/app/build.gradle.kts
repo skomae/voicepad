@@ -186,6 +186,8 @@ android {
                     "-DBUILD_SHARED_LIBS=ON",
                     "-DLLAMA_BUILD_APP=OFF",
                     "-DLLAMA_BUILD_COMMON=ON",
+                    // Audio input for llama.cpp models: Qwen3-ASR on the NPU.
+                    "-DLLAMA_BUILD_MTMD=ON",
                     "-DLLAMA_OPENSSL=OFF",
                     "-DGGML_NATIVE=OFF",
                     "-DGGML_BACKEND_DL=ON",
@@ -221,6 +223,13 @@ android {
             applicationIdSuffix = ".next"
             resValue("string", "app_name", "VPNext")
         }
+        // Purely for NPU and Vulkan work: VoicePad plus NpuTestActivity (src/nputest), beside
+        // the other two. Keep it installed and update it; ColorOS is slow to accept new apps.
+        create("nputest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".nputest"
+            resValue("string", "app_name", "NPU test")
+        }
         release {
             // Every current phone is arm64; leaving out the emulator ABI halves the APK.
             ndk { abiFilters += listOf("arm64-v8a") }
@@ -240,6 +249,9 @@ android {
         compose = true
         buildConfig = true
     }
+
+    // Qualcomm Hexagon NPU backend, prebuilt (see hexagon/README.md).
+    sourceSets["main"].jniLibs.srcDir("hexagon")
 
     externalNativeBuild {
         cmake {

@@ -3,12 +3,17 @@ package com.voicepad.app.transcription
 import android.content.Context
 import com.voicepad.app.DebugLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Downloads and unpacks sherpa-onnx model archives into app storage. */
 class ModelManager(private val context: Context) {
@@ -105,6 +110,91 @@ class ModelManager(private val context: Context) {
         }
         finish(archive, target, required, folder)
         progress(1.0)
+    }
+
+    private val filesMutex = Mutex()
+
+    /** One plain file of a model that isn't published as an archive. */
+    data class RemoteFile(val name: String, val url: String, val bytes: Long, val sha256: String)
+
+    /**
+     * Downloads [files] into the folder for [archive], each checked against its
+     * size and SHA-256. Files already fetched by an interrupted install are kept.
+     */
+    suspend fun installFiles(
+        archive: String,
+        files: List<RemoteFile>,
+        beforeNetwork: suspend () -> Unit = {},
+        progress: (Double) -> Unit,
+    ) =
+        // One at a time: a cancelled install tidies up before the next one writes the same files.
+        filesMutex.withLock { withContext(Dispatchers.IO) { fetchAll(archive, files, beforeNetwork, progress) } }
+
+    private suspend fun fetchAll(
+        archive: String,
+        files: List<RemoteFile>,
+        beforeNetwork: suspend () -> Unit,
+        progress: (Double) -> Unit,
+    ) {
+        if (isInstalled(archive)) return
+        val target = directory(archive)
+        val folder = ModelFolder.get(context)
+        val inFolder = ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive)
+        fun whole() = files.all { File(target, it.name).length() == it.bytes }
+        if (!whole()) {
+            if (folder.restore(inFolder, target)) {
+                if (whole()) {
+                    progress(1.0)
+                    return
+                }
+                DebugLog.w(TAG, "$archive in the model folder is incomplete; downloading instead")
+                File(target, ".complete").delete()
+                folder.drop(inFolder)
+            }
+            target.mkdirs()
+            beforeNetwork()
+        }
+        val total = files.sumOf { it.bytes }
+        var before = 0L
+        for (file in files) {
+            val dest = File(target, file.name)
+            if (dest.length() != file.bytes) {
+                val done = before
+                fetch(file, dest) { read -> progress(((done + read).toDouble() / total).coerceAtMost(0.999)) }
+            }
+            before += file.bytes
+        }
+        finish(archive, target, files.map { it.name }, folder)
+        progress(1.0)
+    }
+
+    private suspend fun fetch(file: RemoteFile, dest: File, onRead: (Long) -> Unit) {
+        val part = File(dest.path + ".part")
+        val connection = URL(file.url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 30_000
+        connection.readTimeout = 60_000
+        try {
+            check(connection.responseCode == 200) { "Model download failed (HTTP ${connection.responseCode})." }
+            val digest = MessageDigest.getInstance("SHA-256")
+            CountingInputStream(connection.inputStream, onRead).use { input ->
+                part.outputStream().use { out ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            check(sha256 == file.sha256) { "The download of ${file.name} was incomplete or damaged." }
+            check(part.renameTo(dest)) { "Couldn't save ${file.name}." }
+        } finally {
+            part.delete()
+            connection.disconnect()
+        }
     }
 
     /**
