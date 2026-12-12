@@ -262,7 +262,11 @@ class ConversationController(
     fun setLanguages(mine: String, theirs: String) {
         val (a, b) = if (mine == theirs) settings.theirLanguage to settings.myLanguage else mine to theirs
         changeSettings { it.copy(myLanguage = a, theirLanguage = b) }
-        if (_state.value.visible) prepareTranslation()
+        if (_state.value.visible) {
+            // A new pair may need the other pipeline (Whisper turbo -> SenseVoice).
+            notes.enterConversation(a, b)
+            prepareTranslation()
+        }
     }
 
     fun swapLanguages() = setLanguages(settings.theirLanguage, settings.myLanguage)
@@ -360,7 +364,8 @@ class ConversationController(
         // Speakers are numbered afresh for each conversation (pausing keeps them).
         voices.reset()
         lastVoiceFor.clear()
-        notes.enterConversation()
+        // The pair decides which speech model the conversation runs on.
+        notes.enterConversation(settings.pair.first, settings.pair.second)
         _state.update { it.copy(visible = true) }
         prepareTranslation()
         if (settings.identifyVoices) ensureVoiceModel()
