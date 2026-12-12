@@ -3798,13 +3798,16 @@ class RecordingController(
             if (awaitLlm() == null) throw IllegalStateException("The model couldn't load.")
             val reply = llmMutex.withLock {
                 val engine = llm ?: throw IllegalStateException("The model isn't loaded.")
+                val wantsExampleTurn = _state.value.llmChoice.usesNegativeExampleTurn
                 engine.complete(
-                    TaskPrompt.SYSTEM,
+                    TaskPrompt.systemFor(wantsExampleTurn),
                     TaskPrompt.EXAMPLE_IN,
                     TaskPrompt.EXAMPLE_OUT,
                     TaskPrompt.user(revision.text),
                     TaskPrompt.maxTokens(revision.text),
                     TaskPrompt.GRAMMAR,
+                    example2In = if (wantsExampleTurn) TaskPrompt.EXAMPLE_NONE_IN else "",
+                    example2Out = if (wantsExampleTurn) TaskPrompt.EXAMPLE_NONE_OUT else "",
                 )
             }
             val found = NoteTasks.fromReply(reply, revision.text, note.createdAt)
