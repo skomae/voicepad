@@ -11,6 +11,71 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// ---------------------------------------------------------------------------
+// Locally provisioned model cache
+// ---------------------------------------------------------------------------
+// The four artifacts fetched below are far too big for git (250 MB together),
+// and every fresh clone, wiped `app/libs`, or *additional worktree* re-downloads
+// all of them from github.com: minutes of waiting per tree, on endpoints that
+// are simply unreachable from some networks. So each one is kept in a
+// gitignored `models/` directory at the repository root instead — one copy,
+// shared by every worktree. (`git clean -xdf` deletes it too; `git clean -df`
+// spares ignored files.)
+//
+//   models/build/sherpa-onnx-2.0.3.aar   the sherpa-onnx AAR (50 MB)
+//   models/build/silero_vad.onnx         the Silero VAD model (630 KB)
+//   models/build/llama.cpp-1.0.0/        the llama.cpp source tree (185 MB)
+//   models/build/zh_dict.dat             the built Chinese dictionary (4 MB)
+//
+// Nothing here is committed (see .gitignore) and nothing here is required:
+// each provisioning task copies the cached file when it is there, downloads it
+// when it is not, and saves whatever it downloaded back into the cache. A clean
+// clone with an empty `models/` takes exactly the download path it always did,
+// which is what CI does.
+//
+// The same directory holds the on-device packs under `models/packs/` (speech
+// models, the note LLM, the voices) in the layout of the app's model folder, so
+// they can be saved off a phone once and pushed back instead of re-downloaded;
+// see android/README.md, "Keeping the models".
+//
+// Put the cache somewhere else — a mirror, an external disk — with
+// `-PmodelCache=<dir>` or `VOICEPAD_MODEL_CACHE=<dir>`.
+val modelCacheDir: File = (findProperty("modelCache") as String?)?.let(::File)
+    ?: System.getenv("VOICEPAD_MODEL_CACHE")?.let(::File)
+    ?: rootProject.projectDir.parentFile.resolve("models")
+
+/** Copies between the local model cache and the paths the build consumes. */
+class ModelCache(private val dir: File, private val logger: org.gradle.api.logging.Logger) {
+    /**
+     * Copies the cached copy at [relative] to [target] and returns true when
+     * there was one. A cache entry only counts once it is whole: it is written
+     * to a `.part` sibling and renamed, so a half-copied entry never looks real.
+     */
+    fun take(relative: String, target: File): Boolean {
+        val cached = File(dir, relative)
+        if (!cached.exists()) return false
+        target.parentFile?.mkdirs()
+        if (cached.isDirectory) cached.copyRecursively(target, overwrite = true) else cached.copyTo(target, overwrite = true)
+        logger.lifecycle("model cache: $relative -> ${target.path}")
+        return true
+    }
+
+    /** Keeps a copy of [source] as [relative], best effort: a read-only tree must not fail a build. */
+    fun keep(source: File, relative: String) {
+        val cached = File(dir, relative)
+        if (cached.exists() || !source.exists()) return
+        runCatching {
+            cached.parentFile.mkdirs()
+            val part = File(cached.parentFile, cached.name + ".part")
+            if (source.isDirectory) source.copyRecursively(part, overwrite = true) else source.copyTo(part, overwrite = true)
+            check(part.renameTo(cached)) { "could not move ${part.path} into place" }
+            logger.lifecycle("model cache: kept a copy of ${source.path} at $relative")
+        }.onFailure { logger.warn("model cache: could not keep $relative (${it.message}); the next build downloads it again") }
+    }
+}
+
+val modelCache = ModelCache(modelCacheDir, logger)
+
 // sherpa-onnx (on-device Whisper / Parakeet) ships as an AAR on GitHub
 // Releases rather than Maven, so fetch it once into app/libs.
 val sherpaOnnxVersion = "2.0.3"
@@ -22,12 +87,14 @@ val downloadSherpaOnnx by tasks.registering {
     outputs.file(target)
     onlyIf { !target.exists() }
     doLast {
+        if (modelCache.take("build/sherpa-onnx-$sherpaOnnxVersion.aar", target)) return@doLast
         target.parentFile.mkdirs()
         val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/sherpa-onnx-$sherpaOnnxVersion.aar"
         logger.lifecycle("Downloading $url")
         val tmp = File(target.path + ".part")
         URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
         tmp.renameTo(target)
+        modelCache.keep(target, "build/sherpa-onnx-$sherpaOnnxVersion.aar")
     }
 }
 // Silero voice-activity detector (MIT, ~640 KB), bundled so silence trimming
@@ -39,12 +106,14 @@ val downloadSileroVad by tasks.registering {
     outputs.file(target)
     onlyIf { !target.exists() }
     doLast {
+        if (modelCache.take("build/silero_vad.onnx", target)) return@doLast
         target.parentFile.mkdirs()
         val url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
         logger.lifecycle("Downloading $url")
         val tmp = File(target.path + ".part")
         URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
         tmp.renameTo(target)
+        modelCache.keep(target, "build/silero_vad.onnx")
     }
 }
 // llama.cpp source for the on-device LLM engine; fetched once and kept out of
@@ -58,6 +127,10 @@ val downloadLlamaCpp by tasks.registering {
     outputs.file(marker)
     onlyIf { !marker.asFile.exists() }
     doLast {
+        if (modelCache.take("build/llama.cpp-$llamaCppVersion", llamaCppDir.asFile)) {
+            if (!marker.asFile.exists()) marker.asFile.writeText(llamaCppVersion)
+            return@doLast
+        }
         val url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/v$llamaCppVersion.tar.gz"
         logger.lifecycle("Downloading $url")
         llamaCppDir.asFile.mkdirs()
@@ -69,6 +142,7 @@ val downloadLlamaCpp by tasks.registering {
         check(tar.waitFor() == 0) { "Extracting llama.cpp failed." }
         tmp.delete()
         marker.asFile.writeText(llamaCppVersion)
+        modelCache.keep(llamaCppDir.asFile, "build/llama.cpp-$llamaCppVersion")
     }
 }
 // Chinese–English dictionary for the word breakdown, bundled as an asset so
@@ -95,6 +169,7 @@ val downloadChineseDictionary by tasks.registering {
     outputs.file(target)
     onlyIf { !target.exists() }
     doLast {
+        if (modelCache.take("build/zh_dict.dat", target)) return@doLast
         fun fetch(url: String): ByteArray {
             logger.lifecycle("Downloading $url")
             val connection = URI(url).toURL().openConnection()
@@ -134,6 +209,7 @@ val downloadChineseDictionary by tasks.registering {
             }
         }
         tmp.renameTo(target)
+        modelCache.keep(target, "build/zh_dict.dat")
     }
 }
 

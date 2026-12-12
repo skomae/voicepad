@@ -6,3 +6,11 @@
 /VoicePad/
 /VoicePad.xcodeproj/
 /VoicePadWidgets/
+
+# Locally provisioned model cache. Holds the build's download-only artifacts
+# (sherpa-onnx AAR, Silero VAD, the llama.cpp source tree, the built Chinese
+# dictionary) under build/, and copies of the on-device speech/LLM/voice packs
+# under packs/. Everything in it is fetched from an upstream release or pulled
+# off a phone, so it is never committed — see android/README.md, "Keeping the
+# models". A clean clone without it builds fine; it just downloads again.
+/models/

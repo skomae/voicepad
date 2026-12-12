@@ -20,3 +20,9 @@ utterances.
   terminal (record, live preview, notes, split, search).
 - [`MANIFESTO.md`](MANIFESTO.md) — what VoicePad is for, the ten commitments it
   is held to, and the current priorities.
+
+Big files are never committed: the build fetches its model artifacts once into
+the gitignored `models/` cache at the repo root, and `scripts/models.sh` saves a
+phone's speech models there too, so a clean build or a reinstall doesn't
+re-download gigabytes. [`android/README.md#keeping-the-models`](android/README.md#keeping-the-models)
+has the paths and the commands.
