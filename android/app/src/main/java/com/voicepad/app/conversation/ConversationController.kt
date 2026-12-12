@@ -523,6 +523,7 @@ class ConversationController(
             CrashGuard.Risky.OUTER_SCREEN -> changeSettings { it.copy(coverScreen = false) }
             CrashGuard.Risky.LOCAL_VOICE -> speech.setUseLocalVoices(false)
             CrashGuard.Risky.LOCAL_LLM -> Unit // the LLM lives in RecordingController; MainActivity turns it off
+            CrashGuard.Risky.NPU_ASR -> Unit // the final pass has its own switch; MainActivity turns it off
             CrashGuard.Risky.HEAVY_ASR -> Unit // the speech model lives in RecordingController; MainActivity switches it
         }
         if (!_state.value.visible) return
