@@ -2246,7 +2246,10 @@ class RecordingController(
      */
     private fun fitConversationEngine(a: String, b: String) {
         val selected = _state.value.engineChoice
-        val chosen = EngineChoice.conversationFor(a, b, selected, _state.value.installedEngines)
+        // Ask the disk: installedEngines is only filled in once a model has loaded.
+        val installed = EngineChoice.entries.filter(models::isInstalled).toSet()
+        _state.update { it.copy(installedEngines = installed) }
+        val chosen = EngineChoice.conversationFor(a, b, selected, installed)
         val wanted = chosen.takeIf { it != selected }
         if (wanted == _state.value.conversationEngine) return
         _state.update { it.copy(conversationEngine = wanted) }
