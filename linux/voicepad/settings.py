@@ -63,6 +63,16 @@ class Settings:
         self._set("separateSpeakers", value)
 
     @property
+    def final_pass(self) -> bool:
+        """Re-transcribe each finished note with Qwen3-ASR for accuracy, on a
+        background thread, appending a FINAL_PASS revision. Off by default."""
+        return self._data.get("finalPass", False)
+
+    @final_pass.setter
+    def final_pass(self, value: bool):
+        self._set("finalPass", value)
+
+    @property
     def auto_split(self) -> autosplit.AutoSplit:
         return autosplit.from_key(self._data.get("autoSplit", ""), self._data.get("autoSplitSeconds"))
 

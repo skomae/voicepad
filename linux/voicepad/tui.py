@@ -8,12 +8,18 @@ pipeline lands here too. Only the UI and the microphone source are different:
     voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
 
 Keys: space listen/stop, n split, c copy, A auto-copy, V paste into app, T
-split after…, E edit, p pin, s speakers, r transcribe again, / search, q quit.
-The four keys with unintended consequences are capitals, so a stray lowercase
-press cannot fire them. Callbacks arrive on the ASR and microphone threads, so
-they only write to `_State`; a timer paints it on the UI thread.
+split after…, E edit, p pin, s speakers, S settings, r transcribe again,
+/ search, q quit. The four keys with unintended consequences are capitals, so
+a stray lowercase press cannot fire them. Callbacks arrive on the ASR,
+microphone and final-pass threads, so they only write to `_State`; a timer
+paints it on the UI thread.
+
+The note's audio is never written to disk: it is held in memory while the note
+is recorded and dropped when it finishes. A crash therefore loses the current
+recording, and a note cannot be transcribed again from a file afterwards.
 """
 
+import os
 import textwrap
 import threading
 import time
@@ -41,6 +47,9 @@ from collections import deque
 
 LEVEL_CELLS = 12
 METER_CELLS = 12
+
+#: The final pass's status line, which the tick clears after a few seconds.
+POLISHING, POLISHED = "Polishing…", "Polished"
 
 # A braille cell is two columns of four dots; the level right now becomes a bar
 # of full cells with a partial one at the edge (⣿, ⣇, ⣄, ⣀).
@@ -136,6 +145,70 @@ class _SaveWordsScreen(ModalScreen[list[str] | None]):
         self.dismiss(None)
 
 
+class _SettingsScreen(ModalScreen[str | None]):
+    """The terminal app's settings: what it keeps, and the two model options.
+
+    The rows are selectable (enter or a click) and `f` / `d` are shortcuts;
+    `d` — the download row — is the only place that download ever starts."""
+
+    BINDINGS = [
+        Binding("f", "final_pass", "Final pass", show=True),
+        Binding("d", "download", "Download model", show=True),
+        Binding("escape", "close", "Close", show=False),
+    ]
+
+    def __init__(self, final_pass: bool, installed: bool):
+        super().__init__()
+        self.final_pass = final_pass
+        self.installed = installed
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static("[b]Settings[/b]"),
+            Static("Audio never reaches the disk: it is held in memory for the life\n"
+                   "of the note, so a crash loses the current recording, and a note\n"
+                   "cannot be transcribed again from a file afterwards.\n"
+                   "[dim]Automatic clean-up only applies to notes that still have a\n"
+                   "recording on disk (legacy notes and imports).[/dim]", id="memory-note"),
+            ListView(
+                ListItem(Label(self._final_row(), markup=True), id="final-pass"),
+                ListItem(Label(self._download_row(), markup=True), id="download"),
+                ListItem(Label("[b]Close[/b]"), id="close"),
+                id="settings-rows",
+            ),
+            Static("[b]f[/b] final pass on/off · [b]d[/b] download · [b]escape[/b] closes"),
+            id="settings",
+        )
+
+    def _final_row(self) -> str:
+        state = "[green]on[/] · each finished note is transcribed again" if self.final_pass \
+            else "[dim]off[/]"
+        return f"[b]Final pass[/] (Qwen3-ASR 0.6B): {state}"
+
+    def _download_row(self) -> str:
+        if self.installed:
+            return "[b]Final pass model[/]: downloaded"
+        return f"[b]Download the final pass model (~{models.FINAL_PASS.size_mb} MB)[/]"
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        row = event.item.id
+        if row == "final-pass":
+            self.action_final_pass()
+        elif row == "download":
+            self.action_download()
+        else:
+            self.action_close()
+
+    def action_final_pass(self) -> None:
+        self.dismiss("final_pass")
+
+    def action_download(self) -> None:
+        self.dismiss("download")
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
 class _State:
     """What the callbacks know; read by the UI timer, written by worker threads."""
 
@@ -148,6 +221,9 @@ class _State:
         self.engine_message = ""
         self.engine_ready = False
         self.error = ""
+        self.polish = ""            # "Polishing…" or "Polished", cleared by the tick
+        self.polish_note: str | None = None
+        self.polish_at = 0.0        # time.monotonic() of the last change
         self.changed = False
         self.dirty = True
         self._finished: deque[tuple[str, str]] = deque()  # notes with text, for auto-copy
@@ -162,9 +238,22 @@ class _State:
         with self._lock:
             data = {k: getattr(self, k) for k in
                     ("level", "speaking", "preview", "preview_note", "engine_message",
-                     "engine_ready", "error")}
+                     "engine_ready", "error", "polish", "polish_note", "polish_at")}
             self.changed = False
             return data
+
+    def take_polish(self, max_age: float = 4.0) -> str:
+        """The final-pass line to show now, and forget it once it has been up
+        long enough that it would only be noise."""
+        with self._lock:
+            if not self.polish:
+                return ""
+            text = self.polish
+            if self.polish != POLISHING and time.monotonic() - self.polish_at > max_age:
+                self.polish, self.polish_note = "", None
+                self.changed = True
+                return ""
+            return text
 
     def take_dirty(self) -> bool:
         with self._lock:
@@ -230,6 +319,14 @@ class TuiListener(Listener):
             self.state.update(engine_message=message, engine_ready=False)
         self.state.mark_dirty()
 
+    def on_polish_state(self, note_id, state):
+        if state in ("polishing", "polished"):
+            self.state.update(polish=POLISHING if state == "polishing" else POLISHED,
+                              polish_note=note_id, polish_at=time.monotonic())
+            self.state.mark_dirty()
+        else:
+            self.state.update(polish="", polish_note=None)
+
 
 class DictionaryProvider(Provider):
     """Offers dictionary.txt editing in the command palette (Ctrl+P)."""
@@ -271,6 +368,8 @@ class VoicepadApp(App):
     .empty { color: $text-muted; }
     #selected-note:focus-within { border: none; }
     #live-note:focus-within { border: none; }
+    #settings { width: 72; height: auto; padding: 1 2; border: round $primary; background: $surface; }
+    #settings-rows { height: auto; max-height: 8; }
     """
     BINDINGS = [
         Binding("space", "toggle_record", "Listen"),
@@ -285,6 +384,7 @@ class VoicepadApp(App):
         Binding("E", "edit_note", "Edit"),
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
+        Binding("S", "settings", "Settings"),
         Binding("r", "retranscribe", "Again", show=False),
         Binding("slash", "search", "Search"),
         Binding("escape", "close_search", show=False),
@@ -294,8 +394,12 @@ class VoicepadApp(App):
     def __init__(self, feed: str | None = None, realtime: bool = True,
                  record: bool = True, data_dir: Path | None = None):
         super().__init__()
-        self.feed = feed
-        self.realtime = realtime
+        # A WAV standing in for the microphone (tests, a demo without a mic).
+        stand_in = os.environ.get("VOICEPAD_MIC_FILE") or None
+        self.feed = feed or stand_in
+        # A stand-in file is fed as fast as the pipeline takes it; the real
+        # microphone always runs in real time.
+        self.realtime = realtime if (feed or not stand_in) else False
         self.record_on_mount = record
         self.data_root = data_dir
         self.state = _State()
@@ -313,7 +417,7 @@ class VoicepadApp(App):
         self._last_note_paint = 0.0
         self._last_note_id: str | None = None
         self._log: list[tuple[float, str]] = []
-        self._fresh_audio: set[str] = set()   # audio this run may delete after the text is ready
+        self._recorded_here: set[str] = set()  # notes this run recorded (paste once)
         self._typed: set[str] = set()         # notes this run has sent to the focused app
         self._last_live: bool | None = None   # the screen border: black idle, red listening
         self.following = True   # the live note owns the selection until you browse
@@ -342,7 +446,8 @@ class VoicepadApp(App):
         if self.data_root is not None:
             dictionary.use_base(self.data_root)
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
-                               self.listener, language=self.settings.language)
+                               self.listener, language=self.settings.language,
+                               final_pass=self.settings.final_pass)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             self.session.set_separate_speakers(True)
@@ -393,7 +498,7 @@ class VoicepadApp(App):
         note_id = self.session.start()
         self._selected = note_id
         if note_id:
-            self._fresh_audio.add(note_id)
+            self._recorded_here.add(note_id)
         self.source.start()
         self._rec_started = time.monotonic()
         self.state.mark_dirty()
@@ -462,20 +567,7 @@ class VoicepadApp(App):
             self._log = [entry for entry in self._log if time.monotonic() - entry[0] <= 12]
             self._paint_log()
         if self.session is not None and self.session.recording and current:
-            self._fresh_audio.add(current)
-        self._discard_audio()
-
-    def _discard_audio(self):
-        """The text is the note; the voice does not stay on disk."""
-        if not self._fresh_audio or self.store is None:
-            return
-        for note_id in list(self._fresh_audio):
-            note = self.store.get(note_id)
-            if note is None:
-                self._fresh_audio.discard(note_id)
-            elif note.get("status") == DONE and note.get("audioFileName"):
-                self.store.delete_audio(note_id)
-                self._fresh_audio.discard(note_id)
+            self._recorded_here.add(current)
 
     def _refresh_status(self, snapshot: dict | None = None):
         assert self.session is not None
@@ -518,6 +610,10 @@ class VoicepadApp(App):
                       "yellow" if total and remaining <= total * 0.34 else "dim")
             text += f"  [{colour}]{split_meter(remaining, total)} {when}[/]"
         text += f"  [dim]{escape(model)}[/]"
+        polish = self.state.take_polish()
+        if polish:
+            style = "yellow" if polish == POLISHING else "green"
+            text += f"  [{style}]{escape(polish)}[/]"
         if extra:
             text += f"  [yellow]{escape(extra)}[/]"
         if text != self._last_status:
@@ -692,7 +788,7 @@ class VoicepadApp(App):
         new_id = self.session.split()
         if new_id:
             self._selected = new_id
-            self._fresh_audio.add(new_id)
+            self._recorded_here.add(new_id)
             self.say("Split · new note")
         self.state.mark_dirty()
 
@@ -720,7 +816,7 @@ class VoicepadApp(App):
                 self._copy_text(text)
             # Only what this run recorded, and only once: a note transcribed
             # again, or recovered at startup, is not dictation into another app.
-            if (self.settings.paste_when_done and note_id in self._fresh_audio
+            if (self.settings.paste_when_done and note_id in self._recorded_here
                     and note_id not in self._typed):
                 self._typed.add(note_id)  # marked before the worker: never twice
                 self.run_worker(lambda text=text: self._type_note(text),
@@ -761,7 +857,7 @@ class VoicepadApp(App):
         self.settings.paste_when_done = on
         if on:
             # Turning it on must not dump a note that already finished into another app.
-            self._typed.update(self._fresh_audio)
+            self._typed.update(self._recorded_here)
             self.say("Paste into app: on · click into the app you're dictating into; "
                      "the mic keeps recording and the finished note is typed there")
         else:
@@ -911,13 +1007,50 @@ class VoicepadApp(App):
         self.session.set_separate_speakers(on)
         self.say("Speakers: on for the next note" if on else "Speakers: off")
 
+    def action_settings(self):
+        """`S`: what is kept, the final pass, and its model download."""
+        self.push_screen(
+            _SettingsScreen(self.settings.final_pass, models.final_pass_installed()),
+            self._settings_chosen)
+
+    def _settings_chosen(self, choice: str | None):
+        if choice == "final_pass":
+            on = not self.settings.final_pass
+            self.settings.final_pass = on
+            if self.session is not None:
+                self.session.final_pass = on
+            if on and not models.final_pass_installed():
+                self.say("Final pass on · download its model first (S, then d)")
+            else:
+                self.say("Final pass: on for the next note" if on else "Final pass: off")
+        elif choice == "download":
+            self.say("Downloading the final pass model…")
+            self.run_worker(self._download_final_pass, thread=True, exit_on_error=False)
+
+    def _download_final_pass(self):
+        """Worker thread: the one place the 937 MB model is ever fetched."""
+        say = self.listener.on_engine_state
+        try:
+            if models.final_pass_installed():
+                self.call_from_thread(self.say, "Final pass model already downloaded")
+            else:
+                say("downloading", 0.0,
+                    f"Downloading the final pass model (~{models.FINAL_PASS.size_mb} MB)…")
+                models.install_final_pass(
+                    lambda p: say("downloading", p,
+                                  f"Downloading the final pass model… {int(p * 100)}%"))
+                say("ready", 1.0, "")
+                self.call_from_thread(self.say, "Final pass model ready · turn it on in S")
+        except Exception as e:  # noqa: BLE001 — a failed download must not take the app down
+            say("error", 0.0, f"The final pass model isn't available: {e}")
+
     def action_retranscribe(self):
         note = self._shown_note()
         if not note or self.session is None:
             return
         path = self.store.audio_path(note) if self.store else None
         if path is None or not path.exists():
-            self.say("No audio kept · text only")
+            self.say("No audio kept · this build never writes audio to disk")
             return
         self.session.retranscribe(note["id"])
         self.say(f"Again · {self.session.choice.short_name}")

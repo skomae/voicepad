@@ -93,6 +93,62 @@ class SherpaEngine:
         return Transcript(text, language_from_model(getattr(result, "lang", None)), self.choice.short_name)
 
 
+FINAL_PASS_ENGINE = "Qwen3-ASR 0.6B"   # what a FINAL_PASS revision says it came from
+
+#: The model writes its answer as `<|zh|><asr_text>…`; the marker carries the
+#: language and the tag is not part of the note.
+_MARKER = re.compile(r"^\s*<\|([A-Za-z]{2,3})\|>\s*")
+_ASR_TAG = re.compile(r"<\|?asr_text\|?>", re.IGNORECASE)
+
+
+def split_language(raw: str, reported: str | None = None) -> tuple[str | None, str]:
+    """(language code or None, text) from a Qwen3-ASR answer."""
+    text = raw or ""
+    language = language_from_model(reported)
+    marker = _MARKER.match(text)
+    if marker:
+        language = language or language_from_model(marker.group(1))
+        text = text[marker.end():]
+    return language, _ASR_TAG.sub("", text).strip()
+
+
+class Qwen3FinalPass:
+    """Qwen3-ASR 0.6B: one finished note, transcribed again for accuracy.
+
+    Not a live engine — it is slower and reads one clip whole. Two threads is
+    the measured sweet spot on desktop CPUs (four is slower), and the KV cache
+    is given a longer total length than the 512 default: at 512 the model drops
+    the tail of anything past ~15 s of audio and returns half a sentence.
+    """
+
+    def __init__(self, model_dir: Path | None = None, num_threads: int = 2,
+                 max_new_tokens: int = 512):
+        folder = Path(model_dir) if model_dir else models.final_pass_dir()
+        self._rec = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
+            conv_frontend=str(folder / "conv_frontend.onnx"),
+            encoder=str(folder / "encoder.int8.onnx"),
+            decoder=str(folder / "decoder.int8.onnx"),
+            tokenizer=str(folder / "tokenizer"),
+            num_threads=num_threads,
+            sample_rate=SAMPLE_RATE,
+            max_new_tokens=max_new_tokens,
+            max_total_len=2048,
+        )
+
+    def transcribe(self, samples: np.ndarray) -> Transcript:
+        if samples.size < SAMPLE_RATE // 4:
+            return Transcript("", None, FINAL_PASS_ENGINE)
+        stream = self._rec.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, np.asarray(samples, dtype=np.float32))
+        self._rec.decode_stream(stream)
+        result = stream.result
+        language, text = split_language(getattr(result, "text", ""), getattr(result, "lang", None))
+        # The same decoder-loop guard every engine passes through.
+        text = guard.clean(text, samples.size / SAMPLE_RATE)
+        text = dictionary.apply(text)
+        return Transcript(text, language, FINAL_PASS_ENGINE)
+
+
 class AutoEngine:
     """"Auto: Asian + English": SenseVoice decides per utterance whether it is
     Mandarin, Cantonese, Japanese or Korean (keeps its text) or English

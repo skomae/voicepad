@@ -23,7 +23,7 @@ sys.path.insert(0, str(REPO / "linux"))
 from voicepad.notes import NoteStore, current_text  # noqa: E402
 from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
 from voicepad import autosplit, dictionary, typing as typing_module  # noqa: E402
-from textual.widgets import Static  # noqa: E402
+from textual.widgets import Label, Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
 EXPECTED = "After early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels."
@@ -109,8 +109,13 @@ async def scenario_basic() -> None:
         )
         check("the audio is discarded once the text exists", gone,
               str((NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName")))
+        check("the note names no audio file at all",
+              all(n.get("audioFileName") is None for n in notes_of(data)),
+              str([n.get("audioFileName") for n in notes_of(data)]))
         check("no recording stays on disk", not list((data / "recordings").iterdir()),
               str([p.name for p in (data / "recordings").iterdir()]))
+        check("and no WAV exists anywhere in the data dir", not list(data.rglob("*.wav")),
+              str([p.name for p in data.rglob("*.wav")]))
         border = str(app.screen.styles.border)
         check("the screen border goes back to black", "0, 0, 0" in border and "255, 0, 0" not in border, border)
         out, restore = fake_clipboard()
@@ -387,7 +392,11 @@ async def scenario_edit_while_listening() -> None:
 
     speech = read_wav(FIXTURES / "speech.wav")
     cut = 3 * 16000
-    mixed = np.concatenate([speech[:cut], np.zeros(int(1.2 * 16000), np.float32), speech[cut:]])
+    mixed = np.concatenate([speech[:cut], np.zeros(int(1.2 * 16000), np.float32), speech[cut:],
+                            # The feed is paced in real time and the note stops when
+                            # the file ends; a slow run must not reach that end
+                            # between the E press and the check right after it.
+                            np.zeros(int(8 * 16000), np.float32)])
     paused = data / "paused.wav"
     with wave.open(str(paused), "wb") as handle:
         handle.setnchannels(1)
@@ -554,6 +563,44 @@ async def scenario_lower_guard() -> None:
             os.environ["EDITOR"] = saved_editor
 
 
+async def scenario_settings() -> None:
+    """`S` opens the settings: what is kept, and the final pass's model row."""
+    from voicepad.settings import Settings
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-settings-"))
+    app = make_app("speech.wav", data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        check("S opens the settings screen",
+              app.screen.__class__.__name__ == "_SettingsScreen", app.screen.__class__.__name__)
+        rows = " ".join(str(w.content) for w in
+                        list(app.screen.query(Static).results()) + list(app.screen.query(Label).results()))
+        check("the settings say the audio is held in memory", "held in memory" in rows, rows[:200])
+        check("the settings say a crash loses the recording", "crash loses" in rows, rows[:200])
+        check("the download row offers the final pass model",
+              "Download the final pass model (~937 MB)" in rows, rows[:300])
+        check("the final pass starts off", app.settings.final_pass is False)
+        # The row itself is the action: enter on the highlighted row.
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("the final-pass row toggles it",
+              app.settings.final_pass is True and app.session is not None
+              and app.session.final_pass is True, str(app.settings.final_pass))
+        check("the setting is written for the next run", Settings(base=data).final_pass is True)
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        row = str(app.screen.query_one("#final-pass Label", Label).content)
+        check("the row now reads on", "[green]on[/]" in row, row)
+        await pilot.press("f")
+        await pilot.pause(0.3)
+        check("f turns the final pass off again",
+              app.settings.final_pass is False and app.session is not None
+              and app.session.final_pass is False, str(app.settings.final_pass))
+        check("and that is written too", Settings(base=data).final_pass is False)
+
+
 async def scenario_search_and_help() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-ui-"))
     app = make_app("speech.wav", data)
@@ -603,6 +650,7 @@ async def main():
     await scenario_edit_note()
     await scenario_split_timing()
     await scenario_lower_guard()
+    await scenario_settings()
     await scenario_search_and_help()
     print("tui smoke test passed")
 

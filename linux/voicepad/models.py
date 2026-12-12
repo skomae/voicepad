@@ -10,7 +10,7 @@ from typing import Callable
 
 from . import fetch, paths
 
-TRANSDUCER, WHISPER, SENSE_VOICE, AUTO = "transducer", "whisper", "sense_voice", "auto"
+TRANSDUCER, WHISPER, SENSE_VOICE, AUTO, QWEN3_ASR = "transducer", "whisper", "sense_voice", "auto", "qwen3_asr"
 
 #: Where the archives come from. A corporate network can block the release host
 #: while github.com itself works, so VOICEPAD_MODEL_BASE points the download at a
@@ -82,9 +82,40 @@ CHOICES = [
 BY_KEY = {c.key: c for c in CHOICES}
 DEFAULT = PARAKEET_V3
 
+#: The final pass (the Mac app's polish): Qwen3-ASR 0.6B re-transcribes a
+#: finished note. Deliberately not in CHOICES — it is no live engine, it never
+#: appears in the model menu, and it is only loaded when a note is done.
+FINAL_PASS = EngineChoice(
+    "QWEN3_ASR", "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+    "Final pass (Qwen3-ASR 0.6B)", "Qwen3-ASR 0.6B", 937, QWEN3_ASR,
+    "English, Mandarin, Cantonese, Japanese, Korean and more",
+)
+
 
 def directory(choice: EngineChoice) -> Path:
     return paths.models_dir() / choice.archive
+
+
+def final_pass_dir() -> Path:
+    """Where the final pass model lives. VOICEPAD_QWEN3_DIR points it at an
+    already-downloaded copy (a test box, or a shared model folder)."""
+    override = os.environ.get("VOICEPAD_QWEN3_DIR", "").strip()
+    return Path(override).expanduser() if override else directory(FINAL_PASS)
+
+
+def final_pass_installed() -> bool:
+    found = final_pass_dir()
+    if not all((found / name).exists() for name in
+               ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+                "tokenizer/vocab.json")):
+        return False
+    # A folder the app did not install itself (VOICEPAD_QWEN3_DIR) has no stamp.
+    return bool(os.environ.get("VOICEPAD_QWEN3_DIR", "").strip()) or (found / ".complete").exists()
+
+
+def install_final_pass(progress: Callable[[float], None], cancel: threading.Event | None = None):
+    """Downloads the final pass model (~937 MB). Only the settings action calls this."""
+    install(FINAL_PASS, progress, cancel)
 
 
 def is_installed(choice: EngineChoice) -> bool:
@@ -105,8 +136,22 @@ def install(choice: EngineChoice, progress: Callable[[float], None], cancel: thr
     progress(1.0)
 
 
-def _wanted(name: str) -> bool:
-    return name.endswith("tokens.txt") or name.endswith(".int8.onnx")
+def _wanted(choice: EngineChoice, name: str) -> str | None:
+    """Where an archive entry lands inside the model folder, or None to drop it.
+
+    Most models are a flat set of int8 weights and a tokens file. Qwen3-ASR is
+    different: the frontend is plain `conv_frontend.onnx` and the tokenizer is a
+    folder that has to keep its name."""
+    parts = name.split("/")
+    rel = "/".join(parts[1:]) if len(parts) > 1 else parts[0]
+    base = rel.rsplit("/", 1)[-1]
+    if not base:
+        return None
+    if choice.kind == QWEN3_ASR:
+        if rel.startswith("tokenizer/"):
+            return rel
+        return base if base in ("conv_frontend.onnx",) or base.endswith(".int8.onnx") else None
+    return base if base.endswith("tokens.txt") or base.endswith(".int8.onnx") else None
 
 
 class _Counting:
@@ -139,11 +184,13 @@ def _install_one(choice: EngineChoice, progress, cancel):
                     raise InterruptedError("Download cancelled")
                 if not entry.isfile():
                     continue
-                name = entry.name.rsplit("/", 1)[-1]
-                if not _wanted(name):
+                rel = _wanted(choice, entry.name)
+                if rel is None:
                     continue
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
                 src = tar.extractfile(entry)
-                with open(target / name, "wb") as out:
+                with open(dest, "wb") as out:
                     shutil.copyfileobj(src, out, 1 << 16)
     (target / ".complete").write_text(choice.archive)
     progress(1.0)

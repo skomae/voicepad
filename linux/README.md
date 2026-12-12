@@ -78,19 +78,30 @@ Flathub automatically.
   transcribed text is kept. **Copy when done** is on by default and puts each
   finished note on the clipboard.
 - **Automatic clean-up** (menu → Preferences), from the Android app: delete
-  "No speech detected" notes, delete audio while keeping the text, or
-  compress audio to Opus (~a tenth of the size; it still plays and
+  "No speech detected" notes, delete recorded files while keeping the text, or
+  compress a recording to Opus (~a tenth of the size; it still plays and
   transcribes). Each one acts after a delay you choose: Off, immediately,
   3, 15 or 30 minutes, 1 h, 3 h, 24 h, 7 or 30 days. By default empty notes
-  are deleted immediately, audio after 1 hour, and nothing is compressed. It
-  runs at launch and every minute while the app is open. Notes
+  are deleted immediately, recorded files after 1 hour, and nothing is
+  compressed. It runs at launch and every minute while the app is open. Notes
   that are recording or transcribing are never touched, pinned notes keep
-  their audio, and compression waits while you record.
-- **Crash-safe**: the WAV header is rewritten every 5 s, and every change
-  to `notes.json` is atomic, with a `.bak` copy. After a crash, a recording
-  that was cut off is repaired and transcribed at the next launch. A
-  recording made while no model was ready is also transcribed once one
-  is ready.
+  their audio, and compression waits while you record. Only notes that still
+  have a recording on disk — older notes and imports — are affected: a note
+  recorded by this build keeps its audio in memory and never writes one.
+- **Audio stays in memory**: a note's recording is held as float samples while
+  the note is recorded and dropped when it finishes. Nothing is written under
+  `recordings/`, so there is nothing to delete, compress or leak. Three things
+  are given up for that: a crash loses the recording being made, a note cannot
+  be transcribed again from a file later (`r` says so), and a model that falls
+  behind drops the audio it could not read — the note keeps the partial text.
+- **Crash-safe notes**: every change to the notes file is atomic, with a `.bak`
+  copy, so the text survives a crash even though the audio does not.
+- **Final pass** (off by default, `S` then `f` in the terminal app): Qwen3-ASR
+  0.6B transcribes each finished note again on its own thread and appends a
+  `FINAL_PASS` revision when the new text is a plausible correction — the live
+  text is never replaced, and a note the model misread keeps what it had. The
+  model is a 937 MB download, started only by the settings action (`S`, then
+  `d`), never by a note.
 - Closing the window stops recording and lets the last transcription
   finish before the app quits.
 
@@ -104,10 +115,10 @@ Everything is inside the Flatpak's own folder,
 
 | | |
 | --- | --- |
-| `notes.json` (+ `.bak`) | notes, using the Android `Note` field names |
-| `recordings/*.wav`, `*.opus` | 16 kHz mono audio, one file per note (`.opus` once compressed) |
-| `models/<archive>/` | downloaded speech models |
-| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers* |
+| `notes/YYYYMMDD.json` (+ `.bak`) | notes, using the Android `Note` field names |
+| `recordings/*.wav`, `*.opus` | only for notes from an older version or an import; a note recorded now has no file |
+| `models/<archive>/` | downloaded speech models (and `sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/` for the final pass) |
+| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers*, *Final pass* |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
@@ -135,12 +146,12 @@ voicepad/
   session.py          recording pipeline (RecordingController.kt core)
   detector.py         Silero VAD (SpeechDetector.kt)
   chunks.py           ChunkPlanner.kt
-  engine.py           SherpaEngine.kt + AutoEngine.kt
+  engine.py           SherpaEngine.kt + AutoEngine.kt + the final pass (Qwen3-ASR)
   models.py           EngineChoice.kt + ModelManager.kt
   speakers.py         SpeakerEmbedder.kt + SpeakerClustering.kt + SpeakerTranscript.kt
   text.py             joining utterance text (no space between Chinese/Japanese)
   dates.py            relative times on notes, absolute day dividers
-  notes.py            Note/NoteStore schema, WAV writing and repair
+  notes.py            Note/NoteStore schema, in-memory note audio, WAV reading for legacy notes
   audio.py            GStreamer microphone capture and playback
 ```
 
@@ -188,7 +199,8 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 | `A` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
 | `V` | paste each finished note into the focused app (the same *Paste when done* setting) |
 | `s` | separate speakers from the next note |
-| `r` | transcribe again |
+| `S` | settings: the final pass, and its model download |
+| `r` | transcribe again (only for a note that still has a file) |
 | `enter` | open the highlighted note |
 | `escape` | close the search / back to the feed |
 | `/` | search (`escape` closes it) |
@@ -197,8 +209,8 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 
 Microphone: GStreamer in the Flatpak, `parec` on a plain Linux install,
 `sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. The
-text is kept, the audio is deleted once it has been transcribed. See
-[`../docs/tui.md`](../docs/tui.md).
+text is kept; the audio never leaves memory, so nothing is deleted after
+transcription. See [`../docs/tui.md`](../docs/tui.md).
 
 ## The command line on macOS
 
@@ -220,14 +232,16 @@ permission, and where macOS keeps the notes and models
 (`~/Library/Application Support/voicepad-cli`, deliberately not the Mac app's
 folder).
 
-Four environment variables help with development:
+Five environment variables help with development:
 
 - `VOICEPAD_DATA=DIR` keeps notes, models and settings in `DIR`; without it they
   live in `~/.local/share/voicepad` (or `XDG_DATA_HOME/voicepad`).
 - `VOICEPAD_MODEL_BASE=URL` fetches the models from a mirror (an http folder or
   a `file://` directory) instead of GitHub Releases.
-- `VOICEPAD_MIC_FILE=x.wav` plays a WAV in real time in place of the
-  microphone.
+- `VOICEPAD_MIC_FILE=x.wav` plays a WAV in place of the microphone (fed as fast
+  as the pipeline takes it, so the terminal app and `--feed` both use it).
+- `VOICEPAD_QWEN3_DIR=DIR` points the final pass at an already-downloaded
+  Qwen3-ASR folder instead of `models/sherpa-onnx-qwen3-asr-…`.
 - `VOICEPAD_SCREENSHOT=a.png:5,b.png:12` saves the window at those seconds,
   then closes it.
 

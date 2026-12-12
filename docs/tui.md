@@ -57,12 +57,13 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
-| `r` | transcribe the selected note again with the current model |
+| `S` | settings: the final pass on / off, and its model download |
+| `r` | transcribe the selected note again (only a note that still has a file) |
 | `enter` | open the highlighted note (detail view) |
 | `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
 | `↑` `↓` | browse notes (the live note stops following until you start another) |
-| `q` | quit (a note still transcribing stays on disk and finishes next launch) |
+| `q` | quit (the last note's text is finished before the app exits) |
 
 Enter opens a note; `c` copies it, like clicking a note in the GTK app.
 
@@ -129,11 +130,22 @@ note on; a phrase still needs a `spoken => canonical` rule of its own.
 
 ## Audio
 
-The text is the note; the voice is not kept. As soon as a note's transcription
-finishes the TUI deletes its recording and clears `audioFileName`, so there is
-nothing to play back and nothing left on disk to leak. A note that failed keeps
-its audio so `r` can try again; on the others `r` says "No audio kept · text
-only". (The GNOME window and the Android app still keep their recordings.)
+The text is the note; the voice is not kept. A note's audio is held in memory
+as float samples while it is recorded and dropped when it finishes: nothing is
+ever written under `recordings/`, so there is nothing to play back and nothing
+on disk to leak. A crash loses the recording being made, and `r` says "No audio
+kept · this build never writes audio to disk" — only a note from an older
+version (or an import) still has a file to transcribe again.
+
+## Final pass
+
+`S` opens the settings. `f` turns the final pass on and `d` downloads its model
+(Qwen3-ASR 0.6B, ~937 MB — the only place a download is ever started). With it
+on, each finished note is transcribed again on its own thread; when the new
+text is a plausible correction (not empty, not less than half the live words,
+not more than twice them plus two) it is appended as a `FINAL_PASS` revision
+and the status line says *Polished*. The live text is never replaced, and a note
+you edited or deleted meanwhile is left alone.
 
 ## Microphone
 
