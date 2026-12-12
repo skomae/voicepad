@@ -96,10 +96,15 @@ class LlamaEngine private constructor(
         user: String,
         maxTokens: Int,
         grammar: String,
+        example2In: String,
+        example2Out: String,
     ): String = withContext(Dispatchers.Default) {
         val startedAt = System.currentTimeMillis()
         val bytes = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
-            LlamaJni.completeWithGrammar(handle, system, exampleIn, exampleOut, user, maxTokens, grammar, noThinking)
+            LlamaJni.completeWithGrammar(
+                handle, system, exampleIn, exampleOut, example2In, example2Out, user,
+                maxTokens, grammar, noThinking,
+            )
         } ?: throw IllegalStateException("The model couldn't process this text.")
         // A reply cut off by maxTokens can end in half a character: drop it, don't fail.
         val reply = Charsets.UTF_8.newDecoder()
@@ -189,6 +194,8 @@ internal object LlamaJni {
         system: String,
         exampleIn: String,
         exampleOut: String,
+        example2In: String,
+        example2Out: String,
         user: String,
         maxTokens: Int,
         grammar: String,

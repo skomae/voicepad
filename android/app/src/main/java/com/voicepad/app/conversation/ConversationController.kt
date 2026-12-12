@@ -264,7 +264,11 @@ class ConversationController(
     fun setLanguages(mine: String, theirs: String) {
         val (a, b) = if (mine == theirs) settings.theirLanguage to settings.myLanguage else mine to theirs
         changeSettings { it.copy(myLanguage = a, theirLanguage = b) }
-        if (_state.value.visible) prepareTranslation()
+        if (_state.value.visible) {
+            // A new pair may need the other pipeline (Whisper turbo -> SenseVoice).
+            notes.enterConversation(a, b)
+            prepareTranslation()
+        }
     }
 
     fun swapLanguages() = setLanguages(settings.theirLanguage, settings.myLanguage)
@@ -362,7 +366,8 @@ class ConversationController(
         // Speakers are numbered afresh for each conversation (pausing keeps them).
         voices.reset()
         lastVoiceFor.clear()
-        notes.enterConversation()
+        // The pair decides which speech model the conversation runs on.
+        notes.enterConversation(settings.pair.first, settings.pair.second)
         _state.update { it.copy(visible = true) }
         prepareTranslation()
         if (settings.identifyVoices) ensureVoiceModel()
@@ -630,6 +635,10 @@ class ConversationController(
                     // While the model is being switched, calls fail; that's not worth a message.
                     if (notes.isEngineReady) showMessage("Transcription failed: ${e.message ?: e}")
                 }
+                if (isActive && session === s && shouldCut(s)) {
+                    cut()
+                    return@launch
+                }
             }
         }
     }
@@ -676,6 +685,36 @@ class ConversationController(
             save(s)
             s.lanes.forEach { it.detector?.release() }
         }
+    }
+
+    /**
+     * Whether this session has run long enough that its note should end here
+     * (see [SessionCut]): a long pause, or audio filling memory.
+     */
+    private fun shouldCut(s: Session): Boolean {
+        if (s !== session) return false
+        val now = recorder.sampleCount
+        val busy = s.lanes.any { it.pending.isNotEmpty() || it.detector?.inSpeech == true }
+        return SessionCut.shouldCut(
+            quietSeconds = (now - s.lanes.minOf { it.quietAt }).toDouble() / SR,
+            sessionSeconds = (System.currentTimeMillis() - s.startedAt) / 1000.0,
+            bufferedSeconds = recorder.bufferedSamples.toDouble() / SR,
+            busy = busy,
+            // A room that never spoke is not a long break in a conversation.
+            hasSpeech = s.lanes.any { it.finishedUpTo > 0 },
+        )
+    }
+
+    /**
+     * Ends this note and begins another. Recording without end in one note is
+     * what runs a phone out of memory (the audio still waiting for the
+     * recogniser is held there), and a long pause is where a cut costs nothing:
+     * the note is closed, its audio and text are saved, and listening carries on.
+     */
+    private fun cut() {
+        showMessage("Long pause — new note.")
+        stopListening()
+        startListening()
     }
 
     /**

@@ -32,6 +32,7 @@ import com.voicepad.app.data.NoteTask
 import com.voicepad.app.data.NoteTasks
 import com.voicepad.app.llm.TaskPrompt
 import com.voicepad.app.tasks.TaskReminders
+import com.voicepad.app.tasks.TaskSignals
 import com.voicepad.app.data.NoteRewrite
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoSpeechText
@@ -235,6 +236,11 @@ class RecordingController(
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
         val captureTuning: CaptureTuning = CaptureTuning.NEAR_FIELD,
+        /**
+         * The model conversation mode runs on, when it differs from [engineChoice]
+         * (SenseVoice for an East Asian pair). Null outside conversation mode.
+         */
+        val conversationEngine: EngineChoice? = null,
         /** Light, dark, pure black (OLED), or follow the phone. */
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         /** What a single tap on a note bubble does. */
@@ -376,8 +382,12 @@ class RecordingController(
         /** True when a rewrite was asked for and the model failed (or isn't loaded). */
         val pendingRewriteFailed: Boolean = false,
     ) {
-        /** The model actually in use: Whisper turbo while background voices is on. */
-        val activeEngine: EngineChoice get() = if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
+        /**
+         * The model actually in use: the conversation's own pick while conversation
+         * mode runs, Whisper turbo while background voices is on.
+         */
+        val activeEngine: EngineChoice
+            get() = conversationEngine ?: if (captureTuning.roomCapture) BACKGROUND_ENGINE else engineChoice
 
         /**
          * Keyboard mode: Bluetooth keyboard turned on (connected or on its way). Recording
@@ -2214,20 +2224,47 @@ class RecordingController(
     }
 
     /** Hands the microphone and the model to conversation mode, saving any note being recorded. */
-    fun enterConversation() {
-        if (conversationActive) return
+    fun enterConversation(myLanguage: String? = null, theirLanguage: String? = null) {
+        if (conversationActive) {
+            if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
+            return
+        }
         resumeAfterConversation = _state.value.isRecording
         if (_state.value.isRecording) stop()
         conversationActive = true
+        if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
         // The widget stays up while conversation mode runs (no note is recording).
         if (widgetWanted()) showTypingBubble()
         if (engine == null && loadJob?.isActive != true) loadEngine()
+    }
+
+    /**
+     * Conversation mode runs on the model that suits the pair, not on the one picked
+     * for notes: Whisper turbo misses too much Mandarin and Cantonese to hold a
+     * live conversation, so an East Asian pair goes to SenseVoice while it's open.
+     * The note model loads again in [leaveConversation].
+     */
+    private fun fitConversationEngine(a: String, b: String) {
+        val selected = _state.value.engineChoice
+        // Ask the disk: installedEngines is only filled in once a model has loaded.
+        val installed = EngineChoice.entries.filter(models::isInstalled).toSet()
+        _state.update { it.copy(installedEngines = installed) }
+        val chosen = EngineChoice.conversationFor(a, b, selected, installed)
+        val wanted = chosen.takeIf { it != selected }
+        if (wanted == _state.value.conversationEngine) return
+        _state.update { it.copy(conversationEngine = wanted) }
+        loadEngine()
     }
 
     /** Back to notes: recording resumes if it was on before conversation mode. */
     fun leaveConversation() {
         if (!conversationActive) return
         conversationActive = false
+        // The pair's model was only for the conversation; the note model comes back.
+        if (_state.value.conversationEngine != null) {
+            _state.update { it.copy(conversationEngine = null) }
+            loadEngine()
+        }
         setConversationLive("", null)
         if (resumeAfterConversation) start()
         processQueue()
@@ -2236,8 +2273,20 @@ class RecordingController(
 
     val isEngineReady: Boolean get() = engineReady
 
-    /** One model call for conversation mode (shares the loaded model with notes). */
-    suspend fun transcribeForConversation(samples: FloatArray): Transcript = transcribe(samples, normalize = false)
+    /**
+     * One model call for conversation mode (shares the loaded model with notes).
+     * Conversation mode may still be swapping to the pair's model when the first
+     * phrase ends (see fitConversationEngine), so wait for it rather than failing
+     * the phrase: an absent engine means a load in progress here, not an error.
+     */
+    suspend fun transcribeForConversation(samples: FloatArray): Transcript {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 30_000
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (engineMutex.withLock { engine != null }) break
+            delay(50)
+        }
+        return transcribe(samples, normalize = false)
+    }
 
     /** The chosen microphone for conversation mode (null = phone's default), with a Bluetooth headset switched on. */
     fun beginConversationInput(): android.media.AudioDeviceInfo? = inputs.beginRecording(_state.value.selectedInputKey)
@@ -3750,7 +3799,9 @@ class RecordingController(
     /**
      * Reads notes for to-dos, reminders and events, one at a time, when the
      * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
-     * on, every finished note. Never while recording or in a conversation: the
+     * on, every finished note. Newest first, and notes that sound like commands
+     * ("remind me to", 提醒) go to the front of the queue (see [TaskSignals]).
+     * Never while recording or in a conversation: the
      * model and the speech model share the phone's memory, and the microphone
      * comes first. The next change to the notes (a recording saved) starts it
      * again.
@@ -3759,10 +3810,12 @@ class RecordingController(
         if (!_state.value.llmEnabled || extractJob?.isActive == true) return
         extractJob = scope.launch {
             while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
-                val next = store.notes.value.firstOrNull {
-                    (it.id + ":" + it.revisions.lastOrNull()?.id) !in extractionTried &&
-                        it.needsExtraction(MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes)
-                } ?: break
+                val next = TaskSignals.nextToScan(
+                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes,
+                ) ?: break
+                if (TaskSignals.hasCommandPhrase(next.currentText)) {
+                    DebugLog.i(TAG, "tasks: prioritized note ${next.id} (${TaskSignals.signalsIn(next.currentText).joinToString()})")
+                }
                 extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
                 extractTasks(next.id)
             }
@@ -3793,13 +3846,16 @@ class RecordingController(
             if (awaitLlm() == null) throw IllegalStateException("The model couldn't load.")
             val reply = llmMutex.withLock {
                 val engine = llm ?: throw IllegalStateException("The model isn't loaded.")
+                val wantsExampleTurn = _state.value.llmChoice.usesNegativeExampleTurn
                 engine.complete(
-                    TaskPrompt.SYSTEM,
+                    TaskPrompt.systemFor(wantsExampleTurn),
                     TaskPrompt.EXAMPLE_IN,
                     TaskPrompt.EXAMPLE_OUT,
                     TaskPrompt.user(revision.text),
                     TaskPrompt.maxTokens(revision.text),
                     TaskPrompt.GRAMMAR,
+                    example2In = if (wantsExampleTurn) TaskPrompt.EXAMPLE_NONE_IN else "",
+                    example2Out = if (wantsExampleTurn) TaskPrompt.EXAMPLE_NONE_OUT else "",
                 )
             }
             val found = NoteTasks.fromReply(reply, revision.text, note.createdAt)

@@ -99,6 +99,36 @@ enum class EngineChoice(
         )
         private val EAST_ASIAN_AND_ENGLISH = setOf("en", "zh", "yue", "ja", "ko")
 
+        /** Languages SenseVoice reads far better than Whisper does. */
+        val EAST_ASIAN = setOf("zh", "yue", "ja", "ko")
+
+        /**
+         * The model conversation mode should use between [a] and [b].
+         *
+         * Whisper turbo transcribes Mandarin and Cantonese badly enough to ruin a
+         * live conversation — garbled characters, wrong script, dropped names — so a
+         * pair with any East Asian language goes to the SenseVoice pipeline instead:
+         * Auto Asian when its two models are installed (Parakeet reads the English
+         * side), SenseVoice alone otherwise. European pairs and explicitly sensible
+         * picks are left alone, and [selected] comes back unchanged when neither
+         * model is there to switch to.
+         */
+        fun conversationFor(
+            a: String,
+            b: String,
+            selected: EngineChoice,
+            installed: Set<EngineChoice> = emptySet(),
+        ): EngineChoice {
+            if (a !in EAST_ASIAN && b !in EAST_ASIAN) return selected
+            if (selected == AUTO_ASIAN || selected == SENSE_VOICE) return selected
+            val autoReady = AUTO_ASIAN.components.all { it in installed }
+            return listOfNotNull(
+                AUTO_ASIAN.takeIf { autoReady },
+                SENSE_VOICE.takeIf { SENSE_VOICE in installed },
+                selected,
+            ).firstOrNull { it.understands(a) && it.understands(b) } ?: selected
+        }
+
         /**
          * The model to use for a conversation between [a] and [b]: the
          * fastest one that understands both, preferring one already
