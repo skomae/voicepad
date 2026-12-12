@@ -261,7 +261,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
-                               _UiListener(self), language=self.settings.language)
+                               _UiListener(self), language=self.settings.language,
+                               final_pass=self.settings.final_pass)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so
@@ -768,17 +769,19 @@ class VoicePadWindow(Adw.ApplicationWindow):
         clean = Adw.PreferencesGroup(
             title="Automatic clean-up",
             description="Runs when VoicePad opens and every minute while it's open. Notes still "
-                        "recording or being transcribed are never touched.")
+                        "recording or being transcribed are never touched. Only notes that still "
+                        "have a recording on disk — older notes and imports — are affected: this "
+                        "build keeps audio in memory and never writes it.")
         labels = Gtk.StringList.new([a.label for a in cleanup.AGES])
         for action, title, detail in [
             (cleanup.DELETE_EMPTY, "Delete \u201cNo speech detected\u201d notes after",
              "Removes the note and its audio permanently. Pinned notes are kept."),
-            (cleanup.DELETE_AUDIO, "Delete audio after",
-             "Keeps the note and its text; the recording is deleted permanently. "
-             "\u201cImmediately\u201d removes it as soon as the note has its text. Pinned notes keep theirs."),
-            (cleanup.COMPRESS, "Compress audio after",
-             "Shrinks recordings to about a tenth of their size; notes still play and can be "
-             "transcribed again. Each file is checked before the original is removed."),
+            (cleanup.DELETE_AUDIO, "Delete recorded files after",
+             "Keeps the note and its text; a recording left on disk by an older version is "
+             "deleted permanently. Pinned notes keep theirs."),
+            (cleanup.COMPRESS, "Compress recorded files after",
+             "Shrinks recordings left on disk to about a tenth of their size; notes still play "
+             "and can be transcribed again. Each file is checked before the original is removed."),
         ]:
             row = Adw.ComboRow(title=title, subtitle=detail, model=labels, subtitle_lines=0)
             row.set_selected(cleanup.AGES.index(self.settings.cleanup_age(action)))

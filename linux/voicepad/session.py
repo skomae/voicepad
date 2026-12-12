@@ -1,9 +1,15 @@
 """The recording pipeline (the core of RecordingController.kt).
 
-Microphone frames → WAV + Silero VAD → each finished utterance is queued for
-the speech model the moment its pause is detected; the sentence still in
-progress is re-transcribed every 1.2 s into a live preview. Split ends the
-note at that instant and starts the next without stopping the stream.
+Microphone frames → Silero VAD → each finished utterance is queued for the
+speech model the moment its pause is detected; the sentence still in progress
+is re-transcribed every 1.2 s into a live preview. Split ends the note at that
+instant and starts the next without stopping the stream.
+
+The audio of the note being recorded is held in memory and never written to a
+disk; when the note is finished its samples go to the worker once (to be
+transcribed if the live pass failed) and, if the final pass is on, to a
+separate thread that re-transcribes the whole clip with Qwen3-ASR and appends a
+better revision. Nothing waits on the polish.
 
 Listener callbacks arrive on background threads; the UI hops to the main loop.
 """
@@ -22,8 +28,8 @@ from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
 from .detector import SpeechDetector
-from .notes import DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, current_text, new_note
-from .text import join_text  # noqa: F401 — re-exported for the window and the tests
+from .notes import DONE, FAILED, IN_PROGRESS, PENDING, MemoryAudio, NoteStore, current_text, new_note
+from .text import join_text, polished_text_or_none  # noqa: F401 — re-exported for the window and the tests
 
 PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utterance
 PREVIEW_SECONDS = 1.2                # live preview tick
@@ -33,9 +39,14 @@ KEEP_IN_SILENCE = 2 * SAMPLE_RATE    # audio kept while nobody is speaking
 
 # Backpressure: when the worker queue is full, drop the oldest commit rather
 # than letting memory grow without bound. The model falling behind is visible
-# on the behind-seconds counter — the dropped utterance is just lost audio,
-# which is better than a crash or an ever-growing heap.
+# on the behind-seconds counter — the dropped utterance is gone for good (there
+# is no file to read it back from later): the note keeps the text it has.
 _MAX_JOBS = 200
+
+# The final pass is offered a note only when it is substantial enough to be
+# worth the wait and short enough that the model reads all of it.
+POLISH_MIN_SECONDS = 2
+POLISH_MAX_SECONDS = 300
 
 
 class Listener:
@@ -47,6 +58,7 @@ class Listener:
     def on_note_finished(self, note_id: str, text: str): ...
     def on_note_changed(self, note_id: str): ...
     def on_engine_state(self, state: str, progress: float, message: str): ...
+    def on_polish_state(self, note_id: str, state: str): ...
 
 
 class _Buffer:
@@ -83,9 +95,9 @@ class _Buffer:
 
 
 class _Recording:
-    def __init__(self, note_id: str, wav: WavWriter):
+    def __init__(self, note_id: str, audio: MemoryAudio):
         self.note_id = note_id
-        self.wav = wav
+        self.audio = audio
         self.buffer = _Buffer()
         self.last_span_end: int | None = None
         # Last moment speech was heard in this note (None: nothing said yet).
@@ -94,7 +106,8 @@ class _Recording:
 
 class Session:
     def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
-                 listener: Listener | None = None, language: str = ""):
+                 listener: Listener | None = None, language: str = "",
+                 final_pass: bool = False):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
@@ -103,6 +116,8 @@ class Session:
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
         self.separate_speakers = False
+        # The final pass (Qwen3-ASR on finished notes), off by default.
+        self.final_pass = final_pass
         self._vad_path = vad_path
         self._detector = SpeechDetector(vad_path)
         self._spectrum = spectrum.Spectrum()
@@ -120,8 +135,17 @@ class Session:
         self._engine = None
         self._engine_choice: models.EngineChoice | None = None
         self._busy = threading.Event()
+        # One polish at a time, one note waiting at most: a faster model falling
+        # behind by a couple of notes must cost a polish, never a backlog.
+        self._polish_slot: tuple[str, np.ndarray] | None = None
+        self._polish_lock = threading.Lock()
+        self._polish_wake = threading.Event()
+        self._polishing = threading.Event()
+        self._final_engine = None
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
+        self._polish_thread = threading.Thread(target=self._run_polish, name="final-pass", daemon=True)
+        self._polish_thread.start()
         self._jobs.put(("engine", choice))
 
     # --- recording (audio thread / UI thread) ------------------------------
@@ -157,10 +181,8 @@ class Session:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
         self._detector.reset()
         self._spectrum.reset()
-        audio = self.store.audio_path(note)
-        if audio is None:  # new_note() always names a file, but the type says maybe
-            raise RuntimeError("a new note has no audio file")
-        self._current = _Recording(note["id"], WavWriter(audio))
+        # Nothing is opened for writing: the note's audio lives in this object.
+        self._current = _Recording(note["id"], MemoryAudio())
         self.listener.on_note_started(note["id"])
 
     def split(self) -> str | None:
@@ -202,7 +224,7 @@ class Session:
             if rec is None:
                 return None
             return self.auto_split.seconds_until_split(
-                0, rec.wav.samples, self._detector.in_speech, rec.last_voice_at, SAMPLE_RATE)
+                0, rec.audio.samples, self._detector.in_speech, rec.last_voice_at, SAMPLE_RATE)
 
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
@@ -216,13 +238,13 @@ class Session:
             if rec is None:
                 self.listener.on_level(level, False)
                 return
-            rec.wav.write(samples)
+            rec.audio.write(samples)
             rec.buffer.append(samples)
             for span in self._detector.feed(samples):
                 self._commit(rec, span)
                 rec.last_voice_at = max(rec.last_voice_at or 0, span.end)
             speaking = self._detector.in_speech
-            now = rec.wav.samples
+            now = rec.audio.samples
             if speaking:
                 rec.last_voice_at = now
             self.listener.on_level(level, speaking)
@@ -264,18 +286,22 @@ class Session:
             self._jobs.put_nowait(("commit", rec.note_id, audio))
         except queue.Full:
             # Worker is way behind: drop this utterance so the queue never
-            # grows past its cap. The lost speech is visible as a gap but
-            # keeps the app live — the next utterance will likely land.
+            # grows past its cap. With no file behind it the speech is simply
+            # gone — the note keeps the text it already has — which is still
+            # better than a crash or an ever-growing heap.
             self._waiting.popleft()
 
     def _finish(self, rec: _Recording):
         for span in self._detector.flush():
             self._commit(rec, span)
         self._detector.reset()
-        rec.wav.close()
-        self.store.update(rec.note_id, durationSeconds=rec.wav.samples / SAMPLE_RATE, status=PENDING)
+        rec.audio.close()
+        samples = rec.audio.array()
+        self.store.update(rec.note_id, durationSeconds=rec.audio.samples / SAMPLE_RATE, status=PENDING)
         self._preview = None
-        self._jobs.put(("finish", rec.note_id))
+        # The samples travel to the worker once; after this call nothing else
+        # keeps them (the note's memory dies with the _Recording).
+        self._jobs.put(("finish", rec.note_id, samples))
 
     # --- model control ------------------------------------------------------
 
@@ -293,9 +319,13 @@ class Session:
         """Transcribes a saved note again from its WAV (recovery, or on request)."""
         self._jobs.put(("file", note_id, source))
 
-    def wait_idle(self):
-        """Blocks until every queued job is done (used by the headless runner)."""
+    def wait_idle(self, polish: bool = True):
+        """Blocks until every queued job is done (used by the headless runner),
+        and by default until the final pass has finished its last note too."""
         self._jobs.join()
+        if polish:
+            while self._polishing.is_set() or self._polish_slot is not None:
+                time.sleep(0.02)
 
     # --- worker -------------------------------------------------------------
 
@@ -347,11 +377,11 @@ class Session:
                 self.store.update(note_id, partialText=text)
                 self.listener.on_segment(note_id, t.text, text)
         elif kind == "finish":
-            self._finish_note(job[1])
+            self._finish_note(job[1], job[2])
         elif kind == "file":
             self._transcribe_file(job[1], job[2])
 
-    def _finish_note(self, note_id: str):
+    def _finish_note(self, note_id: str, samples: np.ndarray | None = None):
         if (self.store.get(note_id) or {}).get("editedAt"):
             # The user corrected this note in their editor while it was still
             # transcribing: their words win over the transcript on its way in.
@@ -363,11 +393,15 @@ class Session:
         text = transcript.text if transcript is not None else join_text(parts)
         if note_id in self._failed or self._engine is None:
             self._failed.discard(note_id)
-            # Audio is on disk: transcribe the whole file once a model is ready.
-            self.store.update(note_id, status=FAILED if text else PENDING, partialText=text or None,
+            has_audio = samples is not None and samples.size > 0
+            if has_audio and self._ensure_engine():
+                # The audio only exists in memory and this is the only moment it
+                # can be read: transcribe the whole note now, or lose it.
+                self._transcribe_samples(note_id, samples, "TRANSCRIPTION")
+                return
+            # No model and no file to read later: what was heard is the note.
+            self.store.update(note_id, status=DONE if text else FAILED, partialText=text or None,
                               attempts=(self.store.get(note_id) or {}).get("attempts", 0) + 1)
-            if self._engine is not None:
-                self.retranscribe(note_id, "TRANSCRIPTION")
             self.listener.on_note_changed(note_id)
             return
         if not text:
@@ -379,20 +413,22 @@ class Session:
                                 getattr(self, "_last_language", None))
         self.store.update(note_id, status=DONE, partialText=None, lastError=None)
         self.listener.on_note_finished(note_id, text)
+        self._offer_final_pass(note_id, samples, text)
 
-    def _transcribe_file(self, note_id: str, source: str):
+    def _transcribe_samples(self, note_id: str, samples: np.ndarray, source: str):
+        """The whole of a note's audio, transcribed in utterances (from memory)."""
         note = self.store.get(note_id)
-        if note is None:
+        if note is None:  # deleted while it was waiting for a model
             return
-        path = self.store.audio_path(note)
-        if path is None or not path.exists():
-            self.store.update(note_id, status=DONE)
+        if samples.size < SAMPLE_RATE // 10:
+            # Less than a syllable: nothing a model would find.
+            self.store.update(note_id, status=DONE, partialText=None)
+            self.listener.on_note_changed(note_id)
             return
         if not self._ensure_engine():
             return
         self.store.update(note_id, status=IN_PROGRESS, attempts=note.get("attempts", 0) + 1)
         self.listener.on_note_changed(note_id)
-        samples = load_audio(path)
         det = SpeechDetector(self._vad_path)
         spans = []
         for at in range(0, samples.size, SAMPLE_RATE):
@@ -421,6 +457,18 @@ class Session:
             self.store.add_revision(note_id, text, source, self._engine_choice.short_name, language)
         self.store.update(note_id, status=DONE, partialText=None, lastError=None)
         self.listener.on_note_finished(note_id, text)
+        self._offer_final_pass(note_id, samples, text)
+
+    def _transcribe_file(self, note_id: str, source: str):
+        """A note from a build that still kept its audio, or an import."""
+        note = self.store.get(note_id)
+        if note is None:
+            return
+        path = self.store.audio_path(note)
+        if path is None or not path.exists():
+            self.store.update(note_id, status=DONE)
+            return
+        self._transcribe_samples(note_id, load_audio(path), source)
 
     def _embedding(self, audio: np.ndarray):
         """The voice fingerprint of one utterance, or None if that isn't possible."""
@@ -445,6 +493,105 @@ class Session:
         # Only show it if no commit superseded it meanwhile.
         if self.current_note == note_id and self._jobs.empty():
             self.listener.on_preview(note_id, t.text)
+
+    # --- the final pass (Qwen3-ASR 0.6B) -----------------------------------
+
+    def _offer_final_pass(self, note_id: str, samples: np.ndarray | None, text: str):
+        """Hands a finished note's audio to the polish thread, if it is worth it."""
+        if not self.final_pass or samples is None or not samples.size:
+            return
+        seconds = samples.size / SAMPLE_RATE
+        if not (POLISH_MIN_SECONDS <= seconds <= POLISH_MAX_SECONDS):
+            return
+        if not (text or "").strip():
+            return
+        if not models.final_pass_installed():
+            # The model is a 937 MB download and only the settings action starts
+            # one: a note never does it behind the user's back.
+            return
+        with self._polish_lock:
+            if self._polish_slot is not None:
+                return  # still busy with another note: this one keeps its live text
+            self._polish_slot = (note_id, samples)
+        self._polish_wake.set()
+
+    def _run_polish(self):
+        while True:
+            self._polish_wake.wait()
+            self._polish_wake.clear()
+            with self._polish_lock:
+                item, self._polish_slot = self._polish_slot, None
+                if item is not None:
+                    self._polishing.set()
+            if item is None:
+                continue
+            try:
+                self._polish(*item)
+            except Exception:  # noqa: BLE001 — a polish must never take the app down
+                traceback.print_exc()
+                self.listener.on_polish_state(item[0], "")
+            finally:
+                self._polishing.clear()
+
+    def _polish(self, note_id: str, samples: np.ndarray):
+        """Re-transcribes one finished note and appends a better revision.
+
+        The note's live text is the floor: the polish only ever adds a revision,
+        and only when the new text passes the length guard."""
+        note = self.store.get(note_id)
+        if note is None:  # the user deleted it while it waited
+            return
+        revisions = note.get("revisions") or []
+        if not revisions:
+            return
+        live = revisions[-1]
+        live_text = live.get("text") or ""
+        if live.get("source") != "TRANSCRIPTION" or note.get("editedAt"):
+            return  # corrected by hand: their words stay the note
+        self.listener.on_polish_state(note_id, "polishing")
+        say = self.listener.on_engine_state
+        try:
+            engine = self._final_pass_engine(say)
+            t = engine.transcribe(samples)
+        except Exception:
+            traceback.print_exc()
+            self.listener.on_polish_state(note_id, "")
+            return
+        better = polished_text_or_none(live_text, t.text)
+        if better is None:
+            self.listener.on_polish_state(note_id, "")
+            return
+        # Read the note again: it may have been edited or deleted meanwhile.
+        now = self.store.get(note_id)
+        if now is None:
+            self.listener.on_polish_state(note_id, "")
+            return
+        revisions = now.get("revisions") or []
+        if (not revisions or now.get("editedAt")
+                or revisions[-1].get("text") != live_text
+                or revisions[-1].get("source") != "TRANSCRIPTION"):
+            self.listener.on_polish_state(note_id, "")
+            return
+        before = len(revisions)
+        self.store.add_revision(note_id, better, "FINAL_PASS", engines.FINAL_PASS_ENGINE,
+                                t.language)
+        self.listener.on_note_changed(note_id)
+        after = (self.store.get(note_id) or {}).get("revisions") or []
+        # add_revision drops a duplicate: saying "Polished" when nothing was
+        # appended would be a lie.
+        self.listener.on_polish_state(note_id, "polished" if len(after) > before else "")
+
+    def _final_pass_engine(self, say):
+        """Loads Qwen3-ASR once, on the polish thread, reporting progress.
+
+        Never downloads: a download is 937 MB and only the settings action
+        starts one. A folder that will not load costs the polish, not the note."""
+        if self._final_engine is not None:
+            return self._final_engine
+        say("loading", 1.0, "Loading the final pass model…")
+        self._final_engine = engines.Qwen3FinalPass(models.final_pass_dir())
+        say("ready", 1.0, "")
+        return self._final_engine
 
     def _ensure_engine(self) -> bool:
         if self._engine is None and self._engine_choice is None:
@@ -502,8 +649,10 @@ class Session:
             self._engine = None
             say("error", 0.0, f"{choice.short_name} isn't available: {e}")
             return
-        # Recordings made while no model was ready get their text now.
+        # Recordings that still have their audio file get their text now. A note
+        # from this build has no file to read, so it is not queued.
         for n in self.store.all():
             if n.get("status") in (PENDING, FAILED) and n["id"] != self.current_note \
-                    and n["id"] not in self._segments and n.get("attempts", 0) < 3:
+                    and n["id"] not in self._segments and n.get("attempts", 0) < 3 \
+                    and n.get("audioFileName"):
                 self.retranscribe(n["id"], "TRANSCRIPTION")
