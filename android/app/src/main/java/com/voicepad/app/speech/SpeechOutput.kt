@@ -85,7 +85,10 @@ class SpeechOutput(private val context: Context) {
     )
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private class Request(val id: String, val text: String, val language: String)
+    private class Request(
+        val id: String, val text: String, val language: String,
+        val done: CompletableDeferred<Unit> = CompletableDeferred(),
+    )
 
     private val queue = ArrayDeque<Request>()
     private var current: Job? = null
@@ -108,10 +111,16 @@ class SpeechOutput(private val context: Context) {
         }
     }
 
-    /** Says [text] after whatever is already playing or queued. */
-    fun enqueue(id: String, text: String, language: String) {
-        queue += Request(id, text, language)
+    /**
+     * Says [text] after whatever is already playing or queued. The returned deferred
+     * completes once the clip has been played and fails if the line couldn't be made,
+     * so a caller that reads turns aloud can retry the ones that didn't come out.
+     */
+    fun enqueue(id: String, text: String, language: String): CompletableDeferred<Unit> {
+        val request = Request(id, text, language)
+        queue += request
         if (current?.isActive != true) next()
+        return request.done
     }
 
     fun stop() {
@@ -134,9 +143,11 @@ class SpeechOutput(private val context: Context) {
                 val clip = clipFor(request.text, request.language) { _state.update { it.copy(generating = true) } }
                 _state.update { it.copy(generating = false) }
                 play(clip)
+                request.done.complete(Unit)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                request.done.completeExceptionally(e)
                 DebugLog.w(TAG, "couldn't say '${request.text}' as '${request.language}'", e)
                 _state.update { it.copy(generating = false, error = e.message ?: "Couldn't speak that.") }
             }
@@ -199,11 +210,12 @@ class SpeechOutput(private val context: Context) {
                         CrashGuard.during(CrashGuard.Risky.LOCAL_VOICE) { LocalSynthesizer(local, files.directory(local)) }
                     }
                     // Kitten drops words that aren't in its dictionary. Where there's a
-                    // phone engine to hand the line to, let it say it properly; where
-                    // there isn't (the Retroid ships with none), saying the rest beats
-                    // saying nothing, as long as the gap gets named.
+                    // phone engine that can actually speak the language, let it say the
+                    // line properly; where there isn't one that can (the Retroid ships
+                    // with no engine at all, and the Find N6's speaks only Chinese),
+                    // saying the rest beats saying nothing, as long as the gap gets named.
                     val unknown = synth.knownWords?.let { SpeechText.unknownWords(prepared, it) }.orEmpty()
-                    if (unknown.isNotEmpty() && hasSystemEngine()) {
+                    if (unknown.isNotEmpty() && systemCanSpeak(language)) {
                         null
                     } else {
                         leftOut = unknown
@@ -245,6 +257,16 @@ class SpeechOutput(private val context: Context) {
         }.getOrDefault(true)
         systemEngines = found
         found
+    }
+
+    /** Whether the phone's own voice can speak [language]; per language, asked once. */
+    private val systemLanguages = mutableMapOf<String, Boolean>()
+
+    private suspend fun systemCanSpeak(language: String): Boolean = systemLanguages.getOrPut(language) {
+        if (!hasSystemEngine()) return@getOrPut false
+        val tts = runCatching { systemTts() }.getOrNull() ?: return@getOrPut false
+        val result = tts.setLanguage(Locale.forLanguageTag(if (language == "yue") "zh-HK" else language))
+        result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
     }
 
     /** The local voice to use for [language], downloading it in the background the first time. */

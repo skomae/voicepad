@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 # part of this distribution's promise: `voicepad --feed` never imports gi.
 [project]
 name = "voicepad-cli"
-version = "0.2.1"
+version = "0.3.1"
 description = "VoicePad's on-device voice-note command line (sherpa-onnx, no window)"
 readme = "README.md"
 requires-python = ">=3.10"
