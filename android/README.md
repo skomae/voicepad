@@ -223,6 +223,14 @@ copied, edited, re-transcribed and rolled back through its revision history.
   it in a loop. The WAV header is checkpointed every ~5 s, so even a recording
   interrupted by a crash or a killed app is repaired and transcribed on the
   next launch.
+- **A model that can't keep up steps down, and says so.** Every transcription is
+  timed against the speech it covered: three finished turns averaging over 1.5×
+  real time switch to a lighter model that still understands every language you
+  speak, e.g. *"Whisper small can't keep up on this phone — switched to
+  SenseVoice."* When nothing lighter still understands them — Parakeet v3 → the
+  English-only v2 for a French speaker — the model is kept rather than quietly
+  transcribing the wrong language, and the live text's **N s behind** marker is
+  what shows the lag.
 - **Play or share** any recording (share sends the WAV plus its transcript,
   e.g. to Drive or email). Deleting asks for confirmation.
 - **Auto-translation to English** (Settings, on by default): the spoken
@@ -316,9 +324,12 @@ arrive, and the caption view headlines only the newest sentence of it.
 
 The sherpa-onnx library (`app/libs/sherpa-onnx-2.0.3.aar`) is downloaded
 automatically from GitHub Releases on the first build, and so are voicepad-core's
-`voicepad-engine`, `voicepad-models` (model downloads that resume) and
+`voicepad-engine`, `voicepad-models` (model downloads that resume),
 `voicepad-recorder` (the microphone: capture, pause and resume, a stalled stream
-rebuilt, file splitting, and a notice when another app takes the microphone).
+rebuilt, file splitting, and a notice when another app takes the microphone) and
+`voicepad-capability` (which speech model reads which languages, the step down to
+a lighter one that never drops a language, the RAM/core tier, and how far behind
+the recogniser is). Each is pinned by SHA-256 in `app/build.gradle.kts`.
 
 ## Releases
 
