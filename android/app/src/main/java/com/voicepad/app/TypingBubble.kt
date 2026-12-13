@@ -132,6 +132,7 @@ object TypingBubble {
     private var onStart: () -> Unit = {}
     private var onSetSeconds: (Int) -> Unit = {}
     private var onToggleBluetooth: () -> Unit = {}
+    private var onConfirm: () -> Unit = {}
 
     val isShowing: Boolean get() = view != null
 
@@ -142,6 +143,7 @@ object TypingBubble {
         onStart: () -> Unit,
         onSetSeconds: (Int) -> Unit,
         onToggleBluetooth: () -> Unit = {},
+        onConfirm: () -> Unit = {},
     ) {
         if (view != null) return
         this.onCut = onCut
@@ -149,6 +151,7 @@ object TypingBubble {
         this.onStart = onStart
         this.onSetSeconds = onSetSeconds
         this.onToggleBluetooth = onToggleBluetooth
+        this.onConfirm = onConfirm
         val app = context.applicationContext
         val lifecycleOwner = OverlayLifecycleOwner().apply { start() }
         owner = lifecycleOwner
@@ -217,6 +220,8 @@ object TypingBubble {
     fun start() = onStart()
     fun setSeconds(seconds: Int) = onSetSeconds(seconds)
     fun toggleBluetooth() = onToggleBluetooth()
+    /** Confirms the note waiting at the confirm gate, as a hum would. */
+    fun confirm() = onConfirm()
 
     /** Drags the bubble by the given pixel delta, clamped to the screen. */
     fun move(dx: Float, dy: Float) {
@@ -342,20 +347,35 @@ private fun StoppedBubble() {
 }
 
 /** Recording with words: the full layout — text, timer, cut and stop. */
-/** A note is waiting for a vocal hum: its text and a yellow timeout bar. */
+/**
+ * A note is waiting for confirmation: its text and a yellow timeout bar. A hum
+ * confirms it, and so does a tap anywhere below the grip (the grip still drags).
+ */
 @Composable
 private fun ConfirmingBubble(ui: TypingBubble.Ui) {
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         DragStrip(ui.level, ui.noAudio)
-        Text(
-            ui.confirmingText.orEmpty().takeLast(90),
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        )
-        TimerBar(ui.confirmWait, Color(0xFFFFC107))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = "Send") { TypingBubble.confirm() },
+        ) {
+            Text(
+                ui.confirmingText.orEmpty().takeLast(90),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+            Text(
+                "Hum or tap to send",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFFFC107),
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            TimerBar(ui.confirmWait, Color(0xFFFFC107))
+        }
     }
 }
 
