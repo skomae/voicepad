@@ -63,9 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.voicepad.app.RecordingController
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.audio.MicMath
 import com.voicepad.app.audio.MicMeter
+import com.voicepad.recorder.AudioRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -179,11 +179,13 @@ internal fun MicLevelsCard(controller: RecordingController, state: RecordingCont
                 when {
                     !state.isRecording -> "The meters run while recording."
                     state.micPaused -> "Mic off."
+                    // Silence here is the other app's doing, not the room's: say so.
+                    state.micBusyReason != null -> state.micBusyReason.orEmpty()
                     r == null -> "Listening…"
                     else -> verdict(r).first
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (state.micBusyReason != null) AMBER else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -233,6 +235,7 @@ private fun MicLevelsScreen(controller: RecordingController, state: RecordingCon
 @Composable
 private fun LiveBadge(state: RecordingController.UiState) {
     val (text, color) = when {
+        state.isRecording && state.micBusyReason != null -> "MIC BUSY" to Color(0xFFFFB300)
         state.isRecording && !state.micPaused -> "● LIVE  16 kHz" to Color(0xFFFF5252)
         state.micPaused -> "MIC OFF" to Color(0xFFFFB300)
         else -> "IDLE" to Color(0xFF8A9099)
@@ -377,6 +380,11 @@ private fun MicLevels(controller: RecordingController, state: RecordingControlle
 
     // ---- Signal health ----
     Section("Signal health") {
+        // Why the meters look dead: another app has the microphone (a call, a recorder).
+        state.micBusyReason?.let { reason ->
+            Text(reason, color = AMBER, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(6.dp))
+        }
         val v = r?.let(::verdict)
         if (v != null) Text(v.first, color = v.second, style = MaterialTheme.typography.titleSmall)
         Spacer(Modifier.height(6.dp))

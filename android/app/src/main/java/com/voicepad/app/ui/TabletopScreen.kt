@@ -223,6 +223,10 @@ private fun TopPane(
             Spacer(Modifier.width(16.dp))
             Text(
                 when {
+                    // Recording, but another app has the microphone (a call, a recorder): the
+                    // meters are dead for a reason the user can act on. The microphone panel
+                    // carries the recorder's full explanation.
+                    state.micBusyReason != null -> "Mic in use elsewhere"
                     showLive -> "Live"
                     // Recording but nothing said yet: say plainly whose text this is.
                     staleNote && note != null -> "Previous note · " +
@@ -232,7 +236,7 @@ private fun TopPane(
                     else -> ""
                 },
                 style = MaterialTheme.typography.labelLarge,
-                color = subtle,
+                color = if (state.micBusyReason != null) PausedAmber else subtle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

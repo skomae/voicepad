@@ -5,11 +5,11 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.ModelPriority
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.transcription.HashedModel
 import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelFolder
 import com.voicepad.models.ModelSource
+import com.voicepad.recorder.AudioRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File

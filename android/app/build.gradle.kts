@@ -72,6 +72,31 @@ val downloadEngine by tasks.registering {
         tmp.renameTo(target)
     }
 }
+// The shared recorder, from voicepad-core's releases (android/recorder): capture,
+// pause/resume, a stalled stream rebuilt, file splitting and mic-contention
+// detection. To try a local build, run ./gradlew :recorder:assembleRelease there.
+val recorderVersion = "0.1.0"
+// The release's SHA-256 (the AAR asset's digest). Change it together with the version.
+val recorderSha256 = "49dafa457bd9484f17612ffa731c669fb7ad58cb57d2f13986d5796e70262660"
+val recorderAar = layout.projectDirectory.file("libs/voicepad-recorder-$recorderVersion.aar")
+
+val downloadRecorder by tasks.registering {
+    description = "Downloads the shared microphone recorder library."
+    val target = recorderAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/recorder-v$recorderVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == recorderSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $recorderSha256." }
+        tmp.renameTo(target)
+    }
+}
+
 // Model downloads that resume, and the check behind a model already in use, from the same
 // releases (android/models there).
 val modelsVersion = "0.2.0"
@@ -161,7 +186,7 @@ val downloadChineseDictionary by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadChineseDictionary) }
+tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadRecorder, downloadChineseDictionary) }
 
 // A missing or renamed asset silently disables the word breakdown (the sheet says
 // "the Chinese dictionary isn't included in this build"), so check the packaged APK
@@ -270,6 +295,7 @@ dependencies {
     implementation(files(sherpaOnnxAar))
     implementation(files(engineAar))
     implementation(files(modelsAar))
+    implementation(files(recorderAar))
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")
