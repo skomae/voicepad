@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
@@ -157,6 +159,10 @@ fun NoteBubble(
     onTypeWith: (String?) -> Unit = {},
     /** Keyboard mode's tap: types the note the way auto-send would; defaults to as dictated. */
     onKeyboardTap: (() -> Unit)? = null,
+    /** Joins this note onto the one above it; null when there is none (or it's archived). */
+    onMergeWithPrevious: (() -> Unit)? = null,
+    /** Splits a merged note back into its two notes; null once that's no longer possible. */
+    onUndoMerge: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var breakdown by remember { mutableStateOf<BreakdownRequest?>(null) }
@@ -359,6 +365,14 @@ fun NoteBubble(
                 MenuItem(if (note.pinned) "Unpin" else "Pin", Icons.Default.PushPin) { menuOpen = false; onTogglePin() }
                 MenuItem("Edit", Icons.Default.Edit) { menuOpen = false; onEdit() }
                 MenuItem("Revision history", Icons.Default.History) { menuOpen = false; onHistory() }
+                if (onMergeWithPrevious != null) {
+                    MenuItem("Merge with previous note", Icons.AutoMirrored.Filled.MergeType, enabled = !working) {
+                        menuOpen = false; onMergeWithPrevious()
+                    }
+                }
+                if (onUndoMerge != null) {
+                    MenuItem("Undo merge", Icons.AutoMirrored.Filled.CallSplit) { menuOpen = false; onUndoMerge() }
+                }
                 if (hasAudio) {
                     MenuItem(if (isPlaying) "Stop playback" else "Play recording", if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow) {
                         menuOpen = false; onPlay()

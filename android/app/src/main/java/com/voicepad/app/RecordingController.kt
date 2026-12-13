@@ -26,6 +26,7 @@ import com.voicepad.app.data.DictionaryStore
 import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteCleanup
+import com.voicepad.app.data.NoteMerge
 import com.voicepad.app.data.ExtractionStatus
 import com.voicepad.app.data.NoteExtraction
 import com.voicepad.app.data.NoteTask
@@ -2722,6 +2723,133 @@ class RecordingController(
             false
         }
     }
+
+    // region Merge with previous note
+
+    private val mergeMutex = Mutex()
+
+    /** Notes that can't be merged right now: recording, finishing, or being polished. */
+    private fun mergeBusy(): Set<String> = busyIds() + finalPass.state.value.polishing
+
+    /**
+     * "Merge with previous note": joins [noteId] onto the note above it, for when
+     * auto-split cut one thought in two. The text becomes one revision (the old
+     * texts stay in the history), the recordings are joined into one WAV, and the
+     * two notes are kept on the merged one so [undoMerge] can split them back.
+     */
+    fun mergeWithPrevious(noteId: String) {
+        scope.launch {
+            mergeMutex.withLock {
+                val notes = store.notes.value
+                val second = notes.firstOrNull { it.id == noteId } ?: return@withLock
+                val busy = mergeBusy()
+                val first = NoteMerge.previousOf(notes, noteId, skip = listOfNotNull(session?.noteId).toSet())
+                    ?: return@withLock toast("There's no earlier note to merge with.")
+                if (first.id in busy || second.id in busy) {
+                    return@withLock toast("Wait until both notes have their text.")
+                }
+                NoteMerge.blocker(first, second)?.let { return@withLock toast(it) }
+
+                val a = store.audioFile(first)?.takeIf { it.exists() }
+                val b = store.audioFile(second)?.takeIf { it.exists() }
+                val joinedName = "merged-${first.id.take(8)}-${System.currentTimeMillis()}.wav"
+                val joined = if (a != null && b != null) {
+                    try {
+                        withContext(Dispatchers.IO) { joinRecordings(a, b, File(store.recordingsDir, joinedName)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        DebugLog.e(TAG, "mergeWithPrevious: couldn't join audio", e)
+                        File(store.recordingsDir, joinedName).delete()
+                        return@withLock toast("Couldn't join the recordings, so the notes were left as they were.")
+                    }
+                } else null
+                val merged = NoteMerge.merged(
+                    first, second,
+                    audioFileName = if (joined != null) joinedName else (a ?: b)?.name,
+                    joinedAudio = joined != null,
+                    splitAtSample = joined,
+                )
+                // Notes before audio: if saving fails the originals are untouched.
+                store.replace(listOf(first.id, second.id), listOf(merged))
+                if (joined != null) {
+                    a?.delete()
+                    b?.delete()
+                }
+                toast("Merged. Hold the note and choose Undo merge to split it again.")
+            }
+        }
+    }
+
+    /**
+     * Joins two recordings into [out]; returns where the second one starts, in
+     * samples. Compressed (.m4a) recordings are decoded first.
+     */
+    private fun joinRecordings(a: File, b: File, out: File): Int {
+        val temps = mutableListOf<File>()
+        fun asWav(f: File): File =
+            if (f.extension == "wav") f
+            else File(context.cacheDir, "${f.nameWithoutExtension}.merge.wav").also {
+                temps += it
+                AudioArchive.decodeToWav(f, it)
+            }
+        try {
+            return WavFile.concat(listOf(asWav(a), asWav(b)), out).first()
+        } finally {
+            temps.forEach { it.delete() }
+        }
+    }
+
+    fun canUndoMerge(note: Note): Boolean = NoteMerge.canUndo(note)
+
+    /** Splits a merged note back into the two notes it was made from, audio included. */
+    fun undoMerge(noteId: String) {
+        scope.launch {
+            mergeMutex.withLock {
+                val note = store.note(noteId) ?: return@withLock
+                if (!NoteMerge.canUndo(note) || noteId in mergeBusy()) {
+                    return@withLock toast("This merge can't be undone any more.")
+                }
+                val record = note.merge ?: return@withLock
+                var (first, second) = NoteMerge.undone(note)
+                val joined = record.audioFileName?.let { File(store.recordingsDir, it) }?.takeIf {
+                    it.exists() && note.audioFileName == record.audioFileName
+                }
+                val written = mutableListOf<File>()
+                if (joined != null && record.splitAtSample != null) {
+                    // Each half goes back under its old name, as WAV (an .m4a original is re-saved uncompressed).
+                    fun wavName(n: Note) = (n.audioFileName?.substringBeforeLast('.') ?: "split-${n.id.take(8)}") + ".wav"
+                    val nameA = wavName(first)
+                    val nameB = wavName(second)
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val at = record.splitAtSample
+                            WavFile.copyRange(joined, 0, at, File(store.recordingsDir, nameA).also { written += it })
+                            WavFile.copyRange(joined, at, Int.MAX_VALUE, File(store.recordingsDir, nameB).also { written += it })
+                        }
+                    } catch (e: CancellationException) {
+                        written.forEach { it.delete() }
+                        throw e
+                    } catch (e: Throwable) {
+                        DebugLog.e(TAG, "undoMerge: couldn't split audio", e)
+                        written.forEach { it.delete() }
+                        return@withLock toast("Couldn't split the recording, so the note was left merged.")
+                    }
+                    first = first.copy(audioFileName = nameA)
+                    second = second.copy(audioFileName = nameB)
+                } else if (record.audioFileName != null || note.audioFileName == null) {
+                    // The joined recording was deleted since: the notes come back without audio.
+                    first = first.copy(audioFileName = null)
+                    second = second.copy(audioFileName = null)
+                }
+                store.replace(listOf(note.id), listOf(first, second))
+                if (written.isNotEmpty()) joined?.delete()
+                toast("Split back into two notes.")
+            }
+        }
+    }
+
+    // endregion
 
     /** Back to the main list (the audio stays compressed). */
     fun unarchive(id: String) = store.update(id) { it.copy(archived = false, archivedAt = null) }

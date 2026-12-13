@@ -80,4 +80,61 @@ object WavFile {
             ((hi shl 8) or lo).toShort() / 32768f
         }
     }
+
+    /**
+     * Writes the audio of [inputs], one after another, into [out] (a new WAV).
+     * Streams in blocks, so long recordings never sit in memory. Written to a
+     * `.part` file first, so a crash never leaves a half-written [out].
+     * Returns each input's length in samples.
+     */
+    fun concat(inputs: List<File>, out: File): List<Int> {
+        val tmp = File(out.path + ".part")
+        val counts = inputs.map { sampleCount(it) }
+        val dataBytes = counts.sumOf { it.toLong() } * 2
+        tmp.outputStream().use { stream ->
+            stream.write(header(dataBytes))
+            val buffer = ByteArray(64 * 1024)
+            inputs.zip(counts).forEach { (input, count) ->
+                RandomAccessFile(input, "r").use { raf ->
+                    raf.seek(HEADER_BYTES.toLong())
+                    var left = count * 2L
+                    while (left > 0) {
+                        val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                        if (n <= 0) break
+                        stream.write(buffer, 0, n)
+                        left -= n
+                    }
+                }
+            }
+            stream.fd.sync()
+        }
+        out.delete()
+        check(tmp.renameTo(out)) { "Could not save the joined recording." }
+        return counts
+    }
+
+    /** Copies samples [from, to) of [source] into [out] as a WAV of their own. */
+    fun copyRange(source: File, from: Int, to: Int, out: File) {
+        val total = sampleCount(source)
+        val lower = from.coerceIn(0, total)
+        val upper = to.coerceIn(lower, total)
+        val tmp = File(out.path + ".part")
+        tmp.outputStream().use { stream ->
+            stream.write(header((upper - lower) * 2L))
+            val buffer = ByteArray(64 * 1024)
+            RandomAccessFile(source, "r").use { raf ->
+                raf.seek(HEADER_BYTES + lower * 2L)
+                var left = (upper - lower) * 2L
+                while (left > 0) {
+                    val n = raf.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (n <= 0) break
+                    stream.write(buffer, 0, n)
+                    left -= n
+                }
+            }
+            stream.fd.sync()
+        }
+        out.delete()
+        check(tmp.renameTo(out)) { "Could not save the recording." }
+    }
 }
