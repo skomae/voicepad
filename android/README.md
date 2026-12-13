@@ -223,14 +223,19 @@ copied, edited, re-transcribed and rolled back through its revision history.
   it in a loop. The WAV header is checkpointed every ~5 s, so even a recording
   interrupted by a crash or a killed app is repaired and transcribed on the
   next launch.
-- **A model that can't keep up steps down, and says so.** Every transcription is
+- **A model that can't keep up asks before stepping down.** Every transcription is
   timed against the speech it covered: three finished turns averaging over 1.5×
-  real time switch to a lighter model that still understands every language you
-  speak, e.g. *"Whisper small can't keep up on this phone — switched to
-  SenseVoice."* When nothing lighter still understands them — Parakeet v3 → the
-  English-only v2 for a French speaker — the model is kept rather than quietly
-  transcribing the wrong language, and the live text's **N s behind** marker is
-  what shows the lag.
+  real time put a question on the record bar — *"Can't keep up — switch to
+  SenseVoice?"* — naming the lighter model that still understands every language you
+  speak, and the switch happens only when you tap **Switch**. The question says what
+  saying yes costs: when that model isn't on the phone yet it says so, size included
+  (*"It downloads ~165 MB first"*), and the mobile-data question still gates the
+  download, so nothing is ever fetched without your OK. Waiting is a real answer —
+  the close button puts the question away, it is not asked again for that model, and
+  the live text's **N s behind** marker is what shows the lag. When nothing lighter
+  still understands what you speak — Parakeet v3 → the English-only v2 for a French
+  speaker — there is no question at all: the model is kept rather than quietly
+  transcribing the wrong language.
 - **Play or share** any recording (share sends the WAV plus its transcript,
   e.g. to Drive or email). Deleting asks for confirmation.
 - **Auto-translation to English** (Settings, on by default): the spoken
