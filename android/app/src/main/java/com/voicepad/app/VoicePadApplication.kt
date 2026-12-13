@@ -7,6 +7,7 @@ import com.voicepad.app.glasses.GlassesController
 import com.voicepad.app.shizuku.ShizukuInput
 import com.voicepad.app.speech.SpeechOutput
 import com.voicepad.app.transcription.MlKitTranslationModels
+import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelFolder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ class VoicePadApplication : Application() {
         CrashLog.install(this)
         CrashGuard.init(this)
         DebugLog.init(this)
+        ModelDownloads.excuseCrashes(this, RecordingController.savedLlmChoice(this))
         ShizukuInput.init(this)
         controller = RecordingController(this, NoteStore(filesDir))
         speech = SpeechOutput(this)

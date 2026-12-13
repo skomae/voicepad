@@ -5,13 +5,13 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.audio.AudioRecorder
+import com.voicepad.app.transcription.HashedModel
+import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelFolder
+import com.voicepad.models.ModelSource
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Turns a stretch of speech into a voice fingerprint (speaker embedding) with
@@ -37,67 +37,46 @@ class SpeakerEmbedder private constructor(private val extractor: SpeakerEmbeddin
     fun release() = extractor.release()
 
     companion object {
-        private const val URL_STRING =
+        private const val PATH = "models/speaker/campplus_zh_en.onnx"
+        val SOURCE = ModelSource(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/" +
-                "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+                "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+            28_281_165, "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+        )
+        val MODEL = HashedModel(PATH, mapOf(PATH to SOURCE.sha256!!))
         const val SIZE_LABEL = "28 MB"
 
         /** Shorter speech gives fingerprints too noisy to trust. */
         val MIN_SAMPLES = AudioRecorder.SAMPLE_RATE
 
-        private fun file(context: Context) = File(context.filesDir, "models/speaker/campplus_zh_en.onnx")
+        private fun file(context: Context) = File(context.filesDir, PATH)
 
         fun isInstalled(context: Context) = file(context).exists()
 
-        /** Downloads the model if needed, then loads it. [progress] reports 0..1. */
-        suspend fun load(context: Context, progress: (Double) -> Unit): SpeakerEmbedder {
+        /**
+         * Downloads the model if needed, then loads it. [progress] reports 0..1. [onDamaged] runs
+         * later, on a background thread, if the file turns out damaged (see [ModelDownloads.load]).
+         */
+        suspend fun load(context: Context, onDamaged: () -> Unit, progress: (Double) -> Unit): SpeakerEmbedder {
             val target = file(context)
-            if (!target.exists()) {
-                val folder = ModelFolder.get(context)
-                val restored = withContext(Dispatchers.IO) { folder.restore("models/speaker/${target.name}", target) }
-                if (!restored) {
-                    download(target, progress)
-                    folder.saveLater("models/speaker/${target.name}", target)
+            val downloads = ModelDownloads.get(context)
+            // Notes and conversation mode may both ask for it.
+            if (!target.exists()) downloads.alone(PATH) {
+                withContext(Dispatchers.IO) {
+                    val folder = ModelFolder.get(context)
+                    if (target.exists() || folder.restore(PATH, target)) return@withContext
+                    val whole = downloads.fetch(SOURCE, target, "Voice model", progress)
+                    downloads.whenWhole(listOf(whole)) { folder.saveLater(PATH, target) }
                 }
             }
             return withContext(Dispatchers.Default) {
-                CrashGuard.during(CrashGuard.Risky.VOICE_ID) { SpeakerEmbedder(
-                    SpeakerEmbeddingExtractor(
-                        config = SpeakerEmbeddingExtractorConfig(model = target.absolutePath, numThreads = 2),
-                    )
-                ) }
-            }
-        }
-
-        private suspend fun download(target: File, progress: (Double) -> Unit) = withContext(Dispatchers.IO) {
-            target.parentFile?.mkdirs()
-            val part = File(target.path + ".part")
-            val connection = URL(URL_STRING).openConnection() as HttpURLConnection
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = 30_000
-            connection.readTimeout = 60_000
-            try {
-                check(connection.responseCode == 200) { "Voice model download failed (HTTP ${connection.responseCode})." }
-                val total = connection.contentLengthLong
-                connection.inputStream.buffered(1 shl 16).use { input ->
-                    part.outputStream().use { output ->
-                        val buffer = ByteArray(1 shl 16)
-                        var done = 0L
-                        while (true) {
-                            ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            done += read
-                            if (total > 0) progress(done.toDouble() / total)
-                        }
-                    }
+                downloads.load(MODEL, onDamaged) {
+                    CrashGuard.during(CrashGuard.Risky.VOICE_ID) { SpeakerEmbedder(
+                        SpeakerEmbeddingExtractor(
+                            config = SpeakerEmbeddingExtractorConfig(model = target.absolutePath, numThreads = 2),
+                        )
+                    ) }
                 }
-                check(total <= 0 || part.length() == total) { "Voice model download was incomplete." }
-                check(part.renameTo(target)) { "Couldn't save the voice model." }
-            } finally {
-                connection.disconnect()
-                part.delete()
             }
         }
     }

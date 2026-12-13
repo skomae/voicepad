@@ -48,7 +48,6 @@ import com.voicepad.app.data.VocabularyCorrector
 import com.voicepad.app.data.withTranscription
 import com.voicepad.app.glasses.GlassesController
 import com.voicepad.app.llm.DeviceSpecs
-import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.llm.LlmAdvice
 import com.voicepad.app.llm.LlmChoice
 import com.voicepad.app.llm.LlmEngine
@@ -62,8 +61,6 @@ import com.voicepad.app.llm.createLlmEngine
 import com.voicepad.app.transcription.AudioLevel
 import com.voicepad.app.transcription.CapabilityDetector
 import com.voicepad.app.transcription.CapabilityTier
-import com.voicepad.app.transcription.CellularDownloads
-import com.voicepad.app.transcription.DownloadGate
 import com.voicepad.app.transcription.AutoEngine
 import com.voicepad.app.transcription.ChunkPlanner
 import com.voicepad.app.transcription.ChunkPlanner.Span
@@ -71,6 +68,7 @@ import com.voicepad.app.transcription.EngineChoice
 import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.LanguageTags
+import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelManager
 import com.voicepad.app.transcription.SherpaEngine
 import com.voicepad.app.transcription.SpeechDetector
@@ -93,6 +91,9 @@ import com.voicepad.app.transmit.createKeyboardSink
 import com.voicepad.app.ui.NoteTapAction
 import com.voicepad.app.ui.SwipeLeftAction
 import com.voicepad.app.ui.ThemeMode
+import com.voicepad.models.DamagedModelException
+import com.voicepad.models.MobileData
+import com.voicepad.models.MobileDataGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -331,7 +332,7 @@ class RecordingController(
         val keyboardSupport: KeyboardSupport = KeyboardSupport.UNKNOWN,
         val transmitError: String? = null,
         /** What to do about model downloads on mobile data. */
-        val cellularDownloads: CellularDownloads = CellularDownloads.ASK,
+        val cellularDownloads: MobileData = MobileData.ASK,
         /** What this phone can carry (see [CapabilityDetector]); the user may override it. */
         val capabilityTier: CapabilityTier = CapabilityTier.FULL,
         /** What the hardware check said, shown next to an override. */
@@ -445,15 +446,21 @@ class RecordingController(
         private const val CONFIRM_TIMEOUT_MS = 5_000L
         /** How often the gate re-checks the mic and the transcript. */
         private const val CONFIRM_POLL_MS = 200L
+
+        /** The LLM the user picked, or the default. */
+        fun savedLlmChoice(context: Context): LlmChoice =
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("llmChoice", null)
+                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B
     }
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val detectedTier = CapabilityDetector.detect(context)
 
     /** Holds big downloads back on mobile data; MainActivity shows its question. */
-    val downloads = DownloadGate(context) { _state.value.cellularDownloads }
+    val downloads = MobileDataGate(context) { _state.value.cellularDownloads }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = AudioRecorder()
+    private val modelDownloads = ModelDownloads.get(context)
     private val models = ModelManager(context)
     /** Qwen3-ASR re-transcribing each finished note before it's copied (Settings > Final pass). */
     val finalPass = FinalPass(context, models, scope, downloads::clear).also { pass ->
@@ -522,14 +529,13 @@ class RecordingController(
             selectedInputKey = prefs.getString("inputDevice", null),
             detectedTier = detectedTier,
             cellularDownloads = prefs.getString("cellularDownloads", null)
-                ?.let { runCatching { CellularDownloads.valueOf(it) }.getOrNull() } ?: CellularDownloads.ASK,
+                ?.let { runCatching { MobileData.valueOf(it) }.getOrNull() } ?: MobileData.ASK,
             capabilityTier = prefs.getString("capabilityTier", null)
                 ?.let { runCatching { CapabilityTier.valueOf(it) }.getOrNull() } ?: detectedTier,
             llmEnabled = prefs.getBoolean("llmEnabled", false),
             rewriteEnabled = prefs.getBoolean("rewriteEnabled", false),
             scanAllNotes = prefs.getBoolean("scanAllNotes", false),
-            llmChoice = prefs.getString("llmChoice", null)
-                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
+            llmChoice = savedLlmChoice(context),
             typePrompt = prefs.getString("typePrompt", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
                 ?: LlmPrompt.DICTATION.instruction,
             typePrompt2 = prefs.getString("typePrompt2", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
@@ -947,18 +953,20 @@ class RecordingController(
         preloadJob = scope.launch {
             val failures = mutableListOf<String>()
             var done = 0
-            for (choice in targets) {
-                _state.update { it.copy(preload = PreloadStatus.Running(done.toDouble() / targets.size, choice.displayName)) }
-                try {
-                    models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
-                        _state.update { it.copy(preload = PreloadStatus.Running((done + p) / targets.size, choice.displayName)) }
+            modelDownloads.together("Speech models") { together ->
+                for (choice in targets) {
+                    _state.update { it.copy(preload = PreloadStatus.Running(done.toDouble() / targets.size, choice.displayName)) }
+                    try {
+                        models.install(choice, { together.clear { downloads.clear(it.displayName, it.sizeMb) } }) { p ->
+                            _state.update { it.copy(preload = PreloadStatus.Running((done + p) / targets.size, choice.displayName)) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failures += "${choice.displayName}: ${e.message ?: e}"
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failures += "${choice.displayName}: ${e.message ?: e}"
+                    done++
                 }
-                done++
             }
             refreshInstalled()
             prefs.edit { putBoolean("setupOffered", true) }
@@ -987,10 +995,12 @@ class RecordingController(
             old?.release()
             val downloading = !models.isInstalled(choice)
             setStatus(EngineStatus.Loading(0.0, downloading))
+            var installed = false
             try {
                 models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
                     scope.launch { if (_state.value.activeEngine == choice) setStatus(EngineStatus.Loading(p, true)) }
                 }
+                installed = true
                 setStatus(EngineStatus.Loading(1.0, false))
                 val loaded = withContext(Dispatchers.Default) { createEngine(choice) }
                 engineMutex.withLock { engine = loaded }
@@ -1000,8 +1010,8 @@ class RecordingController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // A broken download should not stick around.
-                models.discard(choice)
+                // A model that won't load should not stick around; a broken-off download continues next time.
+                if (installed) models.discard(choice)
                 setStatus(EngineStatus.Failed(e.message ?: e.toString()))
             }
         }
@@ -2593,7 +2603,7 @@ class RecordingController(
             _state.update { it.copy(speakerModelStatus = if (downloading) "Downloading the voice model…" else "Loading the voice model…") }
             try {
                 var lastPercent = -1
-                val loaded = SpeakerEmbedder.load(context) { p ->
+                val loaded = SpeakerEmbedder.load(context, ::speakerModelDamaged) { p ->
                     val percent = (p * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
@@ -2608,8 +2618,31 @@ class RecordingController(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DamagedModelException) {
+                speakerModelDamaged()
             } catch (e: Throwable) {
                 _state.update { it.copy(speakerModelStatus = "Couldn't load the voice model: ${e.message ?: e}") }
+            }
+        }
+    }
+
+    private var speakerModelWasDamaged = false
+
+    /** Its file is damaged and already deleted: stop using it and download it again, once. */
+    private fun speakerModelDamaged() {
+        scope.launch {
+            speakerJob?.join()
+            val old = speakerEmbedder
+            speakerEmbedder = null
+            if (old != null) launch { speakerMutex.withLock { old.release() } }
+            if (!_state.value.separateSpeakers) return@launch
+            if (speakerModelWasDamaged) {
+                speakerModelWasDamaged = false
+                _state.update { it.copy(speakerModelStatus = "The voice model's file was damaged again. Try again later.") }
+            } else {
+                speakerModelWasDamaged = true
+                toast("The voice model's file was damaged. Downloading it again.", long = true)
+                ensureSpeakerModel()
             }
         }
     }
@@ -3553,7 +3586,7 @@ class RecordingController(
         }
     }
 
-    fun setCellularDownloads(policy: CellularDownloads) {
+    fun setCellularDownloads(policy: MobileData) {
         prefs.edit { putString("cellularDownloads", policy.name) }
         _state.update { it.copy(cellularDownloads = policy) }
     }
@@ -3611,11 +3644,15 @@ class RecordingController(
                     setLlmStatus(LlmStatus.Loading(p, true))
                 }
                 setLlmStatus(LlmStatus.Loading(1.0, false))
-                val engine = withContext(Dispatchers.Default) { createLlmEngine(
-                        llmModels.file(choice),
-                        context.applicationInfo.nativeLibraryDir,
-                        noThinking = choice.noThinking,
-                    ) }
+                val engine = withContext(Dispatchers.Default) {
+                    modelDownloads.load(choice.model, onDamaged = { llmDamaged(choice) }) {
+                        createLlmEngine(
+                            llmModels.file(choice),
+                            context.applicationInfo.nativeLibraryDir,
+                            noThinking = choice.noThinking,
+                        )
+                    }
+                }
                 llmMutex.withLock {
                     if (isActive) {
                         llm = engine
@@ -3627,13 +3664,31 @@ class RecordingController(
                 setLlmStatus(LlmStatus.Ready)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: LlamaEngine.ModelLoadException) {
-                // Only throw the download away if it isn't a GGUF file at all;
-                // otherwise Retry would re-download hundreds of MB for nothing.
-                if (!llmModels.looksValid(choice)) llmModels.discard(choice)
-                setLlmStatus(LlmStatus.Failed(e.message ?: e.toString()))
+            } catch (_: DamagedModelException) {
+                llmDamaged(choice)
             } catch (e: Throwable) {
                 setLlmStatus(LlmStatus.Failed(e.message ?: e.toString()))
+            }
+        }
+    }
+
+    /** Models whose file was damaged once since the app started, so a bad server isn't asked forever. */
+    private val llmsDamaged = mutableSetOf<LlmChoice>()
+
+    /** [choice]'s file is damaged and already deleted: stop using the model and download it again, once. */
+    private fun llmDamaged(choice: LlmChoice) {
+        scope.launch {
+            llmLoadJob?.join()
+            // Turned off or switched meanwhile: it downloads again when it's next wanted.
+            if (_state.value.llmChoice != choice || _state.value.llmStatus == LlmStatus.Idle) return@launch
+            interpretationCache.clear()
+            if (llmsDamaged.add(choice)) {
+                toast("${choice.shortName}'s file was damaged. Downloading it again.", long = true)
+                loadLlm(force = true)
+            } else {
+                llmsDamaged -= choice
+                releaseLlm()
+                setLlmStatus(LlmStatus.Failed("The model's file was damaged again. Try again later."))
             }
         }
     }

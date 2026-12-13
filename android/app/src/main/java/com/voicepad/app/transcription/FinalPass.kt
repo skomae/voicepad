@@ -7,6 +7,9 @@ import android.os.PowerManager
 import androidx.core.content.edit
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.DebugLog
+import com.voicepad.app.ui.Quiet
+import com.voicepad.models.DamagedModelException
+import com.voicepad.models.MobileDataGate
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -160,7 +163,7 @@ class FinalPass(
     context: Context,
     private val models: ModelManager,
     private val scope: CoroutineScope,
-    /** Returns once a download of this name and size in MB may start (see [DownloadGate]). */
+    /** Returns once a download of this name and size in MB may start (see [MobileDataGate]). */
     private val clearDownload: suspend (String, Int) -> Unit = { _, _ -> },
 ) {
     sealed interface Status {
@@ -284,22 +287,24 @@ class FinalPass(
             val archive = archive
             val downloading = !isInstalled
             var unclaimed: FinalPassEngine? = null
+            var installed = false
             _state.update { it.copy(status = Status.Loading(0.0, downloading)) }
             try {
                 val progress = { p: Double -> _state.update { it.copy(status = Status.Loading(p, true)) } }
                 if (npu) {
                     models.installFiles(
-                        archive, Qwen3NpuEngine.FILES,
+                        archive, Qwen3NpuEngine.FILES, Qwen3AsrEngine.DISPLAY_NAME,
                         beforeNetwork = { clearDownload(Qwen3AsrEngine.DISPLAY_NAME, Qwen3NpuEngine.SIZE_MB) },
                         progress = progress,
                     )
                 } else {
                     models.install(
-                        archive, Qwen3AsrEngine.DOWNLOAD_URL, Qwen3AsrEngine::keep,
+                        archive, Qwen3AsrEngine.SOURCE, Qwen3AsrEngine.DISPLAY_NAME, Qwen3AsrEngine::keep,
                         beforeNetwork = { clearDownload(Qwen3AsrEngine.DISPLAY_NAME, Qwen3AsrEngine.SIZE_MB) },
                         required = Qwen3AsrEngine.REQUIRED, progress = progress,
                     )
                 }
+                installed = true
                 _state.update { it.copy(status = Status.Loading(1.0, false)) }
                 val started = System.nanoTime()
                 // Native loading can't be interrupted, so this may be cancelled (switched off, or
@@ -311,7 +316,11 @@ class FinalPass(
                     engineMutex.withLock {
                         if (!job.isActive) return@withLock
                         val dir = models.directory(archive)
-                        val loaded = if (npu) Qwen3NpuEngine.create(appContext, dir) else Qwen3AsrEngine(dir)
+                        val loaded = if (npu) {
+                            ModelDownloads.get(appContext).load(Qwen3NpuEngine.MODEL, ::npuModelDamaged) { Qwen3NpuEngine.create(appContext, dir) }
+                        } else {
+                            Qwen3AsrEngine(dir)
+                        }
                         if (job.isActive) unclaimed = loaded else loaded.release()
                     }
                 }
@@ -327,16 +336,38 @@ class FinalPass(
                 DebugLog.i(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} loaded on the ${if (npu) "NPU" else "CPU"} in ${seconds(System.nanoTime() - started)}")
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DamagedModelException) {
+                npuModelDamaged()
             } catch (e: Throwable) {
-                // A broken download should not stick around. The NPU's files were checked
-                // as they arrived, so a failure there is the NPU's, not the download's.
-                if (!npu) models.discard(archive)
+                // A model that won't load should not stick around; a broken-off download continues
+                // next time. The NPU's files are checked when loading fails, so here they're whole
+                // and the failure is the NPU's.
+                if (!npu && installed) models.discard(archive)
                 _state.update { it.copy(status = Status.Failed(e.message ?: e.toString())) }
                 DebugLog.w(TAG, "${Qwen3AsrEngine.DISPLAY_NAME} failed to load", e)
             } finally {
                 unclaimed?.let { left ->
                     withContext(NonCancellable + Dispatchers.Default) { engineMutex.withLock { left.release() } }
                 }
+            }
+        }
+    }
+
+    private var npuModelWasDamaged = false
+
+    /** A file is damaged and already deleted: stop using the model and download that file again, once. */
+    private fun npuModelDamaged() {
+        scope.launch {
+            loadJob?.join()
+            if (!onNpu || _state.value.mode == FinalPassMode.OFF) return@launch
+            unload()
+            if (npuModelWasDamaged) {
+                npuModelWasDamaged = false
+                _state.update { it.copy(status = Status.Failed("The model's file was damaged again. Try again later.")) }
+            } else {
+                npuModelWasDamaged = true
+                Quiet.toast(appContext, "The final pass model's file was damaged. Downloading it again.", long = true)
+                prepare()
             }
         }
     }

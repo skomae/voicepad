@@ -23,6 +23,7 @@ import com.voicepad.app.transcription.ChunkPlanner.Span
 import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.SpeechDetector
 import com.voicepad.app.speech.SpeechOutput
+import com.voicepad.models.DamagedModelException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
@@ -936,7 +937,11 @@ class ConversationController(
         val model = embedder
         if (!settings.identifyVoices || model == null) return byLanguage
         val embedding = runCatching {
-            embedMutex.withLock { withContext(Dispatchers.Default) { CrashGuard.during(CrashGuard.Risky.VOICE_ID) { model.embed(audio) } } }
+            embedMutex.withLock {
+                // Released while waiting for the lock: its file was damaged.
+                if (embedder !== model) return@withLock null
+                withContext(Dispatchers.Default) { CrashGuard.during(CrashGuard.Risky.VOICE_ID) { model.embed(audio) } }
+            }
         }.getOrNull()
         if (embedding == null) return lastVoiceFor[language] ?: byLanguage
         return SpeakerRef(SpeakerSource.VOICE, voices.assign(embedding, language)).also { lastVoiceFor[language] = it }
@@ -1141,7 +1146,7 @@ class ConversationController(
             _state.update { it.copy(voiceModel = Readiness.Preparing(if (downloading) 0.0 else null)) }
             try {
                 var lastPercent = -1
-                embedder = SpeakerEmbedder.load(context) { p ->
+                embedder = SpeakerEmbedder.load(context, ::voiceModelDamaged) { p ->
                     val percent = (p * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
@@ -1151,8 +1156,30 @@ class ConversationController(
                 _state.update { it.copy(voiceModel = Readiness.Ready) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DamagedModelException) {
+                voiceModelDamaged()
             } catch (e: Throwable) {
                 _state.update { it.copy(voiceModel = Readiness.Failed(e.message ?: "Couldn't load the voice model.")) }
+            }
+        }
+    }
+
+    private var voiceModelWasDamaged = false
+
+    /** Its file is damaged and already deleted: stop using it and download it again, once. */
+    private fun voiceModelDamaged() {
+        scope.launch {
+            embedderJob?.join()
+            val old = embedder
+            embedder = null
+            if (old != null) launch { embedMutex.withLock { old.release() } }
+            if (voiceModelWasDamaged) {
+                voiceModelWasDamaged = false
+                _state.update { it.copy(voiceModel = Readiness.Failed("The voice model's file was damaged again. Try again later.")) }
+            } else {
+                voiceModelWasDamaged = true
+                showMessage("The voice model's file was damaged. Downloading it again.")
+                if (settings.identifyVoices) ensureVoiceModel()
             }
         }
     }
