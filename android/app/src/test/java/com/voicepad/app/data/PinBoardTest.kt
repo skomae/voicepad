@@ -90,4 +90,52 @@ class PinBoardTest {
             File(dir.path).deleteRecursively()
         }
     }
+
+    private fun withTask(n: Note, done: Boolean = false) = n.copy(
+        extraction = NoteExtraction(
+            revisionId = n.revisions.last().id,
+            status = ExtractionStatus.DONE,
+            items = listOf(NoteTask(kind = TaskKind.TODO, text = "call mum", done = done)),
+        ),
+    )
+
+    @Test
+    fun `board keeps pins apart from the model's suggestions`() {
+        val notes = listOf(
+            note("pin", pinnedAt = 5),
+            withTask(note("old", pinnedAt = null, created = 1)),
+            withTask(note("new", pinnedAt = null, created = 2)),
+            withTask(note("done", pinnedAt = null, created = 3), done = true),
+            note("plain", pinnedAt = null),
+        )
+        val board = PinBoard.board(notes, Sort.MINE, scanAllNotes = true)
+        assertEquals(listOf("pin"), ids(board.pinned))
+        assertEquals(listOf("new", "old"), ids(board.suggested))
+        // Off, or inside a collection, there are no suggestions.
+        assertEquals(emptyList<String>(), ids(PinBoard.board(notes, Sort.MINE, scanAllNotes = false).suggested))
+        assertEquals(emptyList<String>(), ids(PinBoard.board(notes, Sort.MINE, collection = "Work", scanAllNotes = true).suggested))
+    }
+
+    @Test
+    fun `undoing an unpin puts the note back in its place`() {
+        val dir = Files.createTempDirectory("pinboard").toFile()
+        try {
+            val store = NoteStore(dir)
+            store.add(note("a", pinnedAt = 10))
+            store.add(note("b", pinnedAt = 20))
+            store.setPinOrder(listOf("b", "a"))
+            val snap = PinBoard.snapshot(store.notes.value, listOf("a", "missing"))
+            assertEquals(1, snap.size)
+            store.setPinned("a", false)
+            assertEquals(false, store.note("a")!!.pinned)
+            store.restorePins(snap)
+            val a = store.note("a")!!
+            assertEquals(true, a.pinned)
+            assertEquals(10L, a.pinnedAt)
+            assertEquals(1L, a.pinOrder)
+            assertEquals(listOf("b", "a"), ids(PinBoard.pinned(store.notes.value, Sort.MINE)))
+        } finally {
+            File(dir.path).deleteRecursively()
+        }
+    }
 }

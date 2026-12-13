@@ -96,6 +96,12 @@ class NoteStore(baseDir: File) {
         }
     }
 
+    /** Undoes an unpin: the notes go back with their pin time and place in your order. */
+    fun restorePins(snapshots: List<PinBoard.PinSnapshot>) {
+        val byId = snapshots.associateBy { it.id }
+        mutate { list -> list.map { n -> byId[n.id]?.let { PinBoard.restore(n, it) } ?: n } }
+    }
+
     /** Sets or clears (blank) a note's own title. */
     fun setTitle(id: String, title: String?) = update(id) {
         it.copy(title = title?.trim()?.takeIf(String::isNotEmpty))
