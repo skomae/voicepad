@@ -4,6 +4,7 @@ import android.content.Context
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.voicepad.app.CrashGuard
+import com.voicepad.app.ModelPriority
 import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.transcription.HashedModel
 import com.voicepad.app.transcription.ModelDownloads
@@ -28,7 +29,7 @@ class SpeakerEmbedder private constructor(private val extractor: SpeakerEmbeddin
             stream.acceptWaveform(samples, AudioRecorder.SAMPLE_RATE)
             stream.inputFinished()
             if (!extractor.isReady(stream)) return null
-            return extractor.compute(stream)
+            return ModelPriority.run { extractor.compute(stream) }
         } finally {
             stream.release()
         }
@@ -71,11 +72,11 @@ class SpeakerEmbedder private constructor(private val extractor: SpeakerEmbeddin
             }
             return withContext(Dispatchers.Default) {
                 downloads.load(MODEL, onDamaged) {
-                    CrashGuard.during(CrashGuard.Risky.VOICE_ID) { SpeakerEmbedder(
+                    ModelPriority.run { CrashGuard.during(CrashGuard.Risky.VOICE_ID) { SpeakerEmbedder(
                         SpeakerEmbeddingExtractor(
                             config = SpeakerEmbeddingExtractorConfig(model = target.absolutePath, numThreads = 2),
                         )
-                    ) }
+                    ) } }
                 }
             }
         }

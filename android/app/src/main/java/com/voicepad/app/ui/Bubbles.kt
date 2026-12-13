@@ -60,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -106,7 +107,9 @@ import com.voicepad.app.data.TranslationFocus
 import com.voicepad.app.transcription.DeviceRomanizer
 import com.voicepad.app.zh.BreakdownRequest
 import com.voicepad.app.transcription.LanguageTags
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val BubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
 
@@ -532,10 +535,10 @@ internal fun TextWithTranslation(
     val pinyin = remember(text, translation?.romanization, translation?.language) {
         translation?.romanization ?: DeviceRomanizer.mandarinPinyin(text, translation?.language)
     }
-    // Also collapses notes saved before this check existed.
-    if (translation == null || translation.status == TranslationStatus.NOT_NEEDED ||
-        TextSimilarity.nearlySame(translation.english, text)
-    ) {
+    // Also collapses notes saved before this check existed. Remembered: it compares
+    // every word with every word, and the list redraws often.
+    val sameWords = remember(translation?.english, text) { TextSimilarity.nearlySame(translation?.english, text) }
+    if (translation == null || translation.status == TranslationStatus.NOT_NEEDED || sameWords) {
         Column {
             pinyin?.let { PinyinLine(it, color, highlightTerms) }
             CaptionBodyText(text, color, highlightTerms)
@@ -671,8 +674,18 @@ private fun LanguageLabel(name: String, color: Color) {
  */
 @Composable
 internal fun DiffText(original: String, rewritten: String, color: Color, modifier: Modifier = Modifier) {
-    val spans = TextDiff.diff(original, rewritten)
-    if (spans.all { it is DiffSpan.Unchanged }) {
+    // A rewrite redraws on every streamed word, and a long note's diff is too slow
+    // for the main thread there: short ones are worked out on the spot, long ones on
+    // a worker while the last diff (or the plain rewrite) stays on screen.
+    val quick = remember(original, rewritten) {
+        if (TextDiff.isQuick(original, rewritten)) TextDiff.diff(original, rewritten) else null
+    }
+    var slow by remember { mutableStateOf<List<DiffSpan>?>(null) }
+    LaunchedEffect(original, rewritten) {
+        if (quick == null) slow = withContext(Dispatchers.Default) { TextDiff.diff(original, rewritten) }
+    }
+    val spans = quick ?: slow
+    if (spans == null || spans.all { it is DiffSpan.Unchanged }) {
         Text(rewritten, color = color, modifier = modifier)
         return
     }

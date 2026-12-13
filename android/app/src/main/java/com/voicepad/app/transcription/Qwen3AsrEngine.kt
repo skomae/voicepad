@@ -5,6 +5,8 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.voicepad.app.ModelPriority
+import com.voicepad.app.ThreadBudget
 import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.models.ModelSource
 import java.io.File
@@ -34,7 +36,8 @@ class Qwen3AsrEngine(modelDir: File) : FinalPassEngine {
         // in the model folder itself (ModelManager flattens the archive).
         file("vocab.json")
         file("merges.txt")
-        recognizer = OfflineRecognizer(
+        // Its thread pool starts here and keeps this priority.
+        recognizer = ModelPriority.run { OfflineRecognizer(
             assetManager = null,
             config = OfflineRecognizerConfig(
                 // Qwen3-ASR takes 128 mel bins (the others here take 80).
@@ -56,16 +59,18 @@ class Qwen3AsrEngine(modelDir: File) : FinalPassEngine {
                         seed = 42,
                         hotwords = "",
                     ),
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                    numThreads = ThreadBudget.perModel(),
                 ),
             ),
-        )
+        ) }
     }
 
     /** sherpa-onnx has no way to stop a call, and the CPU is busy with the live text. */
     override val stoppable get() = false
 
-    override fun transcribe(samples: FloatArray, stop: AtomicBoolean?): Transcript {
+    override fun transcribe(samples: FloatArray, stop: AtomicBoolean?): Transcript = ModelPriority.run { decode(samples) }
+
+    private fun decode(samples: FloatArray): Transcript {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, AudioRecorder.SAMPLE_RATE)

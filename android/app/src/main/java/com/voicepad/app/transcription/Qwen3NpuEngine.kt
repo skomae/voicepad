@@ -2,6 +2,7 @@ package com.voicepad.app.transcription
 
 import android.content.Context
 import com.voicepad.app.CrashGuard
+import com.voicepad.app.ModelPriority
 import com.voicepad.engine.Qwen3Asr
 import com.voicepad.models.ModelSource
 import java.io.File
@@ -18,7 +19,7 @@ class Qwen3NpuEngine private constructor(private val model: Qwen3Asr) : FinalPas
     override val stoppable get() = true
 
     override fun transcribe(samples: FloatArray, stop: AtomicBoolean?): Transcript {
-        val reply = CrashGuard.during(CrashGuard.Risky.NPU_ASR) { model.transcribe(samples, stop) }
+        val reply = ModelPriority.run { CrashGuard.during(CrashGuard.Risky.NPU_ASR) { model.transcribe(samples, stop) } }
             ?: throw CancellationException("Stopped: more was said.")
         return Transcript(reply.text, reply.language, "${Qwen3AsrEngine.DISPLAY_NAME} (NPU)")
     }
@@ -44,7 +45,7 @@ class Qwen3NpuEngine private constructor(private val model: Qwen3Asr) : FinalPas
 
         fun create(context: Context, modelDir: File): Qwen3NpuEngine {
             check(NpuGate.isSupported(context)) { "This phone's NPU can't run the final pass." }
-            return Qwen3NpuEngine(CrashGuard.during(CrashGuard.Risky.NPU_ASR) { Qwen3Asr.load(context, modelDir) })
+            return Qwen3NpuEngine(ModelPriority.run { CrashGuard.during(CrashGuard.Risky.NPU_ASR) { Qwen3Asr.load(context, modelDir) } })
         }
     }
 }

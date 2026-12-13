@@ -99,6 +99,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -993,7 +994,8 @@ class RecordingController(
         loadJob?.cancel()
         loadJob = scope.launch {
             val old = engineMutex.withLock { engine.also { engine = null } }
-            old?.release()
+            // Freeing a model can take a while; never on the main thread.
+            if (old != null) releaseOffMain(old::release)
             val downloading = !models.isInstalled(choice)
             setStatus(EngineStatus.Loading(0.0, downloading))
             var installed = false
@@ -3765,7 +3767,7 @@ class RecordingController(
             // A cancelled load may still be inside native code; let it finish
             // so two models are never loading (and resident) at once.
             previous?.join()
-            llmMutex.withLock { llm?.release(); llm = null }
+            llmMutex.withLock { llm?.let { releaseOffMain(it::release) }; llm = null }
             setLlmStatus(LlmStatus.Loading(0.0, !llmModels.isInstalled(choice)))
             try {
                 llmModels.install(choice, { downloads.clear(choice.displayName, choice.downloadSizeMb) }) { p ->
@@ -3785,7 +3787,7 @@ class RecordingController(
                     if (isActive) {
                         llm = engine
                     } else {
-                        engine.release()
+                        releaseOffMain(engine::release)
                     }
                 }
                 ensureActive()
@@ -3828,9 +3830,16 @@ class RecordingController(
         setLlmStatus(LlmStatus.Idle)
         scope.launch {
             job?.join()
-            llmMutex.withLock { llm?.release(); llm = null }
+            llmMutex.withLock { llm?.let { releaseOffMain(it::release) }; llm = null }
         }
     }
+
+    /**
+     * Frees a model on a worker thread: unmapping a large one can take long enough
+     * to freeze the screen. Finishes even if the caller is cancelled meanwhile.
+     */
+    private suspend fun releaseOffMain(release: () -> Unit) =
+        withContext(NonCancellable + Dispatchers.Default) { release() }
 
     private fun setLlmStatus(status: LlmStatus) = _state.update { it.copy(llmStatus = status) }
 
