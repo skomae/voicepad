@@ -1,23 +1,6 @@
-# Hexagon NPU files
+# The final pass on the NPU
 
-The final pass can run Qwen3-ASR on a Snapdragon's neural processor (see `NpuGate.kt`, `Qwen3NpuEngine.kt` and `npu_asr_jni.cpp`). That takes two prebuilt files, both compiled from the same llama.cpp 1.0.0 source the app downloads (`ggml/src/ggml-hexagon`):
-
-| File | Runs on | sha256 |
-|---|---|---|
-| `hexagon/arm64-v8a/libggml-hexagon.so` | the phone's CPU: ggml's NPU backend | `233d45bc9814feb03a8b2f4e7f74ef8b9cf050d0b55bbc5ce42bef0aa74caebf` |
-| `src/main/assets/hexagon/libggml-htp-v81.so` | the NPU itself (v81) | `fb8e4d0c4a677334a4f54257094f1dc1b097b6b8619c86a57db83c730d970e69` |
-
-They're prebuilt because they need Qualcomm's Hexagon toolchain, which only comes in a Linux container. `rebuild.sh` makes them again (it hasn't been run from this repo yet). The first one is committed without its debug information, as the app build would strip it anyway (9 MB to 1 MB).
-
-**Rebuild both whenever llama.cpp is updated.** ggml's internal structures are shared between these files and the app. `npu_asr_jni.cpp` refuses a backend whose API version differs, but that doesn't catch every change.
-
-## Why so few phones
-
-This backend closes the app instead of falling back when something is wrong, so `NpuGate` allows only chips it was tested on. To add one: run the final pass on it, then add its name to `NpuGate.CHIPS`. A chip with another NPU generation also needs that generation's `libggml-htp-vNN.so`.
-
-## The one operation kept off the NPU
-
-`GGML_HEXAGON_OPFILTER=REPEAT`: without it, Qwen3-ASR's audio encoder aborts on the Find N6. With only that operation on the CPU, clips from 0.3 to 60 seconds, silence and noise all ran.
+On phones `NpuGate` allows (today: the Snapdragon SM8850, tested on the OPPO Find N6) the final pass can run Qwen3-ASR on the neural processor. The model code comes from [voicepad-core's `android/engine`](https://github.com/skomae/voicepad-core/tree/main/android/engine); this app decides when to run it and whether to trust the result.
 
 ## Measured on the Find N6 (inside the NPU test app, 2026-12-12, battery 31-34 C)
 

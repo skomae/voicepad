@@ -1,4 +1,5 @@
 import java.net.URI
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipFile
@@ -47,28 +48,28 @@ val downloadSileroVad by tasks.registering {
         tmp.renameTo(target)
     }
 }
-// llama.cpp source for the on-device LLM engine; fetched once and kept out of
-// git (like the sherpa-onnx AAR and Silero VAD above).
-val llamaCppVersion = "1.0.0"
-val llamaCppDir = layout.projectDirectory.dir("cpp/llama.cpp")
+// llama.cpp and the Snapdragon NPU engine, from voicepad-core's releases
+// (https://github.com/skomae/voicepad-core, android/engine). To try a local build, run
+// ./gradlew :engine:assembleRelease there and put the AAR at this path.
+val engineVersion = "0.1.0"
+// The release's SHA-256, from the .sha256 file beside it. Change it together with the version.
+val engineSha256 = "fca1ce0818c48bbbf7e07ac83820ab374300ca31e232a58b9d4d0b811aaba5ad"
+val engineAar = layout.projectDirectory.file("libs/voicepad-engine-$engineVersion.aar")
 
-val downloadLlamaCpp by tasks.registering {
-    description = "Downloads the llama.cpp source used by the on-device LLM engine."
-    val marker = llamaCppDir.file(".complete")
-    outputs.file(marker)
-    onlyIf { !marker.asFile.exists() }
+val downloadEngine by tasks.registering {
+    description = "Downloads the shared on-device model library."
+    val target = engineAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
     doLast {
-        val url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/v$llamaCppVersion.tar.gz"
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/engine-v$engineVersion/${target.name}"
         logger.lifecycle("Downloading $url")
-        llamaCppDir.asFile.mkdirs()
-        val tmp = File(llamaCppDir.asFile, "llama.cpp.tar.gz")
+        val tmp = File(target.path + ".part")
         URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-        val tar = ProcessBuilder(
-            "tar", "-xzf", tmp.absolutePath, "-C", llamaCppDir.asFile.absolutePath, "--strip-components=1",
-        ).inheritIO().start()
-        check(tar.waitFor() == 0) { "Extracting llama.cpp failed." }
-        tmp.delete()
-        marker.asFile.writeText(llamaCppVersion)
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == engineSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $engineSha256." }
+        tmp.renameTo(target)
     }
 }
 // Chinese–English dictionary for the word breakdown, bundled as an asset so
@@ -137,7 +138,7 @@ val downloadChineseDictionary by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadLlamaCpp, downloadChineseDictionary) }
+tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadChineseDictionary) }
 
 // A missing or renamed asset silently disables the word breakdown (the sheet says
 // "the Chinese dictionary isn't included in this build"), so check the packaged APK
@@ -170,7 +171,6 @@ val keystorePath: String? = System.getenv("VOICEPAD_KEYSTORE_PATH")
 android {
     namespace = "com.voicepad.app"
     compileSdk = 36
-    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.voicepad.app"
@@ -178,25 +178,6 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("VOICEPAD_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VOICEPAD_VERSION_NAME") ?: "0.1.0"
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DBUILD_SHARED_LIBS=ON",
-                    "-DLLAMA_BUILD_APP=OFF",
-                    "-DLLAMA_BUILD_COMMON=ON",
-                    // Audio input for llama.cpp models: Qwen3-ASR on the NPU.
-                    "-DLLAMA_BUILD_MTMD=ON",
-                    "-DLLAMA_OPENSSL=OFF",
-                    "-DGGML_NATIVE=OFF",
-                    "-DGGML_BACKEND_DL=ON",
-                    "-DGGML_CPU_ALL_VARIANTS=ON",
-                    "-DGGML_LLAMAFILE=OFF",
-                    "-DLLAMA_CPP_DIR=${llamaCppDir.asFile.absolutePath}",
-                )
-            }
-        }
     }
 
     signingConfigs {
@@ -250,16 +231,6 @@ android {
         buildConfig = true
     }
 
-    // Qualcomm Hexagon NPU backend, prebuilt (see hexagon/README.md).
-    sourceSets["main"].jniLibs.srcDir("hexagon")
-
-    externalNativeBuild {
-        cmake {
-            path("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     packaging {
         // Extract native libraries to nativeLibraryDir: llama.cpp loads its CPU
         // backend variants from there at runtime (GGML_BACKEND_DL), the same
@@ -274,6 +245,7 @@ kotlin {
 
 dependencies {
     implementation(files(sherpaOnnxAar))
+    implementation(files(engineAar))
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")
