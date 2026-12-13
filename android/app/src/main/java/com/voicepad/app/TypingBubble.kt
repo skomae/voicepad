@@ -55,8 +55,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -81,7 +84,8 @@ import kotlin.math.roundToInt
  * stop; holding the cut and dragging picks the split-silence seconds. When
  * recording stops, Always keeps a small "tap to record" pill; While recording
  * removes the capsule. Tap the text to return to the app in its live editor;
- * drag the grip to move it. Needs "Display over other apps".
+ * drag the grip to move it. A Large size draws it wider, with bigger text and
+ * more lines. Needs "Display over other apps".
  */
 object TypingBubble {
 
@@ -105,6 +109,8 @@ object TypingBubble {
         val translation: String? = null,
         /** Annotate the text's Chinese characters with inline pinyin, e.g. 汉hàn. */
         val pinyin: Boolean = false,
+        /** The Large widget size: wider, bigger text, more lines (see [BubbleLook]). */
+        val large: Boolean = false,
         /** 1 = the split wait just started, 0 = it's due now; null = no timer running. */
         val splitWait: Float? = null,
         val level: Float = 0f,
@@ -190,6 +196,7 @@ object TypingBubble {
         text: String,
         translation: String? = null,
         pinyin: Boolean = false,
+        large: Boolean = false,
         splitWait: Float?,
         level: Float,
         splitSeconds: Int,
@@ -204,6 +211,7 @@ object TypingBubble {
             text = text,
             translation = translation,
             pinyin = pinyin,
+            large = large,
             splitWait = splitWait,
             level = level.coerceIn(0f, 1f),
             splitSeconds = splitSeconds,
@@ -265,6 +273,50 @@ object TypingBubble {
     }
 }
 
+/**
+ * The widget's size-dependent measures. Each text shows a tail of [tailChars]:
+ * maxLines truncates from the end, so the tail must fit in [maxLines] or the
+ * newest words would be the ones cut off.
+ */
+private data class BubbleLook(
+    val maxWidth: Dp,
+    val text: TextStyle,
+    val maxLines: Int,
+    val tailChars: Int,
+    val translation: TextStyle,
+    val translationLines: Int,
+    val translationTail: Int,
+    val label: TextStyle,
+)
+
+@Composable
+private fun bubbleLook(large: Boolean): BubbleLook {
+    val type = MaterialTheme.typography
+    return if (large) {
+        BubbleLook(
+            maxWidth = 340.dp,
+            text = type.bodyLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+            maxLines = 7,
+            tailChars = 180,
+            translation = type.bodyLarge.copy(fontSize = 16.sp, lineHeight = 21.sp),
+            translationLines = 4,
+            translationTail = 130,
+            label = type.labelLarge,
+        )
+    } else {
+        BubbleLook(
+            maxWidth = 200.dp,
+            text = type.bodyMedium,
+            maxLines = 3,
+            tailChars = 90,
+            translation = type.labelSmall,
+            translationLines = 3,
+            translationTail = 90,
+            label = type.labelMedium,
+        )
+    }
+}
+
 /** How long the last text stays after the live text goes blank, before the bubble shrinks back to the pill. */
 private const val TEXT_LINGER_MS = 1200L
 
@@ -293,12 +345,12 @@ private fun Bubble(ui: TypingBubble.Ui) {
         contentColor = Color.White,
         shadowElevation = 8.dp,
         modifier = Modifier
-            .widthIn(max = 200.dp)
+            .widthIn(max = bubbleLook(ui.large).maxWidth)
             .animateContentSize(animationSpec = tween(GROW_MS)),
     ) {
         when {
             ui.confirmingText != null -> ConfirmingBubble(ui)
-            !ui.recording -> StoppedBubble()
+            !ui.recording -> StoppedBubble(ui.large)
             !hasText -> CompactBubble(ui.level, ui.noAudio)
             else -> ExpandedBubble(displayText, ui)
         }
@@ -307,7 +359,7 @@ private fun Bubble(ui: TypingBubble.Ui) {
 
 /** Recording stopped: a small pill that restarts recording on tap. */
 @Composable
-private fun StoppedBubble() {
+private fun StoppedBubble(large: Boolean) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -339,7 +391,7 @@ private fun StoppedBubble() {
             Spacer(Modifier.width(6.dp))
             Text(
                 "Tap to record",
-                style = MaterialTheme.typography.labelMedium,
+                style = bubbleLook(large).label,
                 color = Color.White.copy(alpha = 0.7f),
             )
         }
@@ -353,6 +405,7 @@ private fun StoppedBubble() {
  */
 @Composable
 private fun ConfirmingBubble(ui: TypingBubble.Ui) {
+    val look = bubbleLook(ui.large)
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
         DragStrip(ui.level, ui.noAudio)
         Column(
@@ -361,10 +414,10 @@ private fun ConfirmingBubble(ui: TypingBubble.Ui) {
                 .clickable(onClickLabel = "Send") { TypingBubble.confirm() },
         ) {
             Text(
-                ui.confirmingText.orEmpty().takeLast(90),
-                style = MaterialTheme.typography.bodyMedium,
+                ui.confirmingText.orEmpty().takeLast(look.tailChars),
+                style = look.text,
                 color = Color.White,
-                maxLines = 3,
+                maxLines = look.maxLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             )
@@ -381,6 +434,7 @@ private fun ConfirmingBubble(ui: TypingBubble.Ui) {
 
 @Composable
 private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
+    val look = bubbleLook(ui.large)
     var selecting by remember { mutableStateOf(false) }
     var seconds by remember { mutableFloatStateOf(ui.splitSeconds.toFloat()) }
     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -389,7 +443,7 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
         if (selecting) {
             Text(
                 "Split after ${seconds.roundToInt()} s of silence",
-                style = MaterialTheme.typography.bodyMedium,
+                style = look.text,
                 color = Color(0xFFFF5A5A),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             )
@@ -402,8 +456,8 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             // Under it, when there is one, the translation: a second, smaller line.
             val translation = ui.translation?.takeIf { it.isNotBlank() }
             // The tail with inline pinyin when the setting is on; Chinese-free text is unchanged.
-            val shown = remember(text, ui.pinyin) {
-                val tail = text.takeLast(90)
+            val shown = remember(text, ui.pinyin, look.tailChars) {
+                val tail = text.takeLast(look.tailChars)
                 if (ui.pinyin) DeviceRomanizer.inlinePinyin(tail) ?: tail else tail
             }
             Column(
@@ -414,19 +468,19 @@ private fun ExpandedBubble(text: String, ui: TypingBubble.Ui) {
             ) {
                 Text(
                     shown,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = look.text,
                     color = Color.White,
-                    maxLines = 3,
+                    maxLines = look.maxLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (translation != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        translation.takeLast(90),
-                        style = MaterialTheme.typography.labelSmall,
+                        translation.takeLast(look.translationTail),
+                        style = look.translation,
                         color = Color.White.copy(alpha = 0.66f),
-                        maxLines = 3,
+                        maxLines = look.translationLines,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(),
                     )

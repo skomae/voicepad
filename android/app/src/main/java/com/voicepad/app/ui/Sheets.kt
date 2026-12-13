@@ -905,6 +905,16 @@ fun SettingsSheet(
                         WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
                     }
                 }
+                if (shown(SettingsTab.SENDING, "Widget size", "widget", "bubble", "large", "bigger", "text size", "font")) {
+                    Column {
+                        SettingTitle(
+                            "Widget size",
+                            info = "Large draws the floating widget wider, with bigger text and more lines, " +
+                                "so more of the live text and its translation stay readable at a glance.",
+                        )
+                        WidgetSizeChooser(state.widgetSize, onSelect = controller::setWidgetSize)
+                    }
+                }
                 if (shown(SettingsTab.SENDING, "pinyin", "Pinyin with characters", "romanization", "hanyu")) {
                     SwitchSetting(
                         "Pinyin with characters", state.widgetPinyin, controller::setWidgetPinyin,
