@@ -920,11 +920,11 @@ fun SettingsSheet(
                         AutoSendChooser(state.autoSend, onSelect = controller::setAutoSend)
                     }
                 }
-                if (shown(SettingsTab.SENDING, "Confirm sends by voice", "hum", "uh huh", "vocal", "confirm")) {
+                if (shown(SettingsTab.SENDING, "Confirm sends by voice", "hum", "uh huh", "vocal", "confirm", "tap")) {
                     SwitchSetting(
                         "Confirm sends by voice", state.confirmSendsByVoice, controller::setConfirmSendsByVoice,
-                        summary = "Say “uh huh” to send a finished note.",
-                        info = "After a recording finishes, wait a moment: say “uh huh” (a hum) to send it, " +
+                        summary = "Say “uh huh”, or tap the bubble, to send a finished note.",
+                        info = "After a recording finishes, wait a moment: say “uh huh” (a hum) or tap the floating bubble to send it, " +
                             "or nothing to leave it. Replaces auto send while on.",
                     )
                 }

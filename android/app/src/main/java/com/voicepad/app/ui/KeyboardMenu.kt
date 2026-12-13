@@ -145,7 +145,7 @@ fun KeyboardMenu(
                 Column(Modifier.weight(1f)) {
                     Text("Confirm sends by voice")
                     Text(
-                        "Hum to send",
+                        "Hum or tap to send",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

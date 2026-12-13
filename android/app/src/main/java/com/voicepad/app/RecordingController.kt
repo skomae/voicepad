@@ -629,6 +629,8 @@ class RecordingController(
     private var humFeedUpTo = 0
     /** Recording position when the confirm gate armed; its audio is discarded on resolve. */
     private var confirmArmPos = 0
+    /** The note the confirm gate is holding, so a tap can send it (see [confirmByTap]). */
+    private var confirmNoteId: String? = null
     /** Hears a hum while recording, to snip the note early (see [maybeSnipOnHum]). */
     private val liveHumDetector = HumDetector()
     private var liveHumCarry = ShortArray(0)
@@ -1860,6 +1862,7 @@ class RecordingController(
             onStart = ::start,
             onSetSeconds = ::setCustomSilence,
             onToggleBluetooth = ::toggleTypingDestination,
+            onConfirm = ::confirmByTap,
         )
         if (bubbleLevelJob?.isActive == true) return
         var lastTransmit = _state.value.transmitStatus
@@ -3356,6 +3359,7 @@ class RecordingController(
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
         confirmArmPos = recorder.sampleCount
+        confirmNoteId = noteId
         _state.update {
             it.copy(
                 confirmingText = store.note(noteId)?.currentText?.takeIf { t -> t.isNotBlank() },
@@ -3363,11 +3367,12 @@ class RecordingController(
             )
         }
         DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
-        toast("Say \u201cmm hmm\u201d to send")
+        toast("Say \u201cmm hmm\u201d or tap to send")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
                                 if (feedHumFromRecorder()) {
+                    confirmNoteId = null
                     clearConfirmingState()
                     discardGateAudio(confirmArmPos)
                     DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
@@ -3376,16 +3381,34 @@ class RecordingController(
                 }
                 delay(CONFIRM_POLL_MS)
             }
+            confirmNoteId = null
             clearConfirmingState()
             discardGateAudio(confirmArmPos)
             DebugLog.i(TAG, "vocalConfirm: timed out for $noteId (no hum)")
         }
     }
 
+    /**
+     * A tap on the waiting bubble: sends the held note exactly as a hum would.
+     * Does nothing once the gate has resolved (sent, timed out or cancelled).
+     */
+    fun confirmByTap() {
+        val noteId = confirmNoteId ?: return
+        if (confirmJob?.isActive != true) return
+        confirmJob?.cancel()
+        confirmJob = null
+        confirmNoteId = null
+        clearConfirmingState()
+        discardGateAudio(confirmArmPos)
+        DebugLog.i(TAG, "vocalConfirm: tapped -> send $noteId")
+        copyWhenDone(noteId)
+    }
+
     /** Stops the gate without sending or editing. */
     private fun cancelConfirmation() {
         confirmJob?.cancel()
         confirmJob = null
+        confirmNoteId = null
         clearConfirmingState()
     }
 
