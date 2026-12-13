@@ -1161,8 +1161,8 @@ class RecordingController(
                 delay(TICK_MS)
                 val current = session ?: continue
                 when {
-                    // Live text was given up for this note: keep its memory bounded.
-                    current.recordOnly -> freeCommittedAudio()
+                    // Live text was given up for this note; its audio goes to disk only.
+                    current.recordOnly -> Unit
                     engineReady -> processLive(current)
                     else -> feedDetector(current, recorder.sampleCount, final = false)
                 }
@@ -1170,6 +1170,8 @@ class RecordingController(
                 considerEarlyPass(current)
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
+                // Not only after a commit: in a long silence there is none, and memory would grow.
+                freeCommittedAudio()
             }
         }
     }
@@ -1735,6 +1737,9 @@ class RecordingController(
                 found.lastOrNull()?.let { s.lastVoiceAt = maxOf(s.lastVoiceAt ?: 0, it.end) }
                 s.detectedUpTo = now
                 if (vad.inSpeech) s.lastVoiceAt = now else s.quietAt = now
+                s.committedUpTo = Backlog.settledUpTo(
+                    s.committedUpTo, now, idle = !vad.inSpeech && s.pending.isEmpty(), AudioRecorder.SAMPLE_RATE,
+                )
             }
             if (final) s.pending += vad.flush().map { Span(it.start + s.origin, minOf(it.end + s.origin, now)) }
         } else {
@@ -2047,10 +2052,13 @@ class RecordingController(
         if (s.recordOnly) return
         // Never splits a note that's open in the live editor.
         if (s.noteId == _state.value.liveEditNoteId) return
+        // A model call may have just taken seconds: hear what was said meanwhile first, or
+        // that time counts as silence and the note splits mid-sentence.
+        feedDetector(s, recorder.sampleCount, final = false)
         val speaking = s.detector?.inSpeech ?: true
         if (_state.value.autoSplit.shouldSplit(
                 s.origin,
-                recorder.sampleCount,
+                s.detectedUpTo,
                 speaking,
                 s.lastVoiceAt,
                 AudioRecorder.SAMPLE_RATE,
@@ -2068,7 +2076,7 @@ class RecordingController(
      */
     private fun publishBacklog(s: LiveSession) {
         val now = s.end ?: recorder.sampleCount
-        val behind = Backlog.behindSeconds(now, s.pending.firstOrNull()?.start, AudioRecorder.SAMPLE_RATE)
+        val behind = Backlog.behindSeconds(now, s.pending.firstOrNull()?.end, AudioRecorder.SAMPLE_RATE)
         if (behind != _state.value.behindSeconds) _state.update { it.copy(behindSeconds = behind) }
     }
 
