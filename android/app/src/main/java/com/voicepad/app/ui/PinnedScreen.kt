@@ -119,6 +119,8 @@ fun PinnedScreen(
     /** With the scan-all-notes setting on, unpinned notes the model found open
      *  tasks in join the board too. */
     scanAllNotes: Boolean = false,
+    /** The task reader's state and controls; null hides the activity strip. */
+    scan: TaskScanUi? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -135,6 +137,7 @@ fun PinnedScreen(
         var fileIds by remember { mutableStateOf<Set<String>?>(null) }
         var editCollection by remember { mutableStateOf<String?>(null) }
         var sortMenu by remember { mutableStateOf(false) }
+        var activityOpen by remember { mutableStateOf(false) }
 
         val collections = remember(notes) { PinBoard.collections(notes) }
         // A collection whose last note left it is gone: fall back to All.
@@ -259,6 +262,14 @@ fun PinnedScreen(
             snackbarHost = { SnackbarHost(pinUndo.host) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
+                if (scan != null && !selecting) {
+                    TaskScanStrip(
+                        notes = notes,
+                        scan = scan,
+                        onOpen = { activityOpen = true },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    )
+                }
                 if (collections.isNotEmpty()) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -372,6 +383,7 @@ fun PinnedScreen(
             }
         }
 
+        if (activityOpen && scan != null) TaskActivitySheet(notes, scan) { activityOpen = false }
         openId?.let { id ->
             val note = notes.firstOrNull { it.id == id }
             if (note == null) {

@@ -117,6 +117,7 @@ import com.voicepad.app.data.NoteWindow
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.voicepad.app.RecordingController
+import com.voicepad.app.RecordingController.LlmStatus
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.conversation.ConversationController
@@ -141,6 +142,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var showArchive by remember { mutableStateOf(false) }
     var showPinned by remember { mutableStateOf(false) }
+    var showUnderTheHood by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -649,6 +651,30 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             onDismiss = { showPinned = false },
             noteContent = { note, togglePin -> Bubble(note, onTogglePin = togglePin) },
             scanAllNotes = state.scanAllNotes,
+            scan = TaskScanUi(
+                state = state.taskScan,
+                modelOn = state.llmEnabled,
+                modelLine = state.llmChoice.displayName + " · " + when (val l = state.llmStatus) {
+                    is LlmStatus.Ready -> "loaded"
+                    is LlmStatus.Loading -> if (l.downloading) "downloading %.0f%%".format(l.progress * 100) else "loading %.0f%%".format(l.progress * 100)
+                    is LlmStatus.Failed -> "couldn't load: ${l.message}"
+                    LlmStatus.Idle -> "not loaded yet (loads when there's a note to read)"
+                },
+                readsAllNotes = state.scanAllNotes,
+                threads = com.voicepad.app.ThreadBudget.perModel(),
+                cores = com.voicepad.app.ThreadBudget.cores,
+                alsoBusy = buildList {
+                    if (state.isRecording) add("Recording: ${state.activeEngine.shortName} is transcribing live, and task reading waits.")
+                    val polishing = finalPassState.polishing.size
+                    if (polishing > 0) add("The final pass is polishing $polishing ${if (polishing == 1) "note" else "notes"}.")
+                    val waiting = notes.count { it.needsTranscription && !it.archived }
+                    if (waiting > 0) add("$waiting ${if (waiting == 1) "recording is" else "recordings are"} waiting to be transcribed.")
+                    if (state.llmStatus is LlmStatus.Loading) add("Loading the on-device model into memory.")
+                },
+                scanAll = controller::scanAllNow,
+                stop = controller::stopScan,
+                openUnderTheHood = { showUnderTheHood = true },
+            ),
             tasks = TaskActions(
                 find = controller::findTasks,
                 setDone = controller::setTaskDone,
@@ -657,6 +683,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             ),
         )
     }
+    if (showUnderTheHood) UnderTheHoodScreen(controller, state) { showUnderTheHood = false }
     if (showArchive) {
         ModalBottomSheet(onDismissRequest = { showArchive = false }) {
             Text(

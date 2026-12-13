@@ -127,11 +127,12 @@ object TaskSignals {
     }
 
     /**
-     * The next note to read for tasks, or null when none needs it: untried
-     * (not in [tried]) and passing [Note.needsExtraction]. Notes that sound
-     * like commands first, then newest first.
+     * Every note still to read for tasks, in the order the model takes them:
+     * untried (not in [tried]) and passing [Note.needsExtraction]. Notes that
+     * sound like commands first, then newest first. A manual "scan all" walks
+     * the same queue with [includeUnpinned].
      */
-    fun nextToScan(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): Note? =
+    fun queue(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): List<Note> =
         notes.filter {
             (it.id + ":" + it.revisions.lastOrNull()?.id) !in tried &&
                 it.needsExtraction(maxAttempts, includeUnpinned) &&
@@ -144,5 +145,17 @@ object TaskSignals {
                     .thenByDescending { hasLooseCue(it.currentText) }
                     .thenByDescending { it.createdAt },
             )
-            .firstOrNull()
+
+    /** The next note to read for tasks, or null when none needs it (the head of [queue]). */
+    fun nextToScan(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): Note? =
+        queue(notes, tried, maxAttempts, includeUnpinned).firstOrNull()
+
+    /** Why [text] sits where it does in the queue, in words for the activity view. */
+    fun reason(text: String): String {
+        val lower = text.lowercase()
+        strongPhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "says “$it”" }
+        commandPhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "mentions “$it”" }
+        loosePhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "has “$it” in it" }
+        return "newest first"
+    }
 }

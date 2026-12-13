@@ -386,6 +386,8 @@ class RecordingController(
         val rewriteEnabled: Boolean = false,
         /** Whether task extraction reads every finished note, not just pinned ones. */
         val scanAllNotes: Boolean = false,
+        /** What the task reader is doing right now, for the pinned screen's activity view. */
+        val taskScan: com.voicepad.app.tasks.TaskScanState = com.voicepad.app.tasks.TaskScanState(),
         val llmStatus: LlmStatus = LlmStatus.Idle,
         val llmChoice: LlmChoice = LlmChoice.LFM2_5_1_2B,
         /** Instruction the LLM follows before typing (a preset or the user's own). */
@@ -4273,20 +4275,89 @@ class RecordingController(
      * again.
      */
     private fun processExtractions() {
-        if (!_state.value.llmEnabled || extractJob?.isActive == true) return
+        if (!_state.value.llmEnabled) {
+            if (_state.value.taskScan.manual) updateScan { it.copy(manual = false, paused = "The on-device model is off.") }
+            return
+        }
+        if (extractJob?.isActive == true) return
         extractJob = scope.launch {
-            while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
+            updateScan { it.copy(paused = null, readThisRun = 0) }
+            while (true) {
+                val s = _state.value
+                val held = when {
+                    !s.llmEnabled -> "The on-device model is off."
+                    s.isRecording -> "Paused while you record: the microphone comes first."
+                    conversationActive -> "Paused during a conversation: listening comes first."
+                    else -> null
+                }
+                if (held != null) {
+                    // Only worth saying when there's something left to read.
+                    val left = TaskSignals.nextToScan(store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual) != null
+                    updateScan { it.copy(paused = if (left) held else null) }
+                    break
+                }
+                // A manual "scan all" walks the same queue as the automatic reader,
+                // with unpinned notes in it too.
                 val next = TaskSignals.nextToScan(
-                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes,
-                ) ?: break
+                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual,
+                )
+                if (next == null) {
+                    updateScan { it.copy(manual = false, paused = null) }
+                    break
+                }
+                val reason = TaskSignals.reason(next.currentText)
                 if (TaskSignals.hasCommandPhrase(next.currentText)) {
                     DebugLog.i(TAG, "tasks: prioritized note ${next.id} (${TaskSignals.signalsIn(next.currentText).joinToString()})")
                 }
                 extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
-                extractTasks(next.id)
+                val title = com.voicepad.app.data.PinBoard.title(next, maxWords = 8)
+                val started = System.currentTimeMillis()
+                updateScan { it.copy(currentNoteId = next.id, currentTitle = title, currentReason = reason, startedAt = started) }
+                try {
+                    extractTasks(next.id)
+                } finally {
+                    val done = store.note(next.id)?.extraction
+                    updateScan {
+                        it.withRead(
+                            com.voicepad.app.tasks.TaskRead(
+                                noteId = next.id,
+                                title = title,
+                                reason = reason,
+                                millis = System.currentTimeMillis() - started,
+                                found = done?.items?.count { t -> !t.dismissed } ?: 0,
+                                failed = done?.status == ExtractionStatus.FAILED,
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
+
+    private fun updateScan(change: (com.voicepad.app.tasks.TaskScanState) -> com.voicepad.app.tasks.TaskScanState) =
+        _state.update { it.copy(taskScan = change(it.taskScan)) }
+
+    /**
+     * Reads every note for tasks once, pinned or not, in the same order the
+     * automatic reader uses: notes that sound like commands first, then ones
+     * with an action or a day in them, then newest first.
+     */
+    fun scanAllNow() {
+        if (!_state.value.llmEnabled) {
+            showError("Turn on the on-device model in Settings to find tasks in notes.")
+            return
+        }
+        // Notes skipped this session (the model failed once) get another go.
+        extractionTried.clear()
+        updateScan { it.copy(manual = true, paused = null) }
+        processExtractions()
+    }
+
+    /**
+     * Stops a manual scan after the note being read now; the automatic reader
+     * carries on with pinned notes (or every note, with the scan-all setting).
+     */
+    fun stopScan() = updateScan { it.copy(manual = false) }
 
     /**
      * Reads [noteId] for tasks now (a card's "Find tasks"), loading the model
