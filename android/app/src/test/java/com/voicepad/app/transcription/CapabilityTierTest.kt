@@ -110,6 +110,75 @@ class CapabilityTierTest {
     }
 
     @Test
+    fun `a step down is a question, and it says when the answer downloads`() {
+        // Not on the phone yet: the question says so, with the size, before anything is fetched.
+        val fetch = CapabilityDetector.stepDownOffer(EngineChoice.PARAKEET_V3, setOf("en"), isInstalled = { false })
+        assertTrue(fetch != null)
+        fetch ?: return
+        assertEquals(EngineChoice.PARAKEET_V3, fetch.from)
+        assertEquals(EngineChoice.PARAKEET_V2, fetch.to)
+        assertTrue(fetch.downloads)
+        assertTrue(fetch.prompt, fetch.prompt.startsWith("Can't keep up — switch to ${EngineChoice.PARAKEET_V2.shortName}?"))
+        assertTrue(fetch.prompt, fetch.prompt.contains("downloads"))
+        assertTrue(fetch.prompt, fetch.prompt.contains("${EngineChoice.PARAKEET_V2.sizeMb} MB"))
+        assertTrue(fetch.prompt, fetch.prompt.contains("first"))
+
+        // Already installed: the same question, and no download in it to worry about.
+        val onPhone = CapabilityDetector.stepDownOffer(
+            EngineChoice.PARAKEET_V3,
+            setOf("en"),
+            isInstalled = { it == EngineChoice.PARAKEET_V2 },
+        )
+        assertTrue(onPhone != null)
+        onPhone ?: return
+        assertFalse(onPhone.downloads)
+        assertFalse(onPhone.prompt, onPhone.prompt.contains("download"))
+        assertFalse(onPhone.prompt, onPhone.prompt.contains("MB"))
+        assertTrue(onPhone.prompt, onPhone.prompt.contains("Already on this phone"))
+    }
+
+    @Test
+    fun `no question when the step down would drop a language`() {
+        // The same honesty as the ladder: nothing to ask about when nothing lighter keeps French.
+        assertNull(CapabilityDetector.stepDownOffer(EngineChoice.PARAKEET_V3, setOf("fr"), { false }))
+        // And nothing below the lightest rung.
+        assertNull(CapabilityDetector.stepDownOffer(EngineChoice.SENSE_VOICE, setOf("en"), { false }))
+    }
+
+    @Test
+    fun `the model does not change until the user says yes`() {
+        val prompt = StepDownPrompt()
+        val offer = CapabilityDetector.stepDownOffer(EngineChoice.PARAKEET_V3, setOf("en"), { false })!!
+        assertTrue(prompt.ask(offer))
+        // On screen, and nothing else: an un-answered offer is not a switch.
+        assertEquals(offer, prompt.offer)
+        // The same model is not asked about twice — not while the question is up...
+        assertFalse(prompt.ask(offer))
+        // ...and there is nothing to apply until it is answered.
+        assertEquals(offer, prompt.accept())
+        assertNull(prompt.offer)
+        // A second yes has nothing left to switch: the answer is given once.
+        assertNull(prompt.accept())
+        assertFalse(prompt.ask(offer))
+    }
+
+    @Test
+    fun `saying no keeps the model and does not ask again for it`() {
+        val prompt = StepDownPrompt()
+        val offer = CapabilityDetector.stepDownOffer(EngineChoice.PARAKEET_V3, setOf("en"), { false })!!
+        prompt.ask(offer)
+        prompt.decline()
+        assertNull(prompt.offer)
+        // Nothing to switch to: the model the phone has stays.
+        assertNull(prompt.accept())
+        // Not nagged: this model has had its answer.
+        assertFalse(prompt.ask(offer))
+        // A different model is a different question, asked afresh.
+        prompt.reset()
+        assertTrue(prompt.ask(offer))
+    }
+
+    @Test
     fun `three finished turns above one and a half times real time is too slow`() {
         val window = RtfWindow()
         // Two slow turns are not a slow phone.

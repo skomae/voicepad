@@ -75,6 +75,8 @@ import com.voicepad.app.transcription.SherpaEngine
 import com.voicepad.app.transcription.SpeechDetector
 import com.voicepad.app.transcription.SpeechEngine
 import com.voicepad.app.transcription.SpokenLanguage
+import com.voicepad.app.transcription.StepDownOffer
+import com.voicepad.app.transcription.StepDownPrompt
 import com.voicepad.app.transcription.Transcript
 import com.voicepad.app.transmit.AutoSend
 import com.voicepad.app.transmit.KeyboardHost
@@ -255,6 +257,13 @@ class RecordingController(
          * stops or pauses over it; the app only says so (see [RecordingController]'s onMicBusyChanged).
          */
         val micBusyReason: String? = null,
+        /**
+         * The step-down question on the bar while the model can't keep up: *"Can't keep up — switch
+         * to X?"*, with the download it would cost in the same sentence. The app changes nothing
+         * until the user taps Switch (see [RecordingController.acceptStepDown]); a decline takes
+         * the question away and keeps the model.
+         */
+        val stepDownOffer: StepDownOffer? = null,
         val engineStatus: EngineStatus = EngineStatus.Idle,
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
@@ -501,6 +510,15 @@ class RecordingController(
      * changes, so one model's slowness never steps down another.
      */
     private val rtfWindow = RtfWindow()
+
+    /**
+     * The step-down question the user has not answered yet (see [offerStepDown]).
+     *
+     * A slow phone is asked about, not acted on: this holds the question in front of the user and
+     * changes nothing by itself. [acceptStepDown] is the only path that switches models — and the
+     * only one that can start the lighter model's download.
+     */
+    private val stepDownPrompt = StepDownPrompt()
     private val inputs = AudioInputs(context)
     private val keyboard = createKeyboardSink(context)
     private val llmModels = LlmModelManager(context)
@@ -834,6 +852,8 @@ class RecordingController(
         // stepped the last one down says nothing about this one.
         rtfWindow.reset()
         if (choice == _state.value.engineChoice) return
+        // A question about the model we are leaving is moot.
+        forgetStepDown()
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         // While background voices is on, Whisper turbo stays in use.
@@ -858,6 +878,8 @@ class RecordingController(
      */
     fun setCaptureTuning(tuning: CaptureTuning) {
         if (tuning == _state.value.captureTuning) return
+        // Room modes force another model: a question about the near-field one is moot.
+        forgetStepDown()
         prefs.edit { putString("captureTuning", tuning.name) }
         _state.update { it.copy(captureTuning = tuning) }
         if (_state.value.isRecording) {
@@ -873,6 +895,7 @@ class RecordingController(
      */
     fun selectModel(choice: EngineChoice) {
         rtfWindow.reset()
+        forgetStepDown()
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         loadEngine()
@@ -1136,15 +1159,16 @@ class RecordingController(
                 result.copy(text = vocabulary.correct(text))
             }
         }
-        // Outside the model lock: a step down reloads the engine, which wants that lock.
-        tooSlow?.let(::stepDownSpeechModel)
+        // Outside the model lock: the question the UI shows is state, and answering it reloads
+        // the engine, which wants that lock.
+        tooSlow?.let(::offerStepDown)
         return transcript
     }
 
     /**
      * Feeds one finished call's real-time factor to the running model's window (the rule is the
      * shared [Speed.tooSlow]: the last three turns averaging over 1.5× real time). Returns the
-     * model to step down from when the phone is too slow for it, else null.
+     * model to ask the user about when the phone is too slow for it, else null.
      *
      * Only calls that took at least [MIN_TIMED_AUDIO_MS] of audio count: below that, the call's
      * fixed overhead dominates and a three-word utterance would look slow on any phone.
@@ -1164,25 +1188,63 @@ class RecordingController(
     }
 
     /**
-     * Steps [from] down a rung because it can't keep up, and says so — no silent model switches.
+     * Asks whether to step [from] down a rung because it can't keep up — and says what saying yes
+     * costs, download included.
      *
-     * When nothing lighter still understands what the user speaks, the model stays: the backlog
-     * notice ("N s behind") is already saying the phone is behind, and a step down that
+     * Nothing switches here: the question goes on the bar and waits for the user, and
+     * [acceptStepDown] is the only path that changes the model (and the only one that can start the
+     * lighter model's download, still behind the mobile-data question). Asking costs the user
+     * nothing, so the app never spends their data or their model choice on its own guess.
+     *
+     * When nothing lighter still understands what the user speaks, there is no question to ask: the
+     * backlog notice ("N s behind") is already saying the phone is behind, and a step down that
      * transcribes French as English would be a worse answer than being slow.
      */
-    private fun stepDownSpeechModel(from: EngineChoice) {
-        val next = CapabilityDetector.lighterEngine(from, spokenLanguages())
-        if (next == null) {
-            DebugLog.i(TAG, "$from is too slow, but nothing lighter keeps ${spokenLanguages()} — keeping it")
+    private fun offerStepDown(from: EngineChoice) {
+        val languages = spokenLanguages()
+        val offer = CapabilityDetector.stepDownOffer(from, languages, models::isInstalled)
+        if (offer == null) {
+            DebugLog.i(TAG, "$from is too slow, but nothing lighter keeps $languages — keeping it")
             return
         }
+        // Asked once per model: the answer, or a question still on screen, is not repeated.
+        if (!stepDownPrompt.ask(offer)) return
+        // State is safe to update from this coroutine: the bar collects it on the main thread.
+        _state.update { it.copy(stepDownOffer = offer) }
+        DebugLog.i(TAG, "$from can't keep up — asking to switch to ${offer.to} (downloads=${offer.downloads})")
+    }
+
+    /** The user said yes: step down now, with the same Lite lock the crash downgrade leaves behind. */
+    fun acceptStepDown() {
+        val offer = stepDownPrompt.accept() ?: return
+        _state.update { it.copy(stepDownOffer = null) }
+        // A question about a model that is no longer running: nothing to do.
+        if (offer.from != _state.value.engineChoice) return
         // The model change persists on its own; Lite mode keeps the heavy ones from being
-        // suggested again, which is the same lock the crash downgrade leaves behind.
+        // suggested again, which is the same lock the crash downgrade leaves behind. Loading the
+        // lighter model downloads it if it isn't here yet, which the prompt already said.
         setCapabilityTier(CapabilityTier.LITE)
-        setEngineChoice(next)
-        // Said from the main thread: this runs where the model call did, which is not always it.
-        val notice = CapabilityDetector.switchNotice(from, next)
-        scope.launch { toast(notice, long = true) }
+        setEngineChoice(offer.to)
+        toast(CapabilityDetector.switchNotice(offer.from, offer.to), long = true)
+    }
+
+    /** The user said no: the model stays, the question goes away, and it is not asked again. */
+    fun declineStepDown() {
+        val offer = stepDownPrompt.offer ?: return
+        stepDownPrompt.decline()
+        _state.update { it.copy(stepDownOffer = null) }
+        DebugLog.i(TAG, "step down declined — keeping $offer.from")
+    }
+
+    /** Whatever was being asked is about a model that is no longer the one in use. */
+    private fun forgetStepDown() {
+        stepDownPrompt.reset()
+        hideStepDown()
+    }
+
+    /** Takes the question off the bar, keeping the answer it got (the user is not asked again). */
+    private fun hideStepDown() {
+        if (_state.value.stepDownOffer != null) _state.update { it.copy(stepDownOffer = null) }
     }
 
     /** The languages a step down has to keep: the pinned one, plus what this note has heard. */
@@ -2400,6 +2462,8 @@ class RecordingController(
         }
         resumeAfterConversation = _state.value.isRecording
         if (_state.value.isRecording) stop()
+        // Conversation mode loads its own model: a step-down question about the note model waits.
+        hideStepDown()
         conversationActive = true
         if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
         // The widget stays up while conversation mode runs (no note is recording).
