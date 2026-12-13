@@ -67,6 +67,17 @@ Flathub automatically.
   it tells two well-recorded voices apart (measured 0.14 similarity between
   different speakers, 0.92 within one); synthetic voices and heavy background
   noise defeat it.
+- **Final pass** (menu → Preferences, off by default): each finished note is
+  transcribed again with Qwen3-ASR 0.6B on its own thread. The better text is
+  added as a `FINAL_PASS` revision and the live text is never replaced, so a
+  note the model misreads — or one you corrected by hand — keeps what it had.
+  A note's footer reads *polishing…* while it works and the model's name
+  (`Qwen3-ASR 0.6B`) once it has, because every revision says what produced
+  it. The model is a 937 MB download, fetched once, and only Preferences ever
+  starts one: switching the feature on with no model fetches it with progress
+  in a banner, and until it arrives each note simply keeps its live text. A
+  note never downloads anything. Audio never reaches the disk, so the polish
+  runs the moment the note is done, while its samples still exist.
 - **Notes**: click a note to copy it. Each note shows how long ago it was
   recorded ("2 min ago", "3 h ago"), with the exact time in its tooltip, and
   the list is divided by day — *Today*, *Yesterday*, then e.g. *Wednesday 26
@@ -148,6 +159,7 @@ voicepad/
   chunks.py           ChunkPlanner.kt
   engine.py           SherpaEngine.kt + AutoEngine.kt + the final pass (Qwen3-ASR)
   models.py           EngineChoice.kt + ModelManager.kt
+  finalpass_ui.py     the window's final pass decisions (switch, download row, progress)
   speakers.py         SpeakerEmbedder.kt + SpeakerClustering.kt + SpeakerTranscript.kt
   text.py             joining utterance text (no space between Chinese/Japanese)
   dates.py            relative times on notes, absolute day dividers
