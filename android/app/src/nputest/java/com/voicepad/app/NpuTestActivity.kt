@@ -3,14 +3,13 @@ package com.voicepad.app
 import android.app.Activity
 import android.os.Bundle
 import android.util.Log
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.audio.WavFile
-import com.voicepad.app.data.AutoSplit
 import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.FinalPassMode
 import com.voicepad.app.transcription.ModelManager
 import com.voicepad.app.transcription.Qwen3NpuEngine
+import com.voicepad.recorder.AudioRecorder
 import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
@@ -34,10 +33,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   pass running during dictation would do it; then with the CPU busy.
  * - text: the rewriting model on the CPU, with the first .gguf in files/llm: streamed, held to a
  *   grammar, and stopped half-way. Not part of all.
- * - live: dictates clips through the app's own recording, in place of the microphone's
- *   sound, with 3 s auto-split. FinalPass logs when each pass began and how long the note
- *   waited. `--es only "33 s"` runs the steps with that in their name: on a locked phone
- *   Android refuses new recordings after a few minutes. `--ez off true` leaves the final pass out. Deletes the notes it made and puts the settings back.
+ * - live: skipped for now. It used to dictate clips through the app's own recording, in place of
+ *   the microphone's sound, through the app-local recorder's test-audio hook; recording now comes
+ *   from voicepad-core's recorder, which has no such hook (see the TODO on [live]).
  */
 class NpuTestActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -166,81 +164,16 @@ class NpuTestActivity : Activity() {
         }
     }
 
-    private suspend fun live() {
-        val app = (application as VoicePadApplication).controller
-        val clips = clips().toMap()
-        val rate = AudioRecorder.SAMPLE_RATE
-        val only = intent.getStringExtra("only")
-        fun quiet(seconds: Double) = FloatArray((seconds * rate).toInt())
-        fun clip(name: String) = clips.getValue("$name.wav")
-        val before = app.state.value
-        val finalMode = app.finalPass.state.value.mode
-        val old = app.store.notes.value.map { it.id }.toSet()
-        val oldFiles = app.store.recordingsDir.list().orEmpty().toSet()
-        fun made() = app.store.notes.value.filter { it.id !in old }.sortedBy { it.createdAt }
-        check(!before.isRecording) { "already recording" }
-        // Loading would download it.
-        check(ModelManager(applicationContext).isInstalled(before.activeEngine)) { "install the live model first: ${before.activeEngine}" }
-        app.setCopyWhenDone(false)
-        app.setConfirmSendsByVoice(false)
-        app.setAutoSplit(AutoSplit.SILENCE_3S)
-        val on = !intent.getBooleanExtra("off", false)
-        app.finalPass.setMode(if (on) FinalPassMode.ALWAYS else FinalPassMode.OFF)
-        app.loadEngine() // the main screen does this in the app
-        try {
-            withTimeout(60_000) {
-                while (!app.isEngineReady || on && app.finalPass.state.value.status !is FinalPass.Status.Ready) delay(50)
-            }
-            log("ready, NPU ${app.finalPass.state.value.useNpu}")
-            /** Each step's sound, then Stop; a split happens wherever 3 s pass in silence. */
-            suspend fun dictate(what: String, vararg sound: FloatArray) {
-                if (only != null && only !in what) return
-                val audio = sound.reduce { a, b -> a + b }
-                var at = 0
-                val seen = made().map { it.id }.toSet()
-                AudioRecorder.testAudio = { buffer ->
-                    for (i in buffer.indices) buffer[i] = audio.getOrElse(at + i) { 0f }
-                    at += buffer.size
-                }
-                log("== $what, ${audio.size / rate} s")
-                app.start()
-                check(app.state.value.isRecording) { "didn't start: ${app.state.value.errorMessage}" }
-                var behind = 0
-                while (at < audio.size) {
-                    behind = maxOf(behind, app.state.value.behindSeconds)
-                    delay(20)
-                }
-                app.stop()
-                val stopped = System.nanoTime()
-                withTimeout(30_000) { while (app.state.value.finishingCount > 0) delay(10) }
-                log("done ${ms(stopped)} ms after Stop; live text at most $behind s behind")
-                made().filter { it.id !in seen }.forEach { note ->
-                    log("note ${"%.1f".format(note.durationSeconds)} s: ${note.revisions.map { it.engine }}")
-                    note.revisions.forEach { log("   ${it.text}") }
-                }
-            }
-            dictate("split after 20 s", clip("en20"), quiet(5.5))
-            dictate("a short note, split", clip("en05"), quiet(5.5))
-            dictate("pause, more, split", clip("en10"), quiet(2.0), clip("en05"), quiet(5.5))
-            dictate("English then Mandarin", clip("en10"), quiet(1.5), clip("zh08"), quiet(5.5))
-            dictate("two notes in a row", clip("en20"), quiet(3.6), clip("en10"), quiet(1.6), clip("en05"), quiet(5.5))
-            dictate("Stop just after talking again", clip("en20"), quiet(1.8), clip("en05").copyOf(2 * rate))
-            dictate("33 s", clip("s033.0"), quiet(5.5))
-            dictate("49 s, past the limit at the split", clip("l049"), quiet(5.5))
-        } finally {
-            AudioRecorder.testAudio = null
-            if (app.state.value.isRecording) app.stop()
-            withContext(kotlinx.coroutines.NonCancellable) {
-                withTimeoutOrNull(30_000) { while (app.state.value.finishingCount > 0) delay(50) }
-            }
-            app.store.deleteMany(made().map { it.id })
-            app.store.recordingsDir.listFiles().orEmpty().filter { it.name !in oldFiles }.forEach { it.delete() }
-            app.setCopyWhenDone(before.copyWhenDone)
-            app.setConfirmSendsByVoice(before.confirmSendsByVoice)
-            app.setAutoSplit(before.autoSplit)
-            app.finalPass.setMode(finalMode)
-            withContext(kotlinx.coroutines.NonCancellable) { delay(2000) } // settings reach the disk a moment later
-        }
+    /**
+     * TODO(shared-recorder): this bench fed clips into the live pipeline in place of the
+     * microphone, through the app-local AudioRecorder's `testAudio` hook. Recording now goes
+     * through voicepad-core's `com.voicepad.recorder.AudioRecorder`, which has no seam for
+     * injecting audio (see the adoption report) — so the live bench reports that instead of
+     * silently doing nothing. Restore it once the library grows a test-audio hook (or drive a
+     * real, speaking microphone here).
+     */
+    private fun live() {
+        log("live bench skipped: the shared recorder takes no injected audio (TODO in NpuTestActivity)")
     }
 
     /** Start, the quietest 0.3 s in each stretch 6 to 12 s after the last cut, and end. */

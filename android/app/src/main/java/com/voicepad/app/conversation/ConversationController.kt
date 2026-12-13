@@ -9,7 +9,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.RecordingController
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoteTranslation
@@ -24,6 +23,7 @@ import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.SpeechDetector
 import com.voicepad.app.speech.SpeechOutput
 import com.voicepad.models.DamagedModelException
+import com.voicepad.recorder.AudioRecorder
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
@@ -200,7 +200,7 @@ class ConversationController(
 
     private val prefs = context.getSharedPreferences("conversation", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val recorder = AudioRecorder()
+    private val recorder = AudioRecorder(context)
     private val translator by lazy { EnglishTranslator(context) }
     private val store: NoteStore get() = notes.store
 
@@ -488,6 +488,12 @@ class ConversationController(
     private var mutedFrom: Int? = null
 
     init {
+        // Another app has the microphone (a call, another recorder) or the system muted it:
+        // conversation mode's own status line is where a capture problem belongs, so the
+        // reason goes there. Listening simply goes quiet otherwise, with no error at all.
+        recorder.onMicBusyChanged = { busy, reason ->
+            if (busy && reason != null && _state.value.listening) showMessage(reason)
+        }
         scope.launch {
             speech.state.map { it.playing }.distinctUntilChanged().collect { playing ->
                 if (session == null) return@collect

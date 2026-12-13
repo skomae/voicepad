@@ -316,7 +316,9 @@ arrive, and the caption view headlines only the newest sentence of it.
 
 The sherpa-onnx library (`app/libs/sherpa-onnx-2.0.3.aar`) is downloaded
 automatically from GitHub Releases on the first build, and so are voicepad-core's
-`voicepad-engine` and `voicepad-models` (model downloads that resume).
+`voicepad-engine`, `voicepad-models` (model downloads that resume) and
+`voicepad-recorder` (the microphone: capture, pause and resume, a stalled stream
+rebuilt, file splitting, and a notice when another app takes the microphone).
 
 ## Releases
 

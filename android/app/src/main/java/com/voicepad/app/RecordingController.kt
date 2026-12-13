@@ -13,7 +13,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.voicepad.app.audio.AudioArchive
 import com.voicepad.app.audio.AudioInputs
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.audio.HumDetector
 import com.voicepad.app.audio.InputDevice
 import com.voicepad.app.audio.RecordingService
@@ -95,6 +94,8 @@ import com.voicepad.app.ui.ThemeMode
 import com.voicepad.models.DamagedModelException
 import com.voicepad.models.MobileData
 import com.voicepad.models.MobileDataGate
+import com.voicepad.recorder.AudioRecorder
+import com.voicepad.recorder.AudioSources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -160,6 +161,17 @@ enum class CaptureTuning(val label: String, val badge: String, val roomCapture: 
     NEAR_FIELD("Near field", "", false),
     BACKGROUND("Background", "background voices", true),
     SPEAKER_ANNOUNCEMENTS("Speaker announcements", "announcements", true),
+}
+
+/**
+ * The audio source the recorder should open for this tuning: the shared
+ * recorder's [AudioSources] speak the same language, so the choice stays here
+ * with the rest of the policy.
+ */
+fun CaptureTuning.sourceFor(context: Context): Int = when (this) {
+    CaptureTuning.NEAR_FIELD -> AudioSources.NEAR_FIELD
+    CaptureTuning.BACKGROUND -> AudioSources.roomSound(context)
+    CaptureTuning.SPEAKER_ANNOUNCEMENTS -> AudioSources.SPEAKER
 }
 
 class RecordingController(
@@ -235,6 +247,12 @@ class RecordingController(
         val liveEditIsNew: Boolean = false,
         /** The microphone is closed for now (from the live editor); the recording carries on when it reopens. */
         val micPaused: Boolean = false,
+        /**
+         * Something else has the microphone — a call, another recorder, the system mute — with the
+         * reason in words fit for the screen. Null while the microphone is ours. The recorder never
+         * stops or pauses over it; the app only says so (see [RecordingController]'s onMicBusyChanged).
+         */
+        val micBusyReason: String? = null,
         val engineStatus: EngineStatus = EngineStatus.Idle,
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
@@ -461,7 +479,7 @@ class RecordingController(
     /** Holds big downloads back on mobile data; MainActivity shows its question. */
     val downloads = MobileDataGate(context) { _state.value.cellularDownloads }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val recorder = AudioRecorder()
+    private val recorder = AudioRecorder(context)
     private val modelDownloads = ModelDownloads.get(context)
     private val models = ModelManager(context)
     /** Qwen3-ASR re-transcribing each finished note before it's copied (Settings > Final pass). */
@@ -735,6 +753,12 @@ class RecordingController(
         recorder.onRoutingChanged = {
             _state.update { it.copy(activeInputName = recorder.routedDeviceName) }
         }
+        // Another app has taken the microphone, or the system muted it. The recorder keeps
+        // recording (our audio just goes quiet); saying why is all this app does about it.
+        recorder.onMicBusyChanged = { busy, reason ->
+            DebugLog.w(TAG, "mic busy=$busy: ${reason ?: "clear"}")
+            _state.update { it.copy(micBusyReason = if (busy) reason else null) }
+        }
 
         // Only offer "type as keyboard" where the Bluetooth stack has the keyboard role.
         _state.update { it.copy(keyboardSupport = quickKeyboardSupport(context)) }
@@ -821,7 +845,7 @@ class RecordingController(
         prefs.edit { putString("captureTuning", tuning.name) }
         _state.update { it.copy(captureTuning = tuning) }
         if (_state.value.isRecording) {
-            recorder.switchSource(AudioRecorder.sourceFor(context, tuning))
+            recorder.switchSource(tuning.sourceFor(context))
             session?.let { s -> if (tuning.roomCapture) store.update(s.noteId) { it.copy(backgroundVoices = true) } }
         }
         loadEngine()
@@ -1131,7 +1155,7 @@ class RecordingController(
         try {
             // A chosen mic that isn't connected falls back to the phone's default.
             val preferred = inputs.beginRecording(s.selectedInputKey)
-            recorder.start(File(store.recordingsDir, fileName), preferred, AudioRecorder.sourceFor(context, s.captureTuning))
+            recorder.start(File(store.recordingsDir, fileName), preferred, s.captureTuning.sourceFor(context))
         } catch (e: Throwable) {
             inputs.endRecording()
             showError(e.message ?: "Could not start recording.")
@@ -1402,6 +1426,12 @@ class RecordingController(
             showError(e.message ?: "The microphone couldn't start again.")
             return
         }
+        // The recorder stays paused when the microphone can't be reopened (the library reports
+        // it rather than throwing), so don't show a live microphone that isn't one.
+        if (!paused && recorder.isPaused) {
+            showError(recorder.captureError ?: "The microphone couldn't start again.")
+            return
+        }
         _state.update { it.copy(micPaused = paused) }
         DebugLog.i(TAG, if (paused) "mic paused for editing" else "mic resumed")
     }
@@ -1440,6 +1470,13 @@ class RecordingController(
             recorder.switchFile(File(store.recordingsDir, fileName))
         } catch (e: Throwable) {
             showError("Couldn't split: ${e.message}")
+            return
+        }
+        // The recorder reports a file it couldn't open instead of throwing (capture carries on in
+        // memory then). A note pointing at a file that doesn't exist loses the rest of the audio,
+        // so stop the split here and say why.
+        recorder.writeError?.let { error ->
+            showError("Couldn't split: $error")
             return
         }
         old.end = at

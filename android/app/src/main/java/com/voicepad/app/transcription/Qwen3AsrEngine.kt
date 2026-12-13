@@ -7,8 +7,8 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.voicepad.app.ModelPriority
 import com.voicepad.app.ThreadBudget
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.models.ModelSource
+import com.voicepad.recorder.AudioRecorder
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 

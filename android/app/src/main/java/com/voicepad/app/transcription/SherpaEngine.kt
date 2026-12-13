@@ -10,7 +10,7 @@ import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.ModelPriority
 import com.voicepad.app.ThreadBudget
-import com.voicepad.app.audio.AudioRecorder
+import com.voicepad.recorder.AudioRecorder
 import java.io.File
 
 /**

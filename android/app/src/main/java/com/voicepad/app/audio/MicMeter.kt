@@ -1,5 +1,6 @@
 package com.voicepad.app.audio
 
+import com.voicepad.recorder.AudioRecorder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
