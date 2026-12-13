@@ -115,7 +115,7 @@ class LocalSynthesizer(val voice: LocalVoice, dir: File) {
     val knownWords: Set<String>?
 
     init {
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        val threads = com.voicepad.app.ThreadBudget.perModel()
         fun path(name: String) = File(dir, name).absolutePath
         val config = when (voice) {
             LocalVoice.KITTEN_EN -> OfflineTtsConfig(

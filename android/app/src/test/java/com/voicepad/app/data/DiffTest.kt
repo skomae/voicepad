@@ -71,4 +71,30 @@ class DiffTest {
         assertEquals("我 喜欢 苹果", original(spans))
         assertEquals("我喜欢苹果", rewritten(spans))
     }
+
+    @Test
+    fun `a long note with a small edit skips the shared start and end`() {
+        val words = (1..3000).map { "word$it " }
+        val original = words.joinToString("")
+        val rewritten = words.take(1500).joinToString("") + "inserted " + words.drop(1500).joinToString("")
+        assertTrue(TextDiff.isQuick(original, rewritten))
+        val spans = TextDiff.diff(original, rewritten)
+        assertEquals(3, spans.size)
+        assertEquals(DiffSpan.Added("inserted "), spans[1])
+        assertEquals(original, original(spans))
+        assertEquals(rewritten, rewritten(spans))
+    }
+
+    @Test
+    fun `a huge rewrite falls back to one removal and one addition without building the table`() {
+        val original = "keep " + (1..2500).joinToString("") { "a$it " } + "end"
+        val rewritten = "keep " + (1..2500).joinToString("") { "b$it " } + "end"
+        assertFalse(TextDiff.isQuick(original, rewritten))
+        val spans = TextDiff.diff(original, rewritten)
+        assertEquals(DiffSpan.Unchanged("keep "), spans.first())
+        assertEquals(DiffSpan.Unchanged("end"), spans.last())
+        assertEquals(4, spans.size)
+        assertEquals(original, original(spans))
+        assertEquals(rewritten, rewritten(spans))
+    }
 }

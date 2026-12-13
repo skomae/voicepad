@@ -3,6 +3,8 @@ package com.voicepad.app.llm
 import com.voicepad.app.BuildConfig
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.DebugLog
+import com.voicepad.app.ModelPriority
+import com.voicepad.app.ThreadBudget
 import com.voicepad.engine.LlamaModel
 import com.voicepad.engine.TokenStream
 import java.io.File
@@ -58,7 +60,7 @@ class LlamaEngine private constructor(
 
             override fun isCancelled(): Boolean = job?.isActive == false
         }
-        val finished = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
+        val finished = ModelPriority.run { CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
             model.stream(
                 LlmPrompt.system(instruction, text),
                 if (withExample) LlmPrompt.EXAMPLE_IN else "",
@@ -68,7 +70,7 @@ class LlamaEngine private constructor(
                 stream,
                 noThinking,
             )
-        }
+        } }
         if (!finished) {
             // A run stopped because the words moved on is not a failure, and its
             // half-written reply is not an answer: the caller must not use it.
@@ -100,12 +102,12 @@ class LlamaEngine private constructor(
         example2Out: String,
     ): String = withContext(Dispatchers.Default) {
         val startedAt = System.currentTimeMillis()
-        val bytes = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
+        val bytes = ModelPriority.run { CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
             model.complete(
                 system, exampleIn, exampleOut, example2In, example2Out, user,
                 maxTokens, grammar, noThinking,
             )
-        } ?: throw IllegalStateException("The model couldn't process this text.")
+        } } ?: throw IllegalStateException("The model couldn't process this text.")
         // A reply cut off by maxTokens can end in half a character: drop it, don't fail.
         val reply = Charsets.UTF_8.newDecoder()
             .onMalformedInput(java.nio.charset.CodingErrorAction.IGNORE)
@@ -126,10 +128,9 @@ class LlamaEngine private constructor(
 
         /**
          * Threads for the model. The speech model keeps its own cores busy while
-         * this runs; four is the point where a small model reads faster without
-         * starving live transcription.
+         * this runs, and the screen needs cores too (see [ThreadBudget]).
          */
-        const val DEFAULT_THREADS = 4
+        val DEFAULT_THREADS: Int get() = ThreadBudget.perModel()
 
         /**
          * Loads [modelFile], using the CPU backend libraries in
@@ -144,7 +145,7 @@ class LlamaEngine private constructor(
         ): LlamaEngine {
             LlamaModel.loadNative(nativeLibDir)
             if (!modelFile.exists()) throw ModelLoadException("Model file is missing.")
-            val model = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaModel.load(modelFile, nativeLibDir, threads) }
+            val model = ModelPriority.run { CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaModel.load(modelFile, nativeLibDir, threads) } }
                 ?: throw ModelLoadException("Couldn't load ${modelFile.name}: ${LlamaModel.lastError().ifBlank { "unknown error" }}")
             return LlamaEngine(model, noThinking)
         }
