@@ -89,6 +89,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -130,6 +131,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val notes by controller.store.notes.collectAsStateWithLifecycle()
     val finalPassState by controller.finalPass.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val pinUndo = rememberPinUndo(controller.store)
 
     var editingId by remember { mutableStateOf<String?>(null) }
     /** Words an edit just introduced, offered for a dictionary. */
@@ -264,7 +266,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     }
 
     @Composable
-    fun Bubble(note: Note, highlight: List<String> = emptyList(), matchedEarlier: Boolean = false) {
+    fun Bubble(
+        note: Note,
+        highlight: List<String> = emptyList(),
+        matchedEarlier: Boolean = false,
+        /** The pinned screen pins and unpins with its own undo. */
+        onTogglePin: (() -> Unit)? = null,
+    ) {
         val hasPrevious = remember(visibleNotes, note.id) { NoteMerge.previousOf(visibleNotes, note.id) != null }
         NoteBubble(
             compact = compact,
@@ -280,7 +288,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             onEdit = { editingId = note.id },
             onHistory = { historyId = note.id },
             onRetranscribe = { controller.retranscribe(note.id) },
-            onTogglePin = { controller.store.setPinned(note.id, !note.pinned) },
+            onTogglePin = onTogglePin ?: { pinUndo.toggle(notes, note) },
             onPlay = { player.toggle(context, note.id, controller.store.audioFile(note)) },
             onShare = { shareRecording(context, controller.store.audioFile(note), note.currentText) },
             onDelete = { confirmDeleteId = note.id },
@@ -467,6 +475,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
           }
         },
         bottomBar = { if (!immersiveCaptions) RecordBar(controller, state, compact, pinnedNotes.size) { showPinned = true } },
+        snackbarHost = { SnackbarHost(pinUndo.host) },
     ) { padding ->
         if (immersiveCaptions) {
             CaptionStage(
@@ -638,7 +647,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             store = controller.store,
             onCopy = ::copy,
             onDismiss = { showPinned = false },
-            noteContent = { Bubble(it) },
+            noteContent = { note, togglePin -> Bubble(note, onTogglePin = togglePin) },
             scanAllNotes = state.scanAllNotes,
             tasks = TaskActions(
                 find = controller::findTasks,

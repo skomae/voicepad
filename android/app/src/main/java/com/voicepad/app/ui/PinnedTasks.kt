@@ -9,6 +9,20 @@ import android.provider.CalendarContract
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -18,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Notifications
@@ -31,12 +46,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +66,7 @@ import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteTask
 import com.voicepad.app.data.NoteTasks
 import com.voicepad.app.data.TaskKind
+import kotlinx.coroutines.delay
 import java.util.Calendar
 
 /** What a pinned card can do with the tasks the model found in it. */
@@ -71,16 +92,31 @@ fun PinnedTaskList(note: Note, actions: TaskActions) {
     val items = NoteTasks.visible(extraction.items)
     val reading = extraction.status == ExtractionStatus.PENDING
     if (items.isEmpty() && !reading) return
-    Column(Modifier.padding(top = 6.dp, end = 4.dp)) {
-        if (reading) {
-            Text(
-                "Finding tasks…",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.outline,
-                modifier = Modifier.padding(bottom = 2.dp),
-            )
+    // Tasks already there when the card first drew just show; ones the model
+    // finds while you watch slide in one after another, so a finished read
+    // feels like the note answering rather than the list jumping.
+    val seen = remember(note.id) { items.map { it.id }.toSet() }
+    Column(Modifier.padding(top = 6.dp, end = 4.dp).animateContentSize()) {
+        AnimatedVisibility(visible = reading, enter = fadeIn(), exit = fadeOut() + shrinkVertically()) {
+            ReadingHint()
         }
-        items.take(MAX_ROWS).forEach { TaskRow(note, it, actions) }
+        items.take(MAX_ROWS).forEachIndexed { index, task ->
+            key(task.id) {
+                if (task.id in seen) {
+                    TaskRow(note, task, actions)
+                } else {
+                    val shown = remember { MutableTransitionState(false) }
+                    LaunchedEffect(Unit) {
+                        delay(index * 90L)
+                        shown.targetState = true
+                    }
+                    AnimatedVisibility(
+                        visibleState = shown,
+                        enter = fadeIn(tween(320)) + expandVertically(tween(320)) + slideInHorizontally(tween(320)) { -it / 8 },
+                    ) { TaskRow(note, task, actions) }
+                }
+            }
+        }
         if (items.size > MAX_ROWS) {
             Text(
                 "+${items.size - MAX_ROWS} more",
@@ -89,6 +125,41 @@ fun PinnedTaskList(note: Note, actions: TaskActions) {
                 modifier = Modifier.padding(start = 30.dp, top = 2.dp),
             )
         }
+    }
+}
+
+/** A sparkle and a soft shimmer across the words while the model reads the note. */
+@Composable
+private fun ReadingHint() {
+    val colors = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "reading")
+    val sweep by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "sweep",
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "glow",
+    )
+    val brush = Brush.linearGradient(
+        colors = listOf(colors.outline, colors.tertiary, colors.outline),
+        start = Offset(sweep * 300f - 150f, 0f),
+        end = Offset(sweep * 300f + 150f, 0f),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 2.dp)) {
+        Icon(
+            Icons.Default.AutoAwesome, null,
+            tint = colors.tertiary,
+            modifier = Modifier.padding(end = 4.dp).size(14.dp).alpha(glow),
+        )
+        Text(
+            "Reading your note…",
+            style = MaterialTheme.typography.labelSmall.copy(brush = brush),
+        )
     }
 }
 

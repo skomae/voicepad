@@ -34,6 +34,41 @@ object PinBoard {
     }
 
     /**
+     * The board split in two: notes you pinned, in [sort] order, and notes the
+     * on-device model suggests (unpinned, with open tasks, newest first). The
+     * suggestions only show with [scanAllNotes] on and no collection chosen,
+     * since an unpinned note isn't filed anywhere on the board.
+     */
+    data class Board(val pinned: List<Note>, val suggested: List<Note>) {
+        val isEmpty get() = pinned.isEmpty() && suggested.isEmpty()
+    }
+
+    fun board(
+        notes: List<Note>,
+        sort: Sort,
+        collection: String? = null,
+        query: String = "",
+        scanAllNotes: Boolean = false,
+    ): Board {
+        val all = pinned(notes, sort, collection, query, includeUnpinnedWithTasks = scanAllNotes && collection == null)
+        val (mine, found) = all.partition { it.pinned }
+        return Board(mine, found.sortedByDescending { it.createdAt })
+    }
+
+    /** What unpinning loses, kept so an undo puts a note back in the same place. */
+    data class PinSnapshot(val id: String, val pinnedAt: Long?, val pinOrder: Long?)
+
+    /** Snapshots of the pinned notes among [ids], taken just before unpinning them. */
+    fun snapshot(notes: List<Note>, ids: Collection<String>): List<PinSnapshot> {
+        val set = ids.toSet()
+        return notes.filter { it.id in set && it.pinned }.map { PinSnapshot(it.id, it.pinnedAt, it.pinOrder) }
+    }
+
+    /** [note] pinned again exactly as [snap] recorded it; other notes are unchanged. */
+    fun restore(note: Note, snap: PinSnapshot): Note =
+        if (note.id != snap.id) note else note.copy(pinned = true, pinnedAt = snap.pinnedAt, pinOrder = snap.pinOrder)
+
+    /**
      * True when the model found at least one task in this note that is worth
      * showing on the board: visible (not dismissed) and not already done. A
      * note whose tasks are all dealt with shouldn't drag itself onto the board.
