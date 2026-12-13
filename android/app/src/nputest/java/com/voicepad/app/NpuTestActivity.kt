@@ -6,6 +6,7 @@ import android.util.Log
 import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.audio.WavFile
 import com.voicepad.app.data.AutoSplit
+import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.FinalPassMode
 import com.voicepad.app.transcription.ModelManager
@@ -14,6 +15,7 @@ import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,13 +25,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs the app's own final pass on the recordings in files/clips (16 kHz mono .wav)
- * and logs times and text under "NPUTEST". `--es run pass|switch|pieces|live|all` (default all):
+ * and logs times and text under "NPUTEST". `--es run pass|switch|pieces|live|text|all` (default all):
  *
  * - pass: each clip through [FinalPass], twice, reloading the model in between, then
  *   off/on switches in the middle of loading.
  * - switch: only those switches.
  * - pieces: each longer clip whole, then cut at quiet moments and joined, as a final
  *   pass running during dictation would do it; then with the CPU busy.
+ * - text: the rewriting model on the CPU, with the first .gguf in files/llm: streamed, held to a
+ *   grammar, and stopped half-way. Not part of all.
  * - live: dictates clips through the app's own recording, in place of the microphone's
  *   sound, with 3 s auto-split. FinalPass logs when each pass began and how long the note
  *   waited. `--es only "33 s"` runs the steps with that in their name: on a locked phone
@@ -56,6 +60,7 @@ class NpuTestActivity : Activity() {
                 if (run == "pass" || run == "all") passes()
                 if (run == "pieces" || run == "all") pieces()
                 if (run == "live" || run == "all") live()
+                if (run == "text") text()
                 log("DONE")
             } catch (e: Throwable) {
                 Log.e(TAG, "FAILED", e)
@@ -125,6 +130,37 @@ class NpuTestActivity : Activity() {
                 stop = true
                 load.forEach { it.join() }
             }
+        } finally {
+            engine.release()
+        }
+    }
+
+    private suspend fun text() = withContext(Dispatchers.Default) {
+        val file = File(filesDir, "llm").listFiles().orEmpty().filter { it.extension == "gguf" }.minBy { it.name }
+        var t = System.nanoTime()
+        val engine = LlamaEngine.create(file, applicationInfo.nativeLibraryDir)
+        try {
+            log("${file.name} loaded in ${ms(t)} ms")
+            for (said in listOf(
+                "um so I think we should uh move the meeting to Thursday because because the designers are away",
+                "um the caf\u00e9 on the corner is uh closed on Mondays",
+                "\u55ef\u6211\u4eec\u90a3\u4e2a\u660e\u5929\u4e0b\u5348\u4e09\u70b9\u5f00\u4f1a",
+            )) {
+                t = System.nanoTime()
+                var chunks = 0
+                val reply = engine.transformStream(said, "Remove filler words and repeated words. Change nothing else.", true) { chunks++ }
+                log("streamed in ${ms(t)} ms, $chunks chunks | $reply")
+                check(chunks > 0 && '\uFFFD' !in reply) { "a broken reply" }
+            }
+            t = System.nanoTime()
+            val held = engine.complete("Answer yes or no.", "", "", "Is water wet?", 8, "root ::= \"yes\" | \"no\"", "", "")
+            check(held == "yes" || held == "no") { "the grammar didn't hold: $held" }
+            log("held to a grammar in ${ms(t)} ms | $held")
+            var after = 0
+            val job = launch { engine.transformStream("word ".repeat(200), "Repeat this.", false) { after++; if (after == 4) coroutineContext[Job]?.cancel() } }
+            job.join()
+            check(job.isCancelled && after < 20) { "didn't stop: $after chunks" }
+            log("stopped after $after chunks")
         } finally {
             engine.release()
         }

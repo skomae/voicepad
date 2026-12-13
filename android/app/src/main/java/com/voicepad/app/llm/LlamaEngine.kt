@@ -3,6 +3,8 @@ package com.voicepad.app.llm
 import com.voicepad.app.BuildConfig
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.DebugLog
+import com.voicepad.engine.LlamaModel
+import com.voicepad.engine.TokenStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -13,12 +15,11 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
- * llama.cpp-backed [LlmEngine] (GGUF) over the `voicepad_llm` JNI library
- * built from `src/main/cpp`. Each transform starts from an empty context,
+ * llama.cpp-backed [LlmEngine] (GGUF) over voicepad-core's [LlamaModel]. Each transform starts from an empty context,
  * so notes never leak into one another.
  */
 class LlamaEngine private constructor(
-    private val handle: Long,
+    private val model: LlamaModel,
     /** The model thinks out loud unless told not to, and thinking eats the whole reply. */
     private val noThinking: Boolean = false,
 ) : LlmEngine {
@@ -38,7 +39,7 @@ class LlamaEngine private constructor(
         val reply = StringBuilder()
         val job = coroutineContext[Job]
         var tokens = 0
-        val stream = object : LlmStream {
+        val stream = object : TokenStream {
             override fun onBytes(piece: ByteArray) {
                 tokens++
                 held.flip()
@@ -58,8 +59,7 @@ class LlamaEngine private constructor(
             override fun isCancelled(): Boolean = job?.isActive == false
         }
         val finished = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
-            LlamaJni.completeStreaming(
-                handle,
+            model.stream(
                 LlmPrompt.system(instruction, text),
                 if (withExample) LlmPrompt.EXAMPLE_IN else "",
                 if (withExample) LlmPrompt.EXAMPLE_OUT else "",
@@ -101,8 +101,8 @@ class LlamaEngine private constructor(
     ): String = withContext(Dispatchers.Default) {
         val startedAt = System.currentTimeMillis()
         val bytes = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) {
-            LlamaJni.completeWithGrammar(
-                handle, system, exampleIn, exampleOut, example2In, example2Out, user,
+            model.complete(
+                system, exampleIn, exampleOut, example2In, example2Out, user,
                 maxTokens, grammar, noThinking,
             )
         } ?: throw IllegalStateException("The model couldn't process this text.")
@@ -116,7 +116,7 @@ class LlamaEngine private constructor(
         reply
     }
 
-    override fun release() = LlamaJni.release(handle)
+    override fun release() = model.release()
 
     /** The model file exists but llama.cpp couldn't load it (corrupt or unsupported). */
     class ModelLoadException(message: String) : Exception(message)
@@ -131,21 +131,6 @@ class LlamaEngine private constructor(
          */
         const val DEFAULT_THREADS = 4
 
-        private val nativeLoadError: Throwable? by lazy {
-            runCatching { System.loadLibrary("voicepad_llm") }.exceptionOrNull()
-        }
-
-        /** Loads the native library and its CPU backends from [nativeLibDir], or throws why it can't. */
-        fun loadNative(nativeLibDir: String) {
-            nativeLoadError?.let { throw IllegalStateException("On-device LLM isn't available in this build.", it) }
-            if (!LlamaJni.init(nativeLibDir)) {
-                throw IllegalStateException(
-                    "llama.cpp found no CPU backend in $nativeLibDir" +
-                        LlamaJni.lastError().takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty(),
-                )
-            }
-        }
-
         /**
          * Loads [modelFile], using the CPU backend libraries in
          * [nativeLibDir]. Throws [ModelLoadException] if llama.cpp rejects
@@ -157,55 +142,11 @@ class LlamaEngine private constructor(
             threads: Int = DEFAULT_THREADS,
             noThinking: Boolean = false,
         ): LlamaEngine {
-            loadNative(nativeLibDir)
+            LlamaModel.loadNative(nativeLibDir)
             if (!modelFile.exists()) throw ModelLoadException("Model file is missing.")
-            val handle = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaJni.create(modelFile.absolutePath, threads) }
-            if (handle == 0L) {
-                val why = LlamaJni.lastError().takeIf { it.isNotBlank() } ?: "unknown error"
-                throw ModelLoadException("Couldn't load ${modelFile.name}: $why")
-            }
-            return LlamaEngine(handle, noThinking)
+            val model = CrashGuard.during(CrashGuard.Risky.LOCAL_LLM) { LlamaModel.load(modelFile, nativeLibDir, threads) }
+                ?: throw ModelLoadException("Couldn't load ${modelFile.name}: ${LlamaModel.lastError().ifBlank { "unknown error" }}")
+            return LlamaEngine(model, noThinking)
         }
     }
-}
-
-internal object LlamaJni {
-    @JvmStatic external fun init(nativeLibDir: String): Boolean
-    @JvmStatic external fun lastError(): String
-    @JvmStatic external fun create(path: String, threads: Int): Long
-    @JvmStatic external fun complete(
-        handle: Long,
-        system: String,
-        exampleIn: String,
-        exampleOut: String,
-        user: String,
-        maxTokens: Int,
-        noThinking: Boolean,
-    ): ByteArray?
-
-    @JvmStatic external fun completeStreaming(
-        handle: Long,
-        system: String,
-        exampleIn: String,
-        exampleOut: String,
-        user: String,
-        maxTokens: Int,
-        stream: LlmStream,
-        noThinking: Boolean,
-    ): Boolean
-
-    @JvmStatic external fun completeWithGrammar(
-        handle: Long,
-        system: String,
-        exampleIn: String,
-        exampleOut: String,
-        example2In: String,
-        example2Out: String,
-        user: String,
-        maxTokens: Int,
-        grammar: String,
-        noThinking: Boolean,
-    ): ByteArray?
-
-    @JvmStatic external fun release(handle: Long)
 }
