@@ -158,6 +158,15 @@ enum class WidgetMode(val label: String) {
 }
 
 /**
+ * How big the floating widget draws: Standard is the small capsule; Large is
+ * wider, with bigger text and more lines, for reading at arm's length.
+ */
+enum class WidgetSize(val label: String) {
+    STANDARD("Standard"),
+    LARGE("Large"),
+}
+
+/**
  * How the microphone captures sound, from close speech to a distant loudspeaker.
  * Room modes record the whole room, even out loudness, and use Whisper turbo.
  */
@@ -308,6 +317,8 @@ class RecordingController(
         val widgetMode: WidgetMode = WidgetMode.OFF,
         /** The widget annotates Chinese characters with inline pinyin, e.g. 汉hàn. */
         val widgetPinyin: Boolean = true,
+        /** How big the floating widget draws (see [WidgetSize]). */
+        val widgetSize: WidgetSize = WidgetSize.STANDARD,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -545,6 +556,8 @@ class RecordingController(
                 ?.let { runCatching { WidgetMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs.getBoolean("shizukuTyping", false)) WidgetMode.ALWAYS else WidgetMode.OFF,
             widgetPinyin = prefs.getBoolean("widgetPinyin", true),
+            widgetSize = prefs.getString("widgetSize", null)
+                ?.let { runCatching { WidgetSize.valueOf(it) }.getOrNull() } ?: WidgetSize.STANDARD,
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -2012,6 +2025,12 @@ class RecordingController(
         _state.update { it.copy(widgetPinyin = enabled) }
     }
 
+    /** Standard or large: the widget redraws at the new size on its next tick. */
+    fun setWidgetSize(size: WidgetSize) {
+        prefs.edit { putString("widgetSize", size.name) }
+        _state.update { it.copy(widgetSize = size) }
+    }
+
     private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
         WidgetMode.OFF -> false
         WidgetMode.ALWAYS -> true
@@ -2070,6 +2089,7 @@ class RecordingController(
                     text = if (conversing) s.conversationLiveText else s.liveText,
                     translation = if (conversing) s.conversationLiveTranslation else noteTranslation,
                     pinyin = s.widgetPinyin,
+                    large = s.widgetSize == WidgetSize.LARGE,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,

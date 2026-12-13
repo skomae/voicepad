@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.voicepad.app.RecordingController
 import com.voicepad.app.RecordingController.LlmStatus
 import com.voicepad.app.WidgetMode
+import com.voicepad.app.WidgetSize
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.transmit.AutoSend
 import com.voicepad.app.transmit.SinkStatus
@@ -125,6 +126,9 @@ fun KeyboardMenu(
             Spacer(Modifier.height(12.dp))
             Text("Floating widget", style = MaterialTheme.typography.titleSmall)
             WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
+            Spacer(Modifier.height(8.dp))
+            Text("Widget size", style = MaterialTheme.typography.titleSmall)
+            WidgetSizeChooser(state.widgetSize, onSelect = controller::setWidgetSize)
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -287,6 +291,28 @@ fun WidgetModeChooser(current: WidgetMode, onSelect: (WidgetMode) -> Unit) {
                 "With translation on, the translation shows under the live text."
             WidgetMode.WHILE_RECORDING -> "The capsule floats over other apps only while recording " +
                 "(conversation mode counts), and goes away when you stop."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Standard / large widget, with a line on what Large changes. */
+@Composable
+fun WidgetSizeChooser(current: WidgetSize, onSelect: (WidgetSize) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+    ) {
+        WidgetSize.entries.forEach { size ->
+            FilterChip(selected = current == size, onClick = { onSelect(size) }, label = { Text(size.label) })
+        }
+    }
+    Text(
+        when (current) {
+            WidgetSize.STANDARD -> "A small capsule with three lines of live text."
+            WidgetSize.LARGE -> "A wider capsule with bigger text and up to seven lines, so more of what was " +
+                "said stays on screen."
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
