@@ -110,7 +110,7 @@ class SherpaEngine(
         if (samples.size < AudioRecorder.SAMPLE_RATE / 2) return Transcript("", null)
         // A native crash (or a low-memory kill) in a large model leaves this mark, so the
         // next launch can offer a lighter one.
-        return if (CapabilityDetector.lighterEngine(choice) != null) {
+        return if (CapabilityDetector.hasLighterRung(choice)) {
             CrashGuard.during(CrashGuard.Risky.HEAVY_ASR) { run(samples) }
         } else {
             run(samples)

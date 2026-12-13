@@ -1,5 +1,7 @@
 package com.voicepad.app.transcription
 
+import com.voicepad.capability.Engine
+import com.voicepad.capability.SpeechEngines
 import com.voicepad.models.ModelSource
 
 /** The on-device speech models the user can pick from (all via sherpa-onnx). */
@@ -101,22 +103,42 @@ enum class EngineChoice(
     val source: ModelSource get() = ModelSource(downloadUrl, archiveBytes, archiveSha256)
 
     /** Whether this model understands speech in [language] (a code like "zh"). */
-    fun understands(language: String): Boolean = when (this) {
-        PARAKEET_V3 -> language in PARAKEET_V3_LANGUAGES
-        SENSE_VOICE -> language in EAST_ASIAN_AND_ENGLISH
-        AUTO_ASIAN -> language in EAST_ASIAN_AND_ENGLISH || language in PARAKEET_V3_LANGUAGES
-        PARAKEET_V2, WHISPER_TINY_EN, WHISPER_BASE_EN, WHISPER_SMALL_EN -> language == "en"
-        // Whisper's ~100 languages cover everything the translator offers well enough.
-        WHISPER_SMALL, WHISPER_TURBO -> true
-    }
+    fun understands(language: String): Boolean = SpeechEngines.understands(capability, language)
+
+    /**
+     * This model as the shared ladder knows it. The enum here is the app's — the archive, the
+     * download size, what is installed, what the UI says; the ladder's copy is the same models
+     * by name. [of] maps back.
+     */
+    val capability: Engine
+        get() = when (this) {
+            PARAKEET_V3 -> Engine.PARAKEET_V3
+            AUTO_ASIAN -> Engine.AUTO_ASIAN
+            PARAKEET_V2 -> Engine.PARAKEET_V2
+            SENSE_VOICE -> Engine.SENSE_VOICE
+            WHISPER_TINY_EN -> Engine.WHISPER_TINY_EN
+            WHISPER_BASE_EN -> Engine.WHISPER_BASE_EN
+            WHISPER_SMALL_EN -> Engine.WHISPER_SMALL_EN
+            WHISPER_SMALL -> Engine.WHISPER_SMALL
+            WHISPER_TURBO -> Engine.WHISPER_TURBO
+        }
 
     companion object {
-        /** The 25 European languages Parakeet TDT v3 was trained on. */
-        val PARAKEET_V3_LANGUAGES = setOf(
-            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt",
-            "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
-        )
-        private val EAST_ASIAN_AND_ENGLISH = setOf("en", "zh", "yue", "ja", "ko")
+        /** The 25 European languages Parakeet TDT v3 was trained on (the shared ladder's table). */
+        val PARAKEET_V3_LANGUAGES: Set<String> = SpeechEngines.EUROPEAN_25
+
+        /** The app's model for a rung of the shared ladder. Every rung has one. */
+        fun of(engine: Engine): EngineChoice = when (engine) {
+            Engine.PARAKEET_V3 -> PARAKEET_V3
+            Engine.AUTO_ASIAN -> AUTO_ASIAN
+            Engine.PARAKEET_V2 -> PARAKEET_V2
+            Engine.SENSE_VOICE -> SENSE_VOICE
+            Engine.WHISPER_TINY_EN -> WHISPER_TINY_EN
+            Engine.WHISPER_BASE_EN -> WHISPER_BASE_EN
+            Engine.WHISPER_SMALL_EN -> WHISPER_SMALL_EN
+            Engine.WHISPER_SMALL -> WHISPER_SMALL
+            Engine.WHISPER_TURBO -> WHISPER_TURBO
+        }
 
         /** Languages SenseVoice reads far better than Whisper does. */
         val EAST_ASIAN = setOf("zh", "yue", "ja", "ko")

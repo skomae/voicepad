@@ -70,6 +70,7 @@ import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.LanguageTags
 import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelManager
+import com.voicepad.app.transcription.RtfWindow
 import com.voicepad.app.transcription.SherpaEngine
 import com.voicepad.app.transcription.SpeechDetector
 import com.voicepad.app.transcription.SpeechEngine
@@ -91,6 +92,7 @@ import com.voicepad.app.transmit.createKeyboardSink
 import com.voicepad.app.ui.NoteTapAction
 import com.voicepad.app.ui.SwipeLeftAction
 import com.voicepad.app.ui.ThemeMode
+import com.voicepad.capability.Speed
 import com.voicepad.models.DamagedModelException
 import com.voicepad.models.MobileData
 import com.voicepad.models.MobileDataGate
@@ -441,6 +443,11 @@ class RecordingController(
         private const val TICK_MS = 1200L
         /** How often the "behind" notice is refreshed; independent of model calls. */
         private const val BACKLOG_TICK_MS = 500L
+        /**
+         * Shortest call that gets timed for the speed verdict. Below about a second the call's
+         * fixed cost dominates its audio, so a two-word utterance would read as a slow phone.
+         */
+        private const val MIN_TIMED_AUDIO_MS = 1_000L
         /** No new audio for this long while recording means capture has stalled. */
         private const val NO_AUDIO_RESTART_MS = 15_000L
         const val MAX_AUTO_ATTEMPTS = 3
@@ -488,6 +495,12 @@ class RecordingController(
         store.onUserRevision = { note -> scope.launch(Dispatchers.IO) { pass.log.userCorrected(note) } }
     }
     private val engineMutex = Mutex()
+    /**
+     * The speed verdict for the model in use: three finished turns averaging over 1.5× real
+     * time is a phone that can't keep up (see [noteSpeechSpeed]). Cleared whenever the model
+     * changes, so one model's slowness never steps down another.
+     */
+    private val rtfWindow = RtfWindow()
     private val inputs = AudioInputs(context)
     private val keyboard = createKeyboardSink(context)
     private val llmModels = LlmModelManager(context)
@@ -817,6 +830,9 @@ class RecordingController(
     // region Engine
 
     fun setEngineChoice(choice: EngineChoice) {
+        // A model the user picked by hand gets measured from scratch: the speed verdict that
+        // stepped the last one down says nothing about this one.
+        rtfWindow.reset()
         if (choice == _state.value.engineChoice) return
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
@@ -856,6 +872,7 @@ class RecordingController(
      * tuning; room modes force Whisper turbo.
      */
     fun selectModel(choice: EngineChoice) {
+        rtfWindow.reset()
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         loadEngine()
@@ -1013,7 +1030,7 @@ class RecordingController(
         if (_state.value.showSetup) return
         val choice = _state.value.activeEngine
         // A large model closed the app last time and the user hasn't answered yet: don't load it unasked.
-        if (CrashGuard.Risky.HEAVY_ASR in CrashGuard.crashedDuring && CapabilityDetector.lighterEngine(choice) != null) {
+        if (CrashGuard.Risky.HEAVY_ASR in CrashGuard.crashedDuring && CapabilityDetector.hasLighterRung(choice)) {
             setStatus(EngineStatus.Failed("Held back: the app closed while transcribing with this model last time."))
             return
         }
@@ -1089,31 +1106,90 @@ class RecordingController(
         languageHint: String? = null,
         preview: Boolean = false,
         normalize: Boolean = _state.value.captureTuning.roomCapture,
-    ): Transcript = engineMutex.withLock {
-        val current = engine ?: throw IllegalStateException("The model isn't loaded.")
-        withContext(Dispatchers.Default) {
-            val started = android.os.SystemClock.elapsedRealtime()
-            val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
-            lastModelCall = ModelCall(
-                engine = result.engine,
-                language = result.language,
-                audioSeconds = samples.size.toDouble() / AudioRecorder.SAMPLE_RATE,
-                millis = android.os.SystemClock.elapsedRealtime() - started,
-                preview = preview,
-                at = System.currentTimeMillis(),
-            )
-            // A decoder loop is cut here, before it reaches a note, a translation or
-            // a typed-out word; the audio is measured, not guessed, from the samples
-            // this call actually saw.
-            val text = TranscriptGuard.clean(result.text, samples.size.toDouble() / AudioRecorder.SAMPLE_RATE)
-            if (text != result.text) {
-                val seconds = samples.size / AudioRecorder.SAMPLE_RATE
-                DebugLog.i(TAG, "transcript guard: ${result.text.length} chars -> ${text.length} for ${seconds}s of audio")
+    ): Transcript {
+        var tooSlow: EngineChoice? = null
+        val transcript = engineMutex.withLock {
+            val current = engine ?: throw IllegalStateException("The model isn't loaded.")
+            withContext(Dispatchers.Default) {
+                val started = android.os.SystemClock.elapsedRealtime()
+                val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
+                val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                lastModelCall = ModelCall(
+                    engine = result.engine,
+                    language = result.language,
+                    audioSeconds = samples.size.toDouble() / AudioRecorder.SAMPLE_RATE,
+                    millis = elapsed,
+                    preview = preview,
+                    at = System.currentTimeMillis(),
+                )
+                // Is this model keeping up? (A preview pass is not a finished turn, so it isn't timed.)
+                if (!preview) tooSlow = noteSpeechSpeed(samples.size, elapsed)
+                // A decoder loop is cut here, before it reaches a note, a translation or
+                // a typed-out word; the audio is measured, not guessed, from the samples
+                // this call actually saw.
+                val text = TranscriptGuard.clean(result.text, samples.size.toDouble() / AudioRecorder.SAMPLE_RATE)
+                if (text != result.text) {
+                    val seconds = samples.size / AudioRecorder.SAMPLE_RATE
+                    DebugLog.i(TAG, "transcript guard: ${result.text.length} chars -> ${text.length} for ${seconds}s of audio")
+                }
+                // The user's dictionary words, spelled their way.
+                result.copy(text = vocabulary.correct(text))
             }
-            // The user's dictionary words, spelled their way.
-            result.copy(text = vocabulary.correct(text))
         }
+        // Outside the model lock: a step down reloads the engine, which wants that lock.
+        tooSlow?.let(::stepDownSpeechModel)
+        return transcript
     }
+
+    /**
+     * Feeds one finished call's real-time factor to the running model's window (the rule is the
+     * shared [Speed.tooSlow]: the last three turns averaging over 1.5× real time). Returns the
+     * model to step down from when the phone is too slow for it, else null.
+     *
+     * Only calls that took at least [MIN_TIMED_AUDIO_MS] of audio count: below that, the call's
+     * fixed overhead dominates and a three-word utterance would look slow on any phone.
+     */
+    private fun noteSpeechSpeed(sampleCount: Int, elapsedMs: Long): EngineChoice? {
+        val audioMs = sampleCount * 1000L / AudioRecorder.SAMPLE_RATE
+        if (audioMs < MIN_TIMED_AUDIO_MS) return null
+        val s = _state.value
+        // Background voices and conversation mode load a model for the situation, not for the
+        // setting: stepping the setting down would not change what is running, so don't pretend.
+        val engine = s.activeEngine
+        if (engine != s.engineChoice) return null
+        val rtf = Speed.realTimeFactor(audioMs, elapsedMs)
+        if (!rtfWindow.record(engine, rtf)) return null
+        DebugLog.i(TAG, "$engine took ${elapsedMs}ms for ${audioMs}ms of audio (${"%.2f".format(rtf)}× real time)")
+        return engine
+    }
+
+    /**
+     * Steps [from] down a rung because it can't keep up, and says so — no silent model switches.
+     *
+     * When nothing lighter still understands what the user speaks, the model stays: the backlog
+     * notice ("N s behind") is already saying the phone is behind, and a step down that
+     * transcribes French as English would be a worse answer than being slow.
+     */
+    private fun stepDownSpeechModel(from: EngineChoice) {
+        val next = CapabilityDetector.lighterEngine(from, spokenLanguages())
+        if (next == null) {
+            DebugLog.i(TAG, "$from is too slow, but nothing lighter keeps ${spokenLanguages()} — keeping it")
+            return
+        }
+        // The model change persists on its own; Lite mode keeps the heavy ones from being
+        // suggested again, which is the same lock the crash downgrade leaves behind.
+        setCapabilityTier(CapabilityTier.LITE)
+        setEngineChoice(next)
+        // Said from the main thread: this runs where the model call did, which is not always it.
+        val notice = CapabilityDetector.switchNotice(from, next)
+        scope.launch { toast(notice, long = true) }
+    }
+
+    /** The languages a step down has to keep: the pinned one, plus what this note has heard. */
+    private fun spokenLanguages(): Set<String> = CapabilityDetector.spokenLanguages(
+        pinned = _state.value.spokenLanguage.code,
+        heard = session?.languages.orEmpty() + listOfNotNull(lastModelCall?.language),
+    )
 
     // endregion
 
@@ -3783,6 +3859,9 @@ class RecordingController(
 
     /** Sets Lite or Full by hand; setting it to what the hardware check found clears the override. */
     fun setCapabilityTier(tier: CapabilityTier) {
+        // Choosing a tier by hand is the way out of a speed step down: the next model gets
+        // measured on its own turns, not on the ones that pushed the last one down.
+        rtfWindow.reset()
         prefs.edit { if (tier == detectedTier) remove("capabilityTier") else putString("capabilityTier", tier.name) }
         _state.update { it.copy(capabilityTier = tier) }
     }
@@ -3790,6 +3869,10 @@ class RecordingController(
     /**
      * After the app died running a large speech model: switch to a lighter one
      * (and to Lite mode, so the heavy ones stop being suggested).
+     *
+     * A lighter model only counts if it still understands what the user speaks; when there is
+     * none, the model stays and Lite mode is the whole change — better a model that might
+     * crash again than one that transcribes in the wrong language.
      */
     fun downgradeSpeechModel() {
         setCapabilityTier(CapabilityTier.LITE)
@@ -3797,15 +3880,22 @@ class RecordingController(
             // Background voices is what forces Whisper Turbo: turning it off is the lighter model.
             setCaptureTuning(CaptureTuning.NEAR_FIELD)
         } else {
-            CapabilityDetector.lighterEngine(_state.value.engineChoice)?.let(::setEngineChoice)
+            CapabilityDetector.lighterEngine(_state.value.engineChoice, spokenLanguages())?.let(::setEngineChoice)
         }
     }
 
-    /** What the crash dialog offers for [downgradeSpeechModel], or null when nothing is lighter. */
+    /**
+     * What the crash dialog offers for [downgradeSpeechModel], or null when nothing is lighter.
+     *
+     * The model named is the one the step down will really pick, languages included; when no
+     * lighter model keeps the language, the offer is Lite mode rather than a switch that would
+     * stop transcribing it.
+     */
     fun lighterSpeechOffer(): String? {
         val s = _state.value
         if (s.captureTuning.roomCapture) return "Turn off background voices"
-        return CapabilityDetector.lighterEngine(s.engineChoice)?.let { "Use ${it.shortName} instead" }
+        CapabilityDetector.lighterEngine(s.engineChoice, spokenLanguages())?.let { return "Use ${it.shortName} instead" }
+        return if (CapabilityDetector.hasLighterRung(s.engineChoice)) "Use Lite mode" else null
     }
 
     /**
