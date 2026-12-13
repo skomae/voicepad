@@ -132,6 +132,19 @@ class NoteStore(baseDir: File) {
         mutate { list -> list.map { n -> order[n.id]?.let { n.copy(pinOrder = it) } ?: n } }
     }
 
+    /**
+     * Swaps the notes in [ids] for [replacements] in one save, at the place of
+     * the first of them (merge and its undo). Audio files are the caller's.
+     */
+    fun replace(ids: Collection<String>, replacements: List<Note>) {
+        val set = ids.toSet()
+        mutate { list ->
+            val at = list.indexOfFirst { it.id in set }
+            if (at < 0) list
+            else list.take(at).filterNot { it.id in set } + replacements + list.drop(at).filterNot { it.id in set }
+        }
+    }
+
     /** Deletes several notes and their audio in one save. */
     fun deleteMany(ids: Collection<String>) {
         val set = ids.toSet()

@@ -58,6 +58,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import com.voicepad.app.data.Note
+import com.voicepad.app.data.NoteMerge
 import com.voicepad.app.data.NoteSearch
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -264,6 +265,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
 
     @Composable
     fun Bubble(note: Note, highlight: List<String> = emptyList(), matchedEarlier: Boolean = false) {
+        val hasPrevious = remember(visibleNotes, note.id) { NoteMerge.previousOf(visibleNotes, note.id) != null }
         NoteBubble(
             compact = compact,
             tapAction = state.noteTapAction,
@@ -297,6 +299,16 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             typePrompts = if (state.rewriteEnabled) typePrompts else emptyList(),
             onTypeWith = { prompt -> controller.typeNoteWith(note.id, prompt) },
             onKeyboardTap = { controller.retypeNote(note.id) },
+            onMergeWithPrevious = if (hasPrevious) {
+                { controller.mergeWithPrevious(note.id) }
+            } else {
+                null
+            },
+            onUndoMerge = if (controller.canUndoMerge(note)) {
+                { controller.undoMerge(note.id) }
+            } else {
+                null
+            },
         )
     }
 

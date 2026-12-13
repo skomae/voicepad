@@ -114,6 +114,8 @@ data class Note(
     /** To-dos, reminders and events the on-device model found (pinned notes,
      *  or any note with the scan-all-notes setting on). */
     val extraction: NoteExtraction? = null,
+    /** Set when this note was made by "Merge with previous note": the two notes it came from, for undo. */
+    val merge: NoteMergeRecord? = null,
 ) {
     val currentText: String get() = revisions.lastOrNull()?.text ?: ""
 
