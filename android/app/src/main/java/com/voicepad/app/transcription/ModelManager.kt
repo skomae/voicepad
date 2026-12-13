@@ -2,21 +2,17 @@ package com.voicepad.app.transcription
 
 import android.content.Context
 import com.voicepad.app.DebugLog
+import com.voicepad.models.ModelSource
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
 
 /** Downloads and unpacks sherpa-onnx model archives into app storage. */
 class ModelManager(private val context: Context) {
+    private val downloads = ModelDownloads.get(context)
     private val modelsDir = File(context.filesDir, "models").apply { mkdirs() }
 
     fun directory(choice: EngineChoice) = directory(choice.archive)
@@ -31,7 +27,10 @@ class ModelManager(private val context: Context) {
     /** Deletes [choice]'s model folders (e.g. after they failed to load) so they download fresh. */
     fun discard(choice: EngineChoice) = choice.components.forEach { discard(it.archive) }
 
-    fun discard(archive: String) = directory(archive).deleteRecursively()
+    fun discard(archive: String) {
+        directory(archive).deleteRecursively()
+        downloads.discard(downloads.staged("$archive.tar.bz2"))
+    }
 
     /** Downloads every archive [choice] needs; [progress] reports 0..1 across all of them. */
     suspend fun install(
@@ -40,8 +39,10 @@ class ModelManager(private val context: Context) {
         progress: (Double) -> Unit,
     ) {
         val parts = choice.components
-        parts.forEachIndexed { i, part ->
-            installOne(part, beforeNetwork) { p -> progress((i + p) / parts.size) }
+        downloads.together(choice.displayName) { together ->
+            parts.forEachIndexed { i, part ->
+                installOne(part, { together.clear { beforeNetwork(it) } }) { p -> progress((i + p) / parts.size) }
+            }
         }
         progress(1.0)
     }
@@ -50,23 +51,25 @@ class ModelManager(private val context: Context) {
         choice: EngineChoice,
         beforeNetwork: suspend (EngineChoice) -> Unit,
         progress: (Double) -> Unit,
-    ) = install(choice.archive, choice.downloadUrl, ::wanted, { beforeNetwork(choice) }, progress = progress)
+    ) = install(choice.archive, choice.source, choice.displayName, ::wanted, { beforeNetwork(choice) }, progress = progress)
 
     /**
-     * Streams the .tar.bz2 at [url] straight into the folder for [archive],
-     * keeping only the files [keep] accepts (by name; folders inside the
-     * archive are flattened). [progress] reports 0..1.
+     * Unpacks the .tar.bz2 at [source] into the folder for [archive] while it
+     * downloads, keeping only the files [keep] accepts (by name; folders inside
+     * the archive are flattened). [progress] reports 0..1, [title] is for the
+     * notification. What arrived of a broken-off download is kept and continued.
      */
     suspend fun install(
         archive: String,
-        url: String,
+        source: ModelSource,
+        title: String,
         keep: (String) -> Boolean,
         beforeNetwork: suspend () -> Unit = {},
         /** Files the model can't load without; checked before it counts as installed. */
         required: List<String> = emptyList(),
         progress: (Double) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        if (isInstalled(archive)) return@withContext
+    ) = alone(archive) {
+        if (isInstalled(archive)) return@alone
         val target = directory(archive)
         val folder = ModelFolder.get(context)
         val inFolder = ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive)
@@ -75,7 +78,7 @@ class ModelManager(private val context: Context) {
             val missing = missing(target, required)
             if (missing == null) {
                 progress(1.0)
-                return@withContext
+                return@alone
             }
             // A copy marked whole that isn't (say, only its marker): it would be restored, fail
             // to load and be restored again forever. Drop it and download a good one instead.
@@ -87,113 +90,68 @@ class ModelManager(private val context: Context) {
         // download site can't be reached. Unpacked exactly as a download is.
         if (installFromFolderArchive(archive, target, keep, required, folder, progress)) {
             progress(1.0)
-            return@withContext
+            return@alone
         }
         // Only now does it need the network: the user may want to wait for Wi-Fi.
         beforeNetwork()
-        target.deleteRecursively()
-        target.mkdirs()
-
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.instanceFollowRedirects = true
-        connection.connectTimeout = 30_000
-        connection.readTimeout = 60_000
-        try {
-            check(connection.responseCode == 200) { "Model download failed (HTTP ${connection.responseCode})." }
-            val total = connection.contentLengthLong
-            val counting = CountingInputStream(connection.inputStream.buffered(1 shl 16)) { read ->
-                if (total > 0) progress((read.toDouble() / total).coerceAtMost(0.999))
-            }
-            TarBz2.unpack(counting, target, keep, flatten = true)
-        } finally {
-            connection.disconnect()
-        }
+        downloads.fetchAndUnpack(source, target, title, progress) { TarBz2.unpack(it, target, keep, flatten = true) }
         finish(archive, target, required, folder)
         progress(1.0)
     }
 
-    private val filesMutex = Mutex()
+    /** One install of a model at a time: a second caller waits, and finds it installed. */
+    private suspend fun alone(archive: String, block: suspend () -> Unit) =
+        downloads.alone(ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive)) { withContext(Dispatchers.IO) { block() } }
 
     /** One plain file of a model that isn't published as an archive. */
-    data class RemoteFile(val name: String, val url: String, val bytes: Long, val sha256: String)
+    data class RemoteFile(val name: String, val source: ModelSource)
 
     /**
-     * Downloads [files] into the folder for [archive], each checked against its
-     * size and SHA-256. Files already fetched by an interrupted install are kept.
+     * Downloads [files] into the folder for [archive]. They can be loaded at once, with
+     * [ModelDownloads.load], which checks them behind that. Files already fetched by an
+     * interrupted install are kept.
      */
     suspend fun installFiles(
         archive: String,
         files: List<RemoteFile>,
+        title: String,
         beforeNetwork: suspend () -> Unit = {},
         progress: (Double) -> Unit,
-    ) =
-        // One at a time: a cancelled install tidies up before the next one writes the same files.
-        filesMutex.withLock { withContext(Dispatchers.IO) { fetchAll(archive, files, beforeNetwork, progress) } }
-
-    private suspend fun fetchAll(
-        archive: String,
-        files: List<RemoteFile>,
-        beforeNetwork: suspend () -> Unit,
-        progress: (Double) -> Unit,
-    ) {
-        if (isInstalled(archive)) return
+    ) = alone(archive) {
+        if (isInstalled(archive)) return@alone
         val target = directory(archive)
         val folder = ModelFolder.get(context)
         val inFolder = ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive)
-        fun whole() = files.all { File(target, it.name).length() == it.bytes }
-        if (!whole()) {
-            if (folder.restore(inFolder, target)) {
-                if (whole()) {
-                    progress(1.0)
-                    return
-                }
-                DebugLog.w(TAG, "$archive in the model folder is incomplete; downloading instead")
-                File(target, ".complete").delete()
-                folder.drop(inFolder)
-            }
-            target.mkdirs()
-            beforeNetwork()
-        }
-        val total = files.sumOf { it.bytes }
-        var before = 0L
-        for (file in files) {
-            val dest = File(target, file.name)
-            if (dest.length() != file.bytes) {
-                val done = before
-                fetch(file, dest) { read -> progress(((done + read).toDouble() / total).coerceAtMost(0.999)) }
-            }
-            before += file.bytes
-        }
-        finish(archive, target, files.map { it.name }, folder)
-        progress(1.0)
-    }
-
-    private suspend fun fetch(file: RemoteFile, dest: File, onRead: (Long) -> Unit) {
-        val part = File(dest.path + ".part")
-        val connection = URL(file.url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 30_000
-        connection.readTimeout = 60_000
-        try {
-            check(connection.responseCode == 200) { "Model download failed (HTTP ${connection.responseCode})." }
-            val digest = MessageDigest.getInstance("SHA-256")
-            CountingInputStream(connection.inputStream, onRead).use { input ->
-                part.outputStream().use { out ->
-                    val buffer = ByteArray(1 shl 16)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        digest.update(buffer, 0, n)
-                        out.write(buffer, 0, n)
+        fun whole() = files.all { File(target, it.name).length() == it.source.bytes }
+        downloads.together(title) { together ->
+            if (!whole()) {
+                if (folder.restore(inFolder, target)) {
+                    if (whole()) {
+                        progress(1.0)
+                        return@together
                     }
+                    DebugLog.w(TAG, "$archive in the model folder is incomplete; downloading instead")
+                    File(target, ".complete").delete()
+                    folder.drop(inFolder)
                 }
+                target.mkdirs()
+                together.clear(beforeNetwork)
             }
-            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-            check(sha256 == file.sha256) { "The download of ${file.name} was incomplete or damaged." }
-            check(part.renameTo(dest)) { "Couldn't save ${file.name}." }
-        } finally {
-            part.delete()
-            connection.disconnect()
+            val total = files.sumOf { it.source.bytes ?: 0 }
+            var before = 0L
+            val arrived = mutableListOf<Deferred<Boolean>>()
+            for (file in files) {
+                val bytes = file.source.bytes ?: 0
+                val dest = File(target, file.name)
+                if (dest.length() != bytes) {
+                    val done = before
+                    arrived += downloads.fetch(file.source, dest, title) { p -> progress(((done + p * bytes) / total).coerceAtMost(0.999)) }
+                }
+                before += bytes
+            }
+            markComplete(archive, target, files.map { it.name })
+            downloads.whenWhole(arrived) { folder.saveLater(inFolder, target) }
+            progress(1.0)
         }
     }
 
@@ -240,14 +198,18 @@ class ModelManager(private val context: Context) {
      * model without them must never be marked whole (or copied to the folder as whole).
      */
     private fun finish(archive: String, target: File, required: List<String>, folder: ModelFolder) {
+        markComplete(archive, target, required)
+        folder.saveLater(ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive), target)
+    }
+
+    private fun markComplete(archive: String, target: File, required: List<String>) {
         missing(target, required)?.let { error("The download was incomplete: $it.") }
         File(target, ".complete").writeText(archive)
-        folder.saveLater(ModelArchivePaths.directory(ModelArchivePaths.MODELS, archive), target)
     }
 
     /** What [target] lacks to be a whole model, or null: some files, and every one in [required]. */
     private fun missing(target: File, required: List<String>): String? {
-        val names = target.listFiles()?.filter { it.isFile && it.name != ".complete" && it.length() > 0 }?.map { it.name }.orEmpty()
+        val names = target.listFiles()?.filter { it.isFile && it.name != ".complete" && !ModelDownloads.isNote(it.name) && it.length() > 0 }?.map { it.name }.orEmpty()
         if (names.isEmpty()) return "no model files"
         return required.filterNot { it in names }.takeIf { it.isNotEmpty() }?.joinToString(prefix = "missing ")
     }

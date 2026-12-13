@@ -3,6 +3,7 @@ package com.voicepad.app.transcription
 import android.content.Context
 import com.voicepad.app.CrashGuard
 import com.voicepad.engine.Qwen3Asr
+import com.voicepad.models.ModelSource
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -32,7 +33,14 @@ class Qwen3NpuEngine private constructor(private val model: Qwen3Asr) : FinalPas
         /** Leaves a margin for faster talkers and a warm phone, as the timeout is 10 s. */
         const val MAX_SECONDS = Qwen3Asr.MAX_SECONDS
 
-        val FILES = Qwen3Asr.FILES.map { ModelManager.RemoteFile(it.name, it.url, it.bytes, it.sha256) }
+        /** The commit the engine's hashes belong to: `main` may get newer files, which would look damaged. */
+        private const val COMMIT = "b98bf4381df3b400b929dcaff0dc83b6dafe221b"
+
+        val FILES = Qwen3Asr.FILES.map {
+            ModelManager.RemoteFile(it.name, ModelSource(it.url.replace("/resolve/main/", "/resolve/$COMMIT/"), it.bytes, it.sha256))
+        }
+
+        val MODEL = "models/$ARCHIVE".let { dir -> HashedModel(dir, Qwen3Asr.FILES.associate { "$dir/${it.name}" to it.sha256 }) }
 
         fun create(context: Context, modelDir: File): Qwen3NpuEngine {
             check(NpuGate.isSupported(context)) { "This phone's NPU can't run the final pass." }

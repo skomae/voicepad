@@ -118,7 +118,7 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, offer: String? = null, onAnswer: (
 
 /** A model download about to start on mobile data: go ahead, or wait for Wi-Fi. */
 @Composable
-fun CellularDownloadDialog(request: com.voicepad.app.transcription.DownloadGate.Request, onAnswer: (downloadNow: Boolean) -> Unit) {
+fun CellularDownloadDialog(request: com.voicepad.models.MobileDataGate.Request, onAnswer: (downloadNow: Boolean) -> Unit) {
     AlertDialog(
         onDismissRequest = { onAnswer(false) },
         title = { Text("Download on mobile data?") },

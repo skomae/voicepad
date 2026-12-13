@@ -105,7 +105,7 @@ mangling (already fixed by #89).
   only. Add saved prompts next to it, plus a picker in the settings sheet and the keyboard prompt menu.
 
 ### [x] 11. Downloads that respect metered data — S–M
-- **Done (2026-12-07):** `transcription/DownloadGate.kt`; asks with the size on mobile data, or waits for Wi-Fi;
+- **Done (2026-12-07):** `MobileDataGate` (voicepad-models); asks with the size on mobile data, or waits for Wi-Fi;
   setting under Transcription model. **Left:** the final-pass model (`FinalPass.kt`) and voices don't go through
   the gate yet; no automatic fetch of a missing conversation language model.
 - **Behaviour:** start downloads on Wi-Fi; on mobile data, ask first and show the size. Fetch a missing

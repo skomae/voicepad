@@ -1281,7 +1281,7 @@ private fun SwipeLeftSetting(current: SwipeLeftAction, onSelect: (SwipeLeftActio
 
 /** Model downloads on mobile data: ask, always, or wait for Wi-Fi. */
 @Composable
-private fun CellularDownloadsSetting(current: com.voicepad.app.transcription.CellularDownloads, onSelect: (com.voicepad.app.transcription.CellularDownloads) -> Unit) {
+private fun CellularDownloadsSetting(current: com.voicepad.models.MobileData, onSelect: (com.voicepad.models.MobileData) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -1299,7 +1299,7 @@ private fun CellularDownloadsSetting(current: com.voicepad.app.transcription.Cel
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                com.voicepad.app.transcription.CellularDownloads.entries.forEach { option ->
+                com.voicepad.models.MobileData.entries.forEach { option ->
                     DropdownMenuItem(
                         text = { Text(option.label) },
                         onClick = { open = false; onSelect(option) },

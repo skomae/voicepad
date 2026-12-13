@@ -6,6 +6,7 @@ import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.voicepad.app.audio.AudioRecorder
+import com.voicepad.models.ModelSource
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -83,6 +84,7 @@ class Qwen3AsrEngine(modelDir: File) : FinalPassEngine {
         const val DISPLAY_NAME = "Qwen3-ASR 0.6B"
         const val ARCHIVE = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
         const val DOWNLOAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$ARCHIVE.tar.bz2"
+        val SOURCE = ModelSource(DOWNLOAD_URL, 878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96")
         /** The archive is ~880 MB; the files kept are about the same. */
         const val SIZE_MB = 880
         const val APPROXIMATE_SIZE = "~880 MB download"

@@ -278,7 +278,7 @@ private fun FinishStep(controller: RecordingController, state: RecordingControll
 @Composable
 private fun CellularDownloadsChoice(state: RecordingController.UiState, controller: RecordingController) {
     Text("On mobile data", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-    com.voicepad.app.transcription.CellularDownloads.entries.forEach { option ->
+    com.voicepad.models.MobileData.entries.forEach { option ->
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

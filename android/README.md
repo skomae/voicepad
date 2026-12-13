@@ -315,7 +315,8 @@ or only the first word reaches the app; the seed is dropped the moment real word
 arrive, and the caption view headlines only the newest sentence of it.
 
 The sherpa-onnx library (`app/libs/sherpa-onnx-2.0.3.aar`) is downloaded
-automatically from GitHub Releases on the first build.
+automatically from GitHub Releases on the first build, and so are voicepad-core's
+`voicepad-engine` and `voicepad-models` (model downloads that resume).
 
 ## Releases
 

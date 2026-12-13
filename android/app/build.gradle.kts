@@ -72,6 +72,29 @@ val downloadEngine by tasks.registering {
         tmp.renameTo(target)
     }
 }
+// Model downloads that resume, and the check behind a model already in use, from the same
+// releases (android/models there).
+val modelsVersion = "0.2.0"
+val modelsSha256 = "c4358aab20fa85f7d16542a6ed3c714dde37581d6e2c8ac531d31207584ab29b"
+val modelsAar = layout.projectDirectory.file("libs/voicepad-models-$modelsVersion.aar")
+
+val downloadModels by tasks.registering {
+    description = "Downloads the shared model download library."
+    val target = modelsAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/models-v$modelsVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == modelsSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $modelsSha256." }
+        tmp.renameTo(target)
+    }
+}
+
 // Chinese–English dictionary for the word breakdown, bundled as an asset so
 // it works offline. Built once from two downloads and kept out of git (like
 // the sherpa-onnx AAR and the Silero VAD model):
@@ -138,7 +161,7 @@ val downloadChineseDictionary by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadChineseDictionary) }
+tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadChineseDictionary) }
 
 // A missing or renamed asset silently disables the word breakdown (the sheet says
 // "the Chinese dictionary isn't included in this build"), so check the packaged APK
@@ -246,6 +269,7 @@ kotlin {
 dependencies {
     implementation(files(sherpaOnnxAar))
     implementation(files(engineAar))
+    implementation(files(modelsAar))
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")
