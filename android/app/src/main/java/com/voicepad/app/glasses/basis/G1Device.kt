@@ -52,7 +52,7 @@ internal class G1Device(
     // connection ----------------------------------------------------------------------------------
 
     suspend fun connect(context: Context): Boolean {
-        val manager = manager ?: G1BLEManager(context, ::onIncoming).also { created ->
+        val manager = manager ?: G1BLEManager(context, "$name ($address)", ::onIncoming).also { created ->
             manager = created
             scope.launch {
                 created.connectionState.collect {
@@ -95,10 +95,50 @@ internal class G1Device(
 
     // request and response ------------------------------------------------------------------------
 
-    private class Pending(val command: Byte, val response: CompletableDeferred<ByteArray>)
+    /**
+     * The packet we are waiting for an answer to. For 0x4E the request header carries the
+     * sequence number, total chunks and chunk index; an acknowledgement that echoes them must
+     * match all three, so a late answer for an earlier packet cannot complete a newer one.
+     */
+    private class Pending(
+        val command: Byte,
+        val seq: Int?,
+        val total: Int?,
+        val index: Int?,
+        val response: CompletableDeferred<ByteArray>,
+    ) {
+        fun matches(bytes: ByteArray): Boolean {
+            if (bytes.isEmpty() || bytes[0] != command) return false
+            // Only 0x4E gets the echoed-seq check: heartbeat/battery replies do NOT
+            // carry the 0xC9/0xCB status at index 1 (heartbeat validates [4]==0x04 via
+            // heartbeatAnswered, battery carries 0x66), and their validators run on the
+            // completed response. Requiring accepted() here would time out every beat
+            // and hold this arm's request lock for the timeout, stalling page writes.
+            return command != G1Protocol.TEXT || G1Protocol.accepted(bytes, seq, total, index)
+        }
+    }
 
     private val requestLock = Mutex()
     @Volatile private var pending: Pending? = null
+
+    /** The largest 0x4E text chunk both this arm's negotiated MTU and the protocol allow. */
+    val maxTextChunk: Int
+        get() = (mtu - ATT_OVERHEAD - G1Protocol.TEXT_HEADER_SIZE).coerceIn(1, G1Protocol.TEXT_CHUNK)
+
+    /** The negotiated ATT MTU (the safe BLE default until the MTU request answers). */
+    val mtu: Int
+        get() = manager?.negotiatedMtu ?: G1BLEManager.DEFAULT_MTU
+
+    private fun pendingFor(bytes: ByteArray): Pending {
+        val text = bytes[0] == G1Protocol.TEXT
+        return Pending(
+            command = bytes[0],
+            seq = if (text && bytes.size > 1) bytes[1].toInt() and 0xFF else null,
+            total = if (text && bytes.size > 2) bytes[2].toInt() and 0xFF else null,
+            index = if (text && bytes.size > 3) bytes[3].toInt() and 0xFF else null,
+            response = CompletableDeferred(),
+        )
+    }
 
     /**
      * Writes [bytes] and waits for the glasses' answer to that command;
@@ -106,11 +146,23 @@ internal class G1Device(
      */
     suspend fun request(bytes: ByteArray, timeoutMs: Long): ByteArray? = requestLock.withLock {
         val m = manager ?: return null
-        val waiting = Pending(bytes[0], CompletableDeferred())
+        val waiting = pendingFor(bytes)
         pending = waiting
         try {
-            if (!m.send(bytes)) return null
-            withTimeoutOrNull(timeoutMs) { waiting.response.await() }
+            if (!m.send(bytes)) {
+                DebugLog.w(TAG, "$name ($address): send failed for ${G1Protocol.hex(bytes.copyOfRange(0, minOf(9, bytes.size)))}…")
+                return null
+            }
+            val reply = withTimeoutOrNull(timeoutMs) { waiting.response.await() }
+            if (reply == null) {
+                DebugLog.w(
+                    TAG,
+                    "$name ($address): timeout after ${timeoutMs}ms waiting for ack of " +
+                        "cmd=0x${String.format("%02x", waiting.command.toInt() and 0xFF)} " +
+                        "seq=${waiting.seq} total=${waiting.total} index=${waiting.index}",
+                )
+            }
+            reply
         } finally {
             if (pending === waiting) pending = null
         }
@@ -128,7 +180,24 @@ internal class G1Device(
             }
         }
         val waiting = pending
-        if (waiting != null && waiting.command == bytes[0]) waiting.response.complete(bytes)
+        if (waiting != null && waiting.matches(bytes)) {
+            waiting.response.complete(bytes)
+            return
+        }
+        // A 4E frame that didn't match the packet in flight is a stale/repeated ack: drop it
+        // rather than letting it stand in for an earlier chunk or page.
+        if (bytes[0] == G1Protocol.TEXT) {
+            if (waiting != null) {
+                DebugLog.w(
+                    TAG,
+                    "$name ($address): ignored stale ack ${G1Protocol.hex(bytes)} " +
+                        "(waiting cmd=0x${String.format("%02x", waiting.command.toInt() and 0xFF)} " +
+                        "seq=${waiting.seq} total=${waiting.total} index=${waiting.index})",
+                )
+            } else {
+                DebugLog.d(TAG, "$name ($address): ignored late ack with nothing pending: ${G1Protocol.hex(bytes)}")
+            }
+        }
     }
 
     // keep-alive ----------------------------------------------------------------------------------
@@ -155,5 +224,7 @@ internal class G1Device(
         /** Every fourth beat (~30 s) asks for the battery instead. */
         const val BATTERY_EVERY = 4
         const val RESPONSE_TIMEOUT_MS = 1_500L
+        /** ATT header (3 bytes: opcode + handle/offset) on top of the 9-byte 0x4E header. */
+        const val ATT_OVERHEAD = 3
     }
 }

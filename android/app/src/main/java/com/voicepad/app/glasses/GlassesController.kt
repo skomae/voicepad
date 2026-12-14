@@ -6,16 +6,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicReference
 
 /** How long the last caption words stay on the glasses after the text goes blank. */
 private const val CAPTION_LINGER_MS = 5_000L
@@ -26,13 +27,24 @@ private const val POWER_SAVE_IDLE_MS = 60_000L
 /** How long the power-save notice stays up before the display blanks. */
 private const val POWER_SAVE_NOTICE_MS = 4_000L
 
+/** First wait before retrying a page that failed to reach both arms. */
+private const val RETRY_MIN_MS = 400L
+
+/** Cap on the retry backoff; the latest page is still retried while the link is up. */
+private const val RETRY_MAX_MS = 2_000L
+
 /**
  * Keeps a pair of Even Realities G1 glasses showing the conversation.
  *
  * Conversation mode does the listening, transcribing and translating; this
  * turns its stage into pages of five 40-column lines ([GlassesScreen]) and
- * writes each page once, only when it changes. The newest words win: a page
- * still on its way is dropped rather than queued behind a newer one.
+ * writes each page once, only when it changes. A single writer coroutine owns
+ * the display: every new page atomically replaces a single "newest page" slot,
+ * so obsolete queued pages are dropped, and after a write finishes the writer
+ * immediately picks up the newest page. A page in flight is never cancelled
+ * mid-packet (that could leave the two lenses showing different fragments);
+ * if a write fails or times out, the latest page is retried after a short
+ * backoff, and a newer page or [leave]/[stop] wins over the retry.
  *
  * The glasses outlive conversation mode: leaving it blanks the display but
  * keeps the link (and its heartbeat) up, and a minute with nothing new to show
@@ -61,6 +73,24 @@ class GlassesController(private val context: Context) {
     /** Bumped for every new page, so a power-save step knows something newer took over. */
     private var stamp = 0
 
+    /** A page queued for the writer. */
+    private data class Slot(
+        val page: List<String>,
+        /** [stamp] when queued: a newer page (or a quiet/leave) invalidates a failed slot. */
+        val at: Int,
+        /** Session pages restart the idle countdown when written; blanks don't. */
+        val armPowerSave: Boolean,
+    )
+
+    /** The page the writer is writing right now, if any (never cancelled mid-packet). */
+    private var writing: List<String>? = null
+    /** The newest page waiting to be written; replacing it drops the obsolete queued one. */
+    private val latest = AtomicReference<Slot?>(null)
+    /** Wakes the writer whenever [latest] changes; conflated, since the slot holds the newest. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    /** The only coroutine that writes pages, so an in-flight write is never cancelled midway. */
+    private val writer = scope.launch { writeLoop() }
+
     /** Whether the app still needs permission to use Bluetooth. */
     fun needsPermission(): Boolean = !BasisGlassesLink.hasPermission(context)
 
@@ -86,20 +116,17 @@ class GlassesController(private val context: Context) {
                 conversation.map { page(it) }.distinctUntilChanged(),
                 link.status,
             ) { page, status -> page to (status is GlassesStatus.Connected) }
-                .conflate()
                 .collect { (page, connected) ->
                     if (!connected) {
                         // Whatever was on the glasses is gone with the link.
                         sent = null
                         powerSave?.cancel()
                         powerSave = null
+                        latest.set(null)
                         return@collect
                     }
-                    if (page == null || page == sent) return@collect
-                    if (show(page)) {
-                        // Something new is on the display: the idle countdown starts again.
-                        armPowerSave()
-                    }
+                    if (page == null) return@collect
+                    submit(page, armPowerSave = true)
                 }
         }
     }
@@ -121,28 +148,33 @@ class GlassesController(private val context: Context) {
                 live.map { GlassesScreen.captions(it) }.distinctUntilChanged(),
                 link.status,
             ) { page, status -> page to (status is GlassesStatus.Connected) }
-                .conflate()
                 .collect { (page, connected) ->
                     if (!connected) {
                         // Whatever was on the glasses is gone with the link.
                         sent = null
                         linger?.cancel()
                         linger = null
+                        latest.set(null)
                         return@collect
                     }
-                    if (page == sent) return@collect
+                    if (page == sent) {
+                        // Back to what is already shown: drop anything queued behind it
+                        // (submit keeps it only if a different page is mid-write).
+                        submit(page)
+                        return@collect
+                    }
                     if (page.all { it.isEmpty() }) {
                         // Hold the last words a moment instead of wiping them the
                         // instant the text goes blank (a stop, or a pause between notes).
                         linger?.cancel()
                         linger = scope.launch {
                             delay(CAPTION_LINGER_MS)
-                            show(page)
+                            submit(page)
                         }
                     } else {
                         linger?.cancel()
                         linger = null
-                        show(page)
+                        submit(page)
                     }
                 }
         }
@@ -163,10 +195,8 @@ class GlassesController(private val context: Context) {
         session?.cancel()
         session = null
         quiet()
-        scope.launch {
-            if (link.status.value !is GlassesStatus.Connected) return@launch
-            show(GlassesScreen.blank)
-        }
+        if (link.status.value !is GlassesStatus.Connected) return
+        submit(GlassesScreen.blank)
     }
 
     /** Stops showing anything and lets the glasses go. */
@@ -179,6 +209,70 @@ class GlassesController(private val context: Context) {
             link.clear()
             link.close()
         }
+    }
+
+    /** The single writer: takes the newest page, writes it, then rechecks the slot. */
+    private suspend fun writeLoop() {
+        var retryDelay = RETRY_MIN_MS
+        for (ignored in wake) {
+            while (true) {
+                val slot = latest.get() ?: break
+                if (!latest.compareAndSet(slot, null)) continue
+                if (slot.page == sent) continue
+                // A newer page or quiet() already took over: this write may finish, but
+                // it must not restart the idle countdown over newer state.
+                val current = stamp == slot.at
+                writing = slot.page
+                val ok = try {
+                    show(slot.page)
+                } finally {
+                    writing = null
+                }
+                if (ok) {
+                    retryDelay = RETRY_MIN_MS
+                    if (slot.armPowerSave && current) armPowerSave()
+                    continue
+                }
+                // Failed (including the link's 5s outer timeout): retry the latest page
+                // after a short backoff unless a newer page or leave/stop took over.
+                delay(retryDelay)
+                retryDelay = (retryDelay * 2).coerceAtMost(RETRY_MAX_MS)
+                if (stamp == slot.at && latest.get() == null &&
+                    link.status.value is GlassesStatus.Connected
+                ) {
+                    latest.compareAndSet(null, slot)
+                }
+            }
+        }
+    }
+
+    /**
+     * Offers [page] to the writer. Only the newest page is kept; it is written
+     * immediately if the writer is idle, or right after the page in flight.
+     */
+    private fun submit(page: List<String>, armPowerSave: Boolean = false) {
+        // Already being written: don't duplicate it (a status/battery update re-emits the page).
+        if (writing == page) return
+        if (page == sent) {
+            // Back to what is already on the glasses. Keep it queued only when a
+            // different page is mid-write (it will replace that page); otherwise drop.
+            if (writing != null) {
+                stamp++
+                latest.set(Slot(page, stamp, armPowerSave))
+                wake.trySend(Unit)
+            } else {
+                latest.set(null)
+            }
+            return
+        }
+        val queued = latest.get()
+        if (queued != null && queued.page == page) {
+            if (armPowerSave && !queued.armPowerSave) latest.set(queued.copy(armPowerSave = true))
+            return
+        }
+        stamp++
+        latest.set(Slot(page, stamp, armPowerSave))
+        wake.trySend(Unit)
     }
 
     /**
@@ -216,13 +310,14 @@ class GlassesController(private val context: Context) {
         }
     }
 
-    /** Drops the idle countdown and any lingering clear: a new session starts fresh. */
+    /** Drops the idle countdown, any lingering clear and any queued page: a new session starts fresh. */
     private fun quiet() {
         powerSave?.cancel()
         powerSave = null
         linger?.cancel()
         linger = null
         stamp++
+        latest.set(null)
     }
 
     private fun page(state: ConversationController.UiState): List<String>? {
