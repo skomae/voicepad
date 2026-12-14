@@ -196,6 +196,71 @@ async def scenario_placeholders() -> None:
               "(no speech)" in transcript, transcript[:300])
 
 
+class _SessionView:
+    """The real session with the two pinned core signals overridden.
+
+    The core lane defines `low_input` and `dropped_utterances` as properties,
+    which a test must not assign over on the session itself; a delegating view
+    supplies them whether or not the session has them yet.
+    """
+
+    def __init__(self, inner, **values):
+        self._inner = inner
+        self._values = values
+
+    def __getattr__(self, name):
+        if name in self._values:
+            return self._values[name]
+        return getattr(self._inner, name)
+
+
+async def scenario_status_hints() -> None:
+    """The status line says when input is very quiet and when utterances drop."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-hints-"))
+    app = make_app("speech.wav", data, realtime=True)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.session is not None
+            real = app.session
+            status = str(app.query_one("#status", Static).content)
+            check("the status line starts with neither hint",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            # Idle: a quiet input is not hinted (nothing is being recorded), but
+            # a non-zero dropped count is visible.
+            app.session = _SessionView(real, low_input=True, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a quiet input is not hinted while idle", "input very quiet" not in status, status)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=2)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the dropped count shows in the status line",
+                  "dropped 2 utterances (model behind)" in status, status)
+            # Recording: a quiet input is a one-line warning, not a state change.
+            app.session = real
+            await pilot.press("space")
+            await pilot.pause(0.4)
+            check("the note is recording before the hint is shown", real.recording)
+            app.session = _SessionView(real, low_input=True, dropped_utterances=1)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a very quiet input shows the hint while recording",
+                  "input very quiet — check input device / other apps using the mic" in status, status)
+            check("a single dropped utterance reads singular",
+                  "dropped 1 utterance (model behind)" in status, status)
+            check("the quiet hint does not stop the recording", real.recording)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the hints clear when the signals go away",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            app.session = real
+    finally:
+        if app.session is not None:
+            app.session.stop()
+
+
 async def scenario_split() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-split-"))
     app = make_app("speech2.wav", data, realtime=True)
@@ -726,6 +791,7 @@ async def main():
     await scenario_typing()
     await scenario_split()
     await scenario_placeholders()
+    await scenario_status_hints()
     await scenario_speakers()
     await scenario_copy_while_listening()
     await scenario_edit_while_listening()

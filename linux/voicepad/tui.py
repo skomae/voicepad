@@ -609,6 +609,11 @@ class VoicepadApp(App):
             if behind:
                 # A stalled model must not read as a quiet room.
                 marker += f"  [yellow]{behind}s behind[/]"
+            if getattr(self.session, "low_input", False):
+                # A warning only: a quiet input never changes the state — the
+                # recording carries on, and the other app holding the mic is
+                # usually the thing to fix.
+                marker += "  [yellow]input very quiet — check input device / other apps using the mic[/]"
         else:
             marker = "[dim]○ ready[/]"
         bar = ("[bold]" if snapshot["speaking"] else "[dim]") + braille_meter(snapshot["level"]) + "[/]"
@@ -617,6 +622,12 @@ class VoicepadApp(App):
         text = f"{marker}  {bar}"
         if self.settings.copy_when_done:
             text += " [dim]⧉[/]"
+        dropped = getattr(self.session, "dropped_utterances", 0) or 0
+        if dropped > 0:
+            # Whole utterances the model fell behind on: the words are gone,
+            # so the count must be visible rather than only the delay.
+            text += (f"  [yellow]dropped {dropped} "
+                     f"utterance{'s' if dropped != 1 else ''} (model behind)[/]")
         remaining = self.session.seconds_to_split()
         if remaining is not None:
             secs = max(0, int(remaining + 0.5))

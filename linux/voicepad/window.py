@@ -746,7 +746,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
         # Right after the state word, so a stalled model is the first thing read
         # rather than something that looks like a quiet room.
         behind = self.session.behind_seconds()
-        return f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
+        label = f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
+        if getattr(self.session, "low_input", False):
+            # A warning only, never a state change: check the input device or
+            # whatever other app is holding the microphone.
+            label += " · input very quiet — check input device / other apps using the mic"
+        dropped = getattr(self.session, "dropped_utterances", 0) or 0
+        if dropped > 0:
+            label += f" · dropped {dropped} utterance{'s' if dropped != 1 else ''} (model behind)"
+        return label
 
     def _tick(self):
         self.store.flush_if_due()  # the debounce may delay a write, never swallow one
