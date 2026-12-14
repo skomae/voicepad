@@ -2,5 +2,5 @@
 
 APP_ID = "cc.x0t.VoicePad"
 APP_NAME = "VoicePad"
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 SAMPLE_RATE = 16000
