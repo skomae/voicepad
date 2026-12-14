@@ -14,15 +14,7 @@ class LlmNpuTest {
 
     @Test fun `only the models measured on the HTP may run there`() {
         val onNpu = LlmChoice.entries.filter { it.runsOnNpu }.map { it.name }
-        assertEquals(listOf("LFM2_5_1_2B"), onNpu)
-    }
-
-    @Test fun `the 2B is measured but stays on the CPU until the HTP hand-off is fixed`() {
-        // Its own bench is clean (25,593 op checks, byte-identical), but in the app its ~3 GiB
-        // load stalls behind the final pass's HTP session: the app must not hang on it.
-        val plan = LlmNpu.plan(LlmChoice.QWEN3_5_2B, measuredPhone)
-        assertFalse(plan.onNpu)
-        assertEquals(Why.NOT_MEASURED, plan.why)
+        assertEquals(listOf("LFM2_5_1_2B", "QWEN3_5_2B"), onNpu)
     }
 
     @Test fun `gemma stays on the CPU although its ops all ran`() {
@@ -48,7 +40,7 @@ class LlmNpuTest {
 
     @Test fun `a gate that could not answer is a no`() {
         // The arch probe failed: nothing about this phone is known, so nothing is assumed.
-        val plan = LlmNpu.plan(LlmChoice.LFM2_5_1_2B, Phone(npuSupported = null))
+        val plan = LlmNpu.plan(LlmChoice.QWEN3_5_2B, Phone(npuSupported = null))
         assertFalse(plan.onNpu)
         assertEquals(Why.UNTESTED_PHONE, plan.why)
     }
@@ -79,8 +71,8 @@ class LlmNpuTest {
         )
         val failed = Phone(npuSupported = false)
         assertEquals(
-            "LFM2.5 1.2B on the CPU (UNTESTED_PHONE, chip gate failed, allowed true, free true)",
-            LlmNpu.describe(LlmChoice.LFM2_5_1_2B, failed, LlmNpu.plan(LlmChoice.LFM2_5_1_2B, failed)),
+            "Qwen3.5 2B on the CPU (UNTESTED_PHONE, chip gate failed, allowed true, free true)",
+            LlmNpu.describe(LlmChoice.QWEN3_5_2B, failed, LlmNpu.plan(LlmChoice.QWEN3_5_2B, failed)),
         )
     }
 }

@@ -126,9 +126,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONArray
@@ -515,9 +512,6 @@ class RecordingController(
 
         /** How long the note model waits for the NPU slot before settling for the CPU. */
         private const val SLOT_WAIT_MS = 3_000L
-
-        /** How long an NPU load may take before the CPU takes the model (a fresh HTP loads in 1-4 s). */
-        private const val NPU_LOAD_TIMEOUT_MS = 20_000L
 
         /** The LLM the user picked, or the default. */
         fun savedLlmChoice(context: Context): LlmChoice =
@@ -4216,18 +4210,12 @@ class RecordingController(
      *
      * The engine keeps the process-wide [NpuSession] slot for as long as it is loaded (the HTP
      * holds one session, and the memory is the thing that's exclusive), so the slot is taken
-     * here — waiting [SLOT_WAIT_MS] for another model to let go — and every way out of this
-     * method that doesn't return an engine frees it first: the CPU load that follows must not
-     * queue behind a leak. Call from a background thread.
+     * here and every way out of this method that doesn't return an engine frees it first — the
+     * CPU load that follows must not queue behind a leak. Call from a background thread.
      */
     private suspend fun loadLlmOnNpu(choice: LlmChoice): LlmEngine? {
-        if (npuLlmStalled) {
-            // One stalled load per run: the CPU is a fine place for the note model.
-            DebugLog.i(TAG, "the NPU stalled on a load earlier — ${choice.shortName} loads on the CPU")
-            return null
-        }
         // Opening the pinned page frees the final pass's model in the same breath, so a slot
-        // that is busy this instant is usually free a moment later: wait, don't give up on it.
+        // that is busy this instant is often free a moment later: wait, don't give up on it.
         if (!NpuSession.acquire(SLOT_WAIT_MS)) {
             DebugLog.i(TAG, "the NPU is still in use — ${choice.shortName} loads on the CPU")
             return null
@@ -4241,68 +4229,23 @@ class RecordingController(
             NpuSession.release()
             return null
         }
-        // A load that follows the final pass's HTP session can stop dead inside llama_context
-        // (measured on the Find N6), and a hang is not an error the engine can report: the call
-        // only ends when it ends. So it gets a thread of its own and a deadline — a pool worker
-        // is no use here, as a stalled load also starves the coroutine that would time it out.
-        val engine = loadOnOwnThread(choice, kernel)
-        if (engine == null) return null
-        DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${engine.onNpu})")
-        return engine
-    }
-
-    /**
-     * [loadLlmOnNpu]'s native call, bounded by [NPU_LOAD_TIMEOUT_MS]. A model that lands after
-     * that is freed on arrival: it holds the DSP memory the next NPU load would need.
-     */
-    private suspend fun loadOnOwnThread(choice: LlmChoice, kernel: File): LlmEngine? {
-        val landed = AtomicReference<LlmEngine?>()
-        val failed = AtomicReference<Throwable?>()
-        val abandoned = AtomicBoolean(false)
-        npuLoader.submit {
-            val engine = try {
-                createLlmEngine(
-                    llmModels.file(choice),
-                    context.applicationInfo.nativeLibraryDir,
-                    noThinking = choice.noThinking,
-                    npuKernelDir = kernel.absolutePath,
-                )
-            } catch (e: Throwable) {
-                failed.set(e)
-                null
-            } ?: return@submit
-            if (abandoned.get()) runCatching { engine.release() } else landed.set(engine)
-        }
-        // Bounded wait, on a thread that is not the one that would resume a coroutine: the
-        // deadline has to hold even when the load has taken the dispatcher down with it.
-        val engine = withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + NPU_LOAD_TIMEOUT_MS
-            while (landed.get() == null && failed.get() == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(50)
+        return try {
+            createLlmEngine(
+                llmModels.file(choice),
+                context.applicationInfo.nativeLibraryDir,
+                noThinking = choice.noThinking,
+                npuKernelDir = kernel.absolutePath,
+            ).also {
+                DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${it.onNpu})")
             }
-            landed.get()
-        }
-        if (engine != null) return engine
-        abandoned.set(true)
-        // The load may have landed between the wait and now: that one is ours to free.
-        landed.getAndSet(null)?.let { late -> NpuSession.release(); runCatching { late.release() }; return null }
-        failed.get()?.let { e ->
+        } catch (e: CancellationException) {
+            NpuSession.release()
+            throw e
+        } catch (e: Throwable) {
             DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
             NpuSession.release()
-            return null
+            null
         }
-        npuLlmStalled = true
-        DebugLog.w(TAG, "the NPU didn't load ${choice.shortName} in ${NPU_LOAD_TIMEOUT_MS / 1000} s — the CPU takes it for this run")
-        NpuSession.release()
-        return null
-    }
-
-    /** Set when an NPU load stopped dead: the rest of this run's note model work is the CPU's. */
-    private var npuLlmStalled = false
-
-    /** One thread for NPU loads, so a stalled one can be left behind without taking a pool worker. */
-    private val npuLoader = Executors.newCachedThreadPool { r ->
-        Thread(r, "voicepad-npu-load").apply { isDaemon = true }
     }
 
     /**
