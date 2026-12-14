@@ -334,7 +334,10 @@ automatically from GitHub Releases on the first build, and so are voicepad-core'
 rebuilt, file splitting, and a notice when another app takes the microphone) and
 `voicepad-capability` (which speech model reads which languages, the step down to
 a lighter one that never drops a language, the RAM/core tier, and how far behind
-the recogniser is). Each is pinned by SHA-256 in `app/build.gradle.kts`.
+the recogniser is) and `voicepad-speechoutput` (the read-aloud player: request
+queue, MediaPlayer, WAV clip cache, phone-TTS fallback and voice-download state,
+with VoicePad's Kitten/MeloTTS voices and wording plugged in behind its
+interfaces). Each is pinned by SHA-256 in `app/build.gradle.kts`.
 
 ## Releases
 
