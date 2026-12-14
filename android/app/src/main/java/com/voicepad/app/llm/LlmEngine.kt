@@ -4,6 +4,9 @@ import java.io.File
 
 /** Post-processes text before it is typed out. Not thread-safe; callers serialise access. */
 interface LlmEngine {
+    /** True when this engine runs on the phone's NPU rather than its CPU. */
+    val onNpu: Boolean get() = false
+
     /** Rewrites [text] following [instruction] (see [LlmPrompt.system]). */
     suspend fun transform(text: String, instruction: String): String =
         transformStream(text, instruction) { }
@@ -47,4 +50,6 @@ fun createLlmEngine(
     nativeLibDir: String,
     threads: Int = LlamaEngine.DEFAULT_THREADS,
     noThinking: Boolean = false,
-): LlmEngine = LlamaEngine.create(modelFile, nativeLibDir, threads, noThinking)
+    /** The unpacked HTP kernel; the caller holds the [com.voicepad.app.NpuSession] slot for it. */
+    npuKernelDir: String? = null,
+): LlmEngine = LlamaEngine.create(modelFile, nativeLibDir, threads, noThinking, npuKernelDir)

@@ -3,6 +3,7 @@ package com.voicepad.app.transcription
 import android.content.Context
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.ModelPriority
+import com.voicepad.app.NpuSession
 import com.voicepad.engine.Qwen3Asr
 import com.voicepad.models.ModelSource
 import java.io.File
@@ -24,7 +25,14 @@ class Qwen3NpuEngine private constructor(private val model: Qwen3Asr) : FinalPas
         return Transcript(reply.text, reply.language, "${Qwen3AsrEngine.DISPLAY_NAME} (NPU)")
     }
 
-    override fun release() = CrashGuard.during(CrashGuard.Risky.NPU_ASR) { model.release() }
+    override fun release() {
+        // The NPU slot goes back even if freeing the model throws, or nothing else can use the NPU.
+        try {
+            CrashGuard.during(CrashGuard.Risky.NPU_ASR) { model.release() }
+        } finally {
+            NpuSession.release()
+        }
+    }
 
     companion object {
         const val ARCHIVE = "qwen3-asr-0.6B-q8-gguf"
@@ -45,7 +53,18 @@ class Qwen3NpuEngine private constructor(private val model: Qwen3Asr) : FinalPas
 
         fun create(context: Context, modelDir: File): Qwen3NpuEngine {
             check(NpuGate.isSupported(context)) { "This phone's NPU can't run the final pass." }
-            return Qwen3NpuEngine(ModelPriority.run { CrashGuard.during(CrashGuard.Risky.NPU_ASR) { Qwen3Asr.load(context, modelDir) } })
+            // One model on the NPU at a time, process-wide: the note model may be holding it.
+            check(NpuSession.tryAcquire(LOAD_WAIT_MS)) { "The NPU is busy with another model." }
+            val model = try {
+                ModelPriority.run { CrashGuard.during(CrashGuard.Risky.NPU_ASR) { Qwen3Asr.load(context, modelDir) } }
+            } catch (e: Throwable) {
+                NpuSession.release()
+                throw e
+            }
+            return Qwen3NpuEngine(model)
         }
+
+        /** Long enough for a model being freed on another thread, short enough not to stall a start. */
+        private const val LOAD_WAIT_MS = 10_000L
     }
 }

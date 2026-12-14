@@ -56,6 +56,7 @@ import com.voicepad.app.shizuku.ShizukuStatus
 import com.voicepad.app.llm.Guidance
 import com.voicepad.app.llm.LlmGuidance
 import com.voicepad.app.llm.LlmModelManager
+import com.voicepad.app.llm.LlmNpu
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.llm.Residency
 import com.voicepad.app.llm.createLlmEngine
@@ -71,6 +72,7 @@ import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.LanguageTags
 import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelManager
+import com.voicepad.app.transcription.NpuGate
 import com.voicepad.app.transcription.RtfWindow
 import com.voicepad.app.transcription.SherpaEngine
 import com.voicepad.app.transcription.SpeechDetector
@@ -79,6 +81,8 @@ import com.voicepad.app.transcription.SpokenLanguage
 import com.voicepad.app.transcription.StepDownOffer
 import com.voicepad.app.transcription.StepDownPrompt
 import com.voicepad.app.transcription.Transcript
+import com.voicepad.engine.LlamaModel
+import com.voicepad.engine.Npu
 import com.voicepad.app.transmit.AutoSend
 import com.voicepad.app.transmit.KeyboardHost
 import com.voicepad.app.transmit.KeyboardSend
@@ -502,6 +506,12 @@ class RecordingController(
         private const val CONFIRM_TIMEOUT_MS = 5_000L
         /** How often the gate re-checks the mic and the transcript. */
         private const val CONFIRM_POLL_MS = 200L
+
+        /** Whether the note model may use the NPU; off only if the user said so after a crash. */
+        private const val LLM_NPU_KEY = "llmNpu"
+
+        /** How long the note model waits for the NPU slot before settling for the CPU. */
+        private const val SLOT_WAIT_MS = 3_000L
 
         /** The LLM the user picked, or the default. */
         fun savedLlmChoice(context: Context): LlmChoice =
@@ -4037,6 +4047,18 @@ class RecordingController(
         else if (llm != null || llmLoadJob?.isActive == true) releaseLlm()
     }
 
+    /**
+     * Allows or forbids the phone's NPU for the note model — the crash prompt's answer when the
+     * app closed while it ran there. The backend is chosen at load, so a loaded model is
+     * replaced; the model itself is untouched.
+     */
+    fun setLlmNpu(allowed: Boolean) {
+        if (prefs.getBoolean(LLM_NPU_KEY, true) == allowed) return
+        prefs.edit { putBoolean(LLM_NPU_KEY, allowed) }
+        if (Residency.wantsLlm(residencyWhere())) loadLlm()
+        else if (llm != null || llmLoadJob?.isActive == true) releaseLlm()
+    }
+
     /** Uses [instruction] for the LLM rewrite and remembers it if it's the user's own. */
     /** Sets prompt [slot] (0 = prompt 1, 1 = prompt 2) and remembers it if it's the user's own. */
     fun setTypePrompt(instruction: String, slot: Int = 0) {
@@ -4140,13 +4162,18 @@ class RecordingController(
                     setLlmStatus(LlmStatus.Loading(p, true))
                 }
                 setLlmStatus(LlmStatus.Loading(1.0, false))
+                // Which backend can take it is decided before the load: the NPU is a different
+                // session and a different set of library calls, and it never falls back on its own.
+                val phone = npuPhone(choice)
+                val onNpu = LlmNpu.plan(choice, phone).onNpu
                 val engine = withContext(Dispatchers.Default) {
                     modelDownloads.load(choice.model, onDamaged = { llmDamaged(choice) }) {
-                        createLlmEngine(
-                            llmModels.file(choice),
-                            context.applicationInfo.nativeLibraryDir,
-                            noThinking = choice.noThinking,
-                        )
+                        // An NPU that won't take the model still leaves the note model working:
+                        // the same file loads on the CPU straight after.
+                        if (onNpu) loadLlmOnNpu(choice) ?: run {
+                            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU — loading it on the CPU instead")
+                            cpuLlmEngine(choice)
+                        } else cpuLlmEngine(choice)
                     }
                 }
                 llmMutex.withLock {
@@ -4170,6 +4197,75 @@ class RecordingController(
 
     /** Models whose file was damaged once since the app started, so a bad server isn't asked forever. */
     private val llmsDamaged = mutableSetOf<LlmChoice>()
+
+    /**
+     * The note model on the CPU: the portable path, and what an NPU failure falls back to.
+     * Call from a background thread.
+     */
+    private fun cpuLlmEngine(choice: LlmChoice): LlmEngine =
+        createLlmEngine(llmModels.file(choice), context.applicationInfo.nativeLibraryDir, noThinking = choice.noThinking)
+
+    /**
+     * The note model on the Hexagon NPU, or null with everything put back.
+     *
+     * The engine keeps the process-wide [NpuSession] slot for as long as it is loaded (the HTP
+     * holds one session, and the memory is the thing that's exclusive), so the slot is taken
+     * here and every way out of this method that doesn't return an engine frees it first — the
+     * CPU load that follows must not queue behind a leak. Call from a background thread.
+     */
+    private suspend fun loadLlmOnNpu(choice: LlmChoice): LlmEngine? {
+        // Opening the pinned page frees the final pass's model in the same breath, so a slot
+        // that is busy this instant is often free a moment later: wait, don't give up on it.
+        if (!NpuSession.acquire(SLOT_WAIT_MS)) {
+            DebugLog.i(TAG, "the NPU is still in use — ${choice.shortName} loads on the CPU")
+            return null
+        }
+        // The kernel comes out of the engine's assets; it can fail on a phone whose NPU the
+        // probe liked, and that failure is exactly as fatal as a failed load.
+        val kernel = runCatching {
+            CrashGuard.during(CrashGuard.Risky.NPU_LLM) { Npu.unpackKernel(context) }
+        }.getOrElse { e ->
+            DebugLog.w(TAG, "couldn't unpack the NPU kernel for ${choice.shortName}", e)
+            NpuSession.release()
+            return null
+        }
+        return try {
+            createLlmEngine(
+                llmModels.file(choice),
+                context.applicationInfo.nativeLibraryDir,
+                noThinking = choice.noThinking,
+                npuKernelDir = kernel.absolutePath,
+            ).also {
+                DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${it.onNpu})")
+            }
+        } catch (e: CancellationException) {
+            NpuSession.release()
+            throw e
+        } catch (e: Throwable) {
+            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
+            NpuSession.release()
+            null
+        }
+    }
+
+    /**
+     * What the phone can do with the NPU for this model, logged as it is decided. Only looked
+     * at here: [loadLlmOnNpu] taking the slot is what really decides.
+     */
+    private suspend fun npuPhone(choice: LlmChoice): LlmNpu.Phone {
+        // The chip gate is the final pass's, unchanged: the tested list first, so a phone nobody
+        // measured never loads the NPU library, and the arch probe inside the crash mark.
+        val gate = if (choice.runsOnNpu) {
+            withContext(Dispatchers.Default) { runCatching { NpuGate.isSupported(context) }.getOrNull() }
+        } else null
+        val phone = LlmNpu.Phone(
+            npuSupported = gate,
+            allowed = prefs.getBoolean(LLM_NPU_KEY, true),
+            free = NpuSession.isFree,
+        )
+        DebugLog.i(TAG, "note model backend: ${LlmNpu.describe(choice, phone, LlmNpu.plan(choice, phone))}")
+        return phone
+    }
 
     /** [choice]'s file is damaged and already deleted: stop using the model and download it again, once. */
     private fun llmDamaged(choice: LlmChoice) {

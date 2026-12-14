@@ -30,6 +30,12 @@ enum class LlmChoice(
      * same lesson inline in the system text instead (31/37).
      */
     val usesNegativeExampleTurn: Boolean = false,
+    /**
+     * True only for models measured op-for-op on the Hexagon NPU with byte-identical output
+     * (see `references/hexagon-llm-bench-results.md`). A capability of the model, not of the
+     * phone: the phone is [com.voicepad.app.llm.LlmNpu]'s question.
+     */
+    val runsOnNpu: Boolean = false,
 ) {
     /**
      * Liquid AI's edge-first hybrid: 16 layers, 32k context, under 1 GB of RAM,
@@ -46,6 +52,9 @@ enum class LlmChoice(
         731,
         1.0,
         "A fast hybrid that follows rewrite instructions well, with no thinking wait.",
+        // Measured on the Find N6: 0 op fallbacks in 10,625 checks, byte-identical output,
+        // decode 1.71x the CPU (32.1 → 54.7 tok/s).
+        runsOnNpu = true,
     ),
     QWEN_0_5B(
         "Qwen2.5 0.5B Instruct",
@@ -58,6 +67,10 @@ enum class LlmChoice(
         0.6,
         "Smallest and fastest — for quick clean-ups on any phone.",
     ),
+    /**
+     * Op-clean on the HTP, but its answers drift from the CPU's around token 28: the NPU
+     * would quietly change what the note says, so this one stays on the CPU.
+     */
     GEMMA_3_1B(
         "Gemma 3 1B it",
         "Gemma 1B",
@@ -122,6 +135,10 @@ enum class LlmChoice(
         "Qwen3.5's larger tier: best task extraction per gigabyte — 32 of 37 bench items, and it ignores empty notes.",
         noThinking = true,
         usesNegativeExampleTurn = true,
+        // Measured on the Find N6: 0 op fallbacks in 25,593 checks (GATED_DELTA_NET and
+        // SSM_CONV included, device side), byte-identical output, decode 1.73x the CPU. In the
+        // app it loads onto the HTP in 3.4-4.2 s with the final pass's session just released.
+        runsOnNpu = true,
     );
 
     val source: ModelSource get() = ModelSource(downloadUrl, bytes, sha256)

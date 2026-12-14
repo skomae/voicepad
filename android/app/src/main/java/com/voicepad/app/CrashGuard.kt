@@ -20,6 +20,8 @@ object CrashGuard {
         LOCAL_VOICE("speaking with an on-device voice", "Use the phone's voice", "Keep on-device voices"),
         LOCAL_LLM("rewriting text with the on-device model", "Turn the LLM off", "Keep it on"),
         NPU_ASR("running the final pass on the NPU", "Use the CPU instead", "Keep using the NPU"),
+        /** The note model's own NPU path: the final pass's mark says nothing about it. */
+        NPU_LLM("running the note model on the NPU", "Use the CPU instead", "Keep using the NPU"),
         HEAVY_ASR("transcribing with a large speech model", "Switch to a lighter model", "Keep this model"),
     }
 

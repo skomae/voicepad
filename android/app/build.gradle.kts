@@ -51,9 +51,9 @@ val downloadSileroVad by tasks.registering {
 // llama.cpp and the Snapdragon NPU engine, from voicepad-core's releases
 // (https://github.com/skomae/voicepad-core, android/engine). To try a local build, run
 // ./gradlew :engine:assembleRelease there and put the AAR at this path.
-val engineVersion = "0.1.0"
+val engineVersion = "0.2.0"
 // The release's SHA-256, from the .sha256 file beside it. Change it together with the version.
-val engineSha256 = "fca1ce0818c48bbbf7e07ac83820ab374300ca31e232a58b9d4d0b811aaba5ad"
+val engineSha256 = "661818d19224a88a4108833eff7d15f06309b29918a1131aede1eec5889623cb"
 val engineAar = layout.projectDirectory.file("libs/voicepad-engine-$engineVersion.aar")
 
 val downloadEngine by tasks.registering {
