@@ -11,6 +11,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsKittenModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.voicepad.models.ModelSource
+import com.voicepad.speechoutput.LocalVoiceSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,14 +24,14 @@ import java.io.File
 enum class LocalVoice(
     /** Release asset under k2-fsa/sherpa-onnx `tts-models`. */
     val archive: String,
-    val displayName: String,
+    override val displayName: String,
     val sizeLabel: String,
     /** Languages this voice is used for (the others go to the phone's voice). */
-    val languages: Set<String>,
+    override val languages: Set<String>,
     /** The archive's exact size, and its SHA-256 where the release states one. */
     private val archiveBytes: Long,
     private val archiveSha256: String?,
-) {
+) : LocalVoiceSpec {
     /** KittenTTS nano v0.8 (int8): tiny and fast; needs its pronunciation dictionary. */
     KITTEN_EN(
         "kitten-nano-en-v0_8-int8", "Kitten (English)", "37 MB", setOf("en"),
@@ -42,6 +43,9 @@ enum class LocalVoice(
      * to load, so the full one is kept.
      */
     MELO_ZH("vits-melo-tts-zh_en", "MeloTTS (Mandarin)", "167 MB", setOf("zh"), 167_006_755, null);
+
+    /** Stable id for the shared player's cache/state: the enum name keeps cached clips valid. */
+    override val id: String get() = name
 
     val source get() = ModelSource("$BASE/$archive.tar.bz2", archiveBytes, archiveSha256)
 
@@ -159,41 +163,3 @@ class LocalSynthesizer(val voice: LocalVoice, dir: File) {
 
     fun release() = tts.release()
 }
-
-/**
- * Writes [this] as a 16-bit mono WAV, scaled so the loudest sample sits near
- * full scale.
- *
- * MeloTTS comes back quiet. Measured with this model, same config: a sentence
- * peaks at -18.8 dBFS, a two-character word at -25.5, a single hanzi at -32 to
- * -38 — so 没 played as a click ("blep") on the phone speaker while the same
- * clip is perfectly good speech (periodicity 0.8-0.9, low zero-crossing rate).
- * Normalising brings all of them to about -0.5 dBFS. Only ever boosts, and the
- * library's own save() does no scaling at all.
- */
-fun GeneratedAudio.saveNormalized(file: File): Boolean = runCatching {
-    if (samples.isEmpty() || sampleRate <= 0) return@runCatching false
-    var peak = 0f
-    for (sample in samples) {
-        val level = kotlin.math.abs(sample)
-        if (level > peak) peak = level
-    }
-    // A single hanzi needs about +32 dB; the cap stops a near-silent clip's dither
-    // being amplified into noise.
-    val gain = if (peak > 1e-4f) (0.95f / peak).coerceAtMost(64f) else 1f
-    file.outputStream().buffered().use { out ->
-        val dataBytes = samples.size * 2
-        val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray()).putInt(36 + dataBytes).put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
-        header.putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
-        header.put("data".toByteArray()).putInt(dataBytes)
-        out.write(header.array())
-        val pcm = java.nio.ByteBuffer.allocate(dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        for (sample in samples) {
-            pcm.putShort((sample * gain * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-        }
-        out.write(pcm.array())
-    }
-    true
-}.getOrDefault(false)

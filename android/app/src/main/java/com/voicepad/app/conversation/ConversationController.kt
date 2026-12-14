@@ -21,7 +21,8 @@ import com.voicepad.app.glasses.GlassesScope
 import com.voicepad.app.transcription.ChunkPlanner.Span
 import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.SpeechDetector
-import com.voicepad.app.speech.SpeechOutput
+import com.voicepad.app.speech.LocalVoice
+import com.voicepad.speechoutput.SpeechOutput
 import com.voicepad.models.DamagedModelException
 import com.voicepad.recorder.AudioRecorder
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -69,7 +70,7 @@ import kotlin.coroutines.cancellation.CancellationException
 class ConversationController(
     private val context: Context,
     private val notes: RecordingController,
-    val speech: SpeechOutput,
+    val speech: SpeechOutput<LocalVoice>,
     val glasses: GlassesController,
 ) {
     data class Settings(
@@ -186,6 +187,13 @@ class ConversationController(
 
         /** Identifies a turn read out in one language, for the speaker icons. */
         fun speechId(turnId: Long, language: String) = "$turnId:$language"
+
+        /**
+         * Whether a read-aloud that didn't play should be tried again: a genuine failure does
+         * (up to MAX_SPEAK_ATTEMPTS), but a line dropped by stop() or a replacing say() is
+         * cancelled by the shared player and must not come back.
+         */
+        fun shouldRetrySpeech(cause: Throwable?): Boolean = cause != null && cause !is CancellationException
 
         /** Who said [turn], for labels and the saved transcript. */
         fun speakerLabel(turn: Turn): String = speakerLabel(turn.speaker, turn.language)
@@ -975,7 +983,7 @@ class ConversationController(
             val attempt = (speakAttempts[turn.id] ?: 0) + 1
             speakAttempts[turn.id] = attempt
             if (attempt <= MAX_SPEAK_ATTEMPTS) {
-                scope.launch { done.invokeOnCompletion { cause -> if (cause != null) spokenTurns -= turn.id } }
+                scope.launch { done.invokeOnCompletion { cause -> if (shouldRetrySpeech(cause)) spokenTurns -= turn.id } }
             }
         }
     }

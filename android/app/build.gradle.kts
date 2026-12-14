@@ -124,6 +124,32 @@ val downloadCapability by tasks.registering {
     }
 }
 
+// The shared speech-output library, from voicepad-core's releases (android/speechoutput):
+// playback of spoken replies (request queue, MediaPlayer, WAV clip cache, phone-TTS fallback,
+// voice-download state machine) with the app's own voices/wording behind its interfaces.
+// To try a local build, run ./gradlew :speechoutput:assembleRelease there.
+val speechoutputVersion = "0.1.0"
+// The release's SHA-256 (the AAR asset's digest). Change it together with the version.
+val speechoutputSha256 = "97180e7e85bced231a75c8a0cbb454c01880b679cca27ca3dc75f162b056a960"
+val speechoutputAar = layout.projectDirectory.file("libs/voicepad-speechoutput-$speechoutputVersion.aar")
+
+val downloadSpeechoutput by tasks.registering {
+    description = "Downloads the shared speech-output library."
+    val target = speechoutputAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/speechoutput-v$speechoutputVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == speechoutputSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $speechoutputSha256." }
+        tmp.renameTo(target)
+    }
+}
+
 // Model downloads that resume, and the check behind a model already in use, from the same
 // releases (android/models there).
 val modelsVersion = "0.2.0"
@@ -213,7 +239,7 @@ val downloadChineseDictionary by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadRecorder, downloadCapability, downloadChineseDictionary) }
+tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadRecorder, downloadCapability, downloadSpeechoutput, downloadChineseDictionary) }
 
 // A missing or renamed asset silently disables the word breakdown (the sheet says
 // "the Chinese dictionary isn't included in this build"), so check the packaged APK
@@ -324,6 +350,7 @@ dependencies {
     implementation(files(modelsAar))
     implementation(files(recorderAar))
     implementation(files(capabilityAar))
+    implementation(files(speechoutputAar))
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")
