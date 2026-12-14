@@ -815,7 +815,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.refresh()
 
     def on_note_finished(self, note_id, text):
-        # Only a note just recorded is pasted, not one transcribed again.
+        # Only a note just recorded is pasted, not one recovered at startup.
         was_live = self.live.pop(note_id, None) is not None
         self.preview.pop(note_id, None)
         if text and self.settings.copy_when_done:
@@ -894,8 +894,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
              "Keeps the note and its text; a recording left on disk by an older version is "
              "deleted permanently. Pinned notes keep theirs."),
             (cleanup.COMPRESS, "Compress recorded files after",
-             "Shrinks recordings left on disk to about a tenth of their size; notes still play "
-             "and can be transcribed again. Each file is checked before the original is removed."),
+             "Shrinks recordings left on disk to about a tenth of their size; notes still play. "
+             "Each file is checked before the original is removed."),
         ]:
             row = Adw.ComboRow(title=title, subtitle=detail, model=labels, subtitle_lines=0)
             row.set_selected(cleanup.AGES.index(self.settings.cleanup_age(action)))
@@ -1221,8 +1221,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
             original = next((r for r in revs if r.get("source") in ("TRANSCRIPTION", "RETRANSCRIPTION")), None)
             if revs and revs[-1].get("source") == "EDIT" and original:
                 items.append(("restore", "Restore the transcribed text", self._restore))
-            if audio and audio.exists():
-                items.append(("retranscribe", f"Transcribe again ({self.settings.engine.short_name})", self._retranscribe))
             items.append(("delete", "Delete", self._delete))
             for name, title, fn in items:
                 a = Gio.SimpleAction.new(name, None)
@@ -1292,10 +1290,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.store.add_revision(nid, latest["text"], "RESTORE", latest.get("engine"), latest.get("language"))
             self.refresh()
             self.toast("Transcribed text restored")
-
-    def _retranscribe(self, nid):
-        self.session.retranscribe(nid)
-        self.toast("Transcribing again…")
 
     def _delete(self, nid):
         if self.player.playing == nid:

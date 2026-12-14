@@ -8,7 +8,7 @@ pipeline lands here too. Only the UI and the microphone source are different:
     voicepad --tui --feed memo.wav # play a WAV into the app, no microphone
 
 Keys: space listen/stop, n split, c copy, A auto-copy, V paste into app, T
-split after…, E edit, p pin, s speakers, S settings, r transcribe again,
+split after…, E edit, p pin, s speakers, S settings,
 / search, q quit. The four keys with unintended consequences are capitals, so
 a stray lowercase press cannot fire them. Callbacks arrive on the ASR,
 microphone and final-pass threads, so they only write to `_State`; a timer
@@ -385,7 +385,6 @@ class VoicepadApp(App):
         Binding("p", "pin_note", "Pin"),
         Binding("s", "toggle_speakers", "Speakers"),
         Binding("S", "settings", "Settings"),
-        Binding("r", "retranscribe", "Again", show=False),
         Binding("slash", "search", "Search"),
         Binding("escape", "close_search", show=False),
         Binding("q", "quit", "Quit"),
@@ -814,8 +813,8 @@ class VoicepadApp(App):
                 continue
             if self.settings.copy_when_done:
                 self._copy_text(text)
-            # Only what this run recorded, and only once: a note transcribed
-            # again, or recovered at startup, is not dictation into another app.
+            # Only what this run recorded, and only once: a note recovered at
+            # startup is not dictation into another app.
             if (self.settings.paste_when_done and note_id in self._recorded_here
                     and note_id not in self._typed):
                 self._typed.add(note_id)  # marked before the worker: never twice
@@ -1043,18 +1042,6 @@ class VoicepadApp(App):
                 self.call_from_thread(self.say, "Final pass model ready · turn it on in S")
         except Exception as e:  # noqa: BLE001 — a failed download must not take the app down
             say("error", 0.0, f"The final pass model isn't available: {e}")
-
-    def action_retranscribe(self):
-        note = self._shown_note()
-        if not note or self.session is None:
-            return
-        path = self.store.audio_path(note) if self.store else None
-        if path is None or not path.exists():
-            self.say("No audio kept · this build never writes audio to disk")
-            return
-        self.session.retranscribe(note["id"])
-        self.say(f"Again · {self.session.choice.short_name}")
-        self.state.mark_dirty()
 
     def action_search(self):
         search = self.query_one("#search", Input)

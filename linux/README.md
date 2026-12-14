@@ -56,7 +56,7 @@ Flathub automatically.
   keys to other windows and GNOME only lets the focused app set the
   clipboard. GNOME asks once; the grant is remembered
   (`flatpak permission-reset cc.x0t.VoicePad` revokes it). Notes aren't typed into VoicePad's own
-  window, and notes you transcribe again aren't typed at all.
+  window, and notes recovered at startup aren't typed at all.
 - **Separate speakers** (the two-people button in the toolbar, also in the
   menu; off by default): tell voices apart in new notes. Each utterance gets
   a voice fingerprint from the same CAM++ model the Android app uses (28 MB,
@@ -83,15 +83,14 @@ Flathub automatically.
   the list is divided by day — *Today*, *Yesterday*, then e.g. *Wednesday 26
   November* — with pinned notes under *Pinned* at the top. Each note has
   buttons to edit, pin
-  (pinned notes stay at the top) and play. The ⋮ menu has *Transcribe again*
-  with the current model, *Restore the transcribed text* after an edit, and
-  delete. Search with Ctrl+F. An edit is saved as a new revision, so the
-  transcribed text is kept. **Copy when done** is on by default and puts each
+  (pinned notes stay at the top) and play. The ⋮ menu has *Restore the
+  transcribed text* after an edit, and delete. Search with Ctrl+F. An edit is
+  saved as a new revision, so the transcribed text is kept. **Copy when done** is on by default and puts each
   finished note on the clipboard.
 - **Automatic clean-up** (menu → Preferences), from the Android app: delete
   "No speech detected" notes, delete recorded files while keeping the text, or
-  compress a recording to Opus (~a tenth of the size; it still plays and
-  transcribes). Each one acts after a delay you choose: Off, immediately,
+  compress a recording to Opus (~a tenth of the size; it still plays). Each one
+  acts after a delay you choose: Off, immediately,
   3, 15 or 30 minutes, 1 h, 3 h, 24 h, 7 or 30 days. By default empty notes
   are deleted immediately, recorded files after 1 hour, and nothing is
   compressed. It runs at launch and every minute while the app is open. Notes
@@ -101,10 +100,10 @@ Flathub automatically.
   recorded by this build keeps its audio in memory and never writes one.
 - **Audio stays in memory**: a note's recording is held as float samples while
   the note is recorded and dropped when it finishes. Nothing is written under
-  `recordings/`, so there is nothing to delete, compress or leak. Three things
-  are given up for that: a crash loses the recording being made, a note cannot
-  be transcribed again from a file later (`r` says so), and a model that falls
-  behind drops the audio it could not read — the note keeps the partial text.
+  `recordings/`, so there is nothing to delete, compress or leak. Two things
+  are given up for that: a crash loses the recording being made, and a model
+  that falls behind drops the audio it could not read — the note keeps the
+  partial text.
 - **Crash-safe notes**: every change to the notes file is atomic, with a `.bak`
   copy, so the text survives a crash even though the audio does not.
 - **Final pass** (off by default, `S` then `f` in the terminal app): Qwen3-ASR
@@ -212,7 +211,6 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 | `V` | paste each finished note into the focused app (the same *Paste when done* setting) |
 | `s` | separate speakers from the next note |
 | `S` | settings: the final pass, and its model download |
-| `r` | transcribe again (only for a note that still has a file) |
 | `enter` | open the highlighted note |
 | `escape` | close the search / back to the feed |
 | `/` | search (`escape` closes it) |

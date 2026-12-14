@@ -58,7 +58,6 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `S` | settings: the final pass on / off, and its model download |
-| `r` | transcribe the selected note again (only a note that still has a file) |
 | `enter` | open the highlighted note (detail view) |
 | `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
@@ -98,7 +97,7 @@ from other apps, so there the desktop app's portal toggle is the way and `c`
 is the fallback. `VOICEPAD_TYPE` forces `macos`, `quartz`, `xdotool` or `none`.
 If the terminal still has focus nothing is typed — those keys would land in the
 app itself, where `q` quits — and the strip says to click into the window. Notes
-transcribed again, or recovered at startup, are never typed.
+recovered at startup are never typed.
 
 `T` asks how long a pause has to be before a new note starts. Any whole number
 of seconds, 1 to 3600, not just the presets; it is remembered in
@@ -133,9 +132,8 @@ note on; a phrase still needs a `spoken => canonical` rule of its own.
 The text is the note; the voice is not kept. A note's audio is held in memory
 as float samples while it is recorded and dropped when it finishes: nothing is
 ever written under `recordings/`, so there is nothing to play back and nothing
-on disk to leak. A crash loses the recording being made, and `r` says "No audio
-kept · this build never writes audio to disk" — only a note from an older
-version (or an import) still has a file to transcribe again.
+on disk to leak. A crash loses the recording being made; only a note from an
+older version (or an import) still has a file on disk.
 
 ## Final pass
 

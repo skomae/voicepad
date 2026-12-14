@@ -18,7 +18,7 @@
       <li>Parakeet v3 (25 European languages), SenseVoice (Mandarin, Cantonese, Japanese, Korean), and Whisper models, downloaded once</li>
       <li>Live preview of the sentence in progress</li>
       <li>Split a note at any instant without stopping the microphone</li>
-      <li>Notes with their audio: play, copy, pin, search, transcribe again</li>
+      <li>Notes with their audio: play, copy, pin, search</li>
     </ul>
   </description>
   <launchable type="desktop-id">cc.x0t.VoicePad.desktop</launchable>

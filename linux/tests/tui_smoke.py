@@ -150,10 +150,6 @@ async def scenario_basic() -> None:
         check("p pins the selected note", pinned)
         strip = str(app.query_one("#log", Static).content)
         check("pinning streams into the status strip", "Pinned" in strip, strip)
-        await pilot.press("r")
-        await pilot.pause(0.3)
-        strip = str(app.query_one("#log", Static).content)
-        check("r explains there is no audio to redo", "No audio kept" in strip, strip)
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the list gains a Pinned divider", any("Pinned" in l for l in labels), str(labels[:6]))
 
