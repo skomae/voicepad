@@ -90,6 +90,20 @@ def copy_preview(text: str, limit: int = 140) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
+def note_placeholder(status: str | None) -> str:
+    """What an empty note reads as.
+
+    Only a terminal note has heard "no speech": a note still queued for
+    transcription is not transcribed yet, and calling it silent made a busy
+    machine look like it lost the dictation.
+    """
+    if status == RECORDING:
+        return "(listening…)"
+    if status in (PENDING, IN_PROGRESS):
+        return "(transcribing…)"
+    return "(no speech)"
+
+
 class _SplitScreen(ModalScreen[str | None]):
     """Asks how long a pause has to be before a new note starts.
 
@@ -691,7 +705,7 @@ class VoicepadApp(App):
         star = "★ " if note.get("pinned") else ""
         text = (current_text(note) or note.get("partialText") or "").replace("\n", " ")
         if not text:
-            text = "(listening…)" if status == RECORDING else "(no speech)"
+            text = note_placeholder(status)
         text = text if len(text) <= 64 else text[:63] + "…"
         when = dates.relative(note["createdAt"])
         return f"{icon}[dim]{when:>10}[/]  {star}{escape(text)}"
@@ -751,7 +765,7 @@ class VoicepadApp(App):
                 for line in wrapped[1:]:
                     top.append("\n" + " " * 10 + line)
             else:
-                top.append("(no speech)", style="dim")
+                top.append(note_placeholder(n.get("status")), style="dim")
             top.append("\n\n")
 
         if not top.plain:
