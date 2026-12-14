@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp, braille_meter, copy_preview, note_placeholder, split_meter  # noqa: E402
+from voicepad.tui import VoicepadApp, WAIT_IDLE_SECONDS, _wait_idle, braille_meter, copy_preview, note_placeholder, split_meter  # noqa: E402
 from voicepad import autosplit, dictionary, typing as typing_module  # noqa: E402
 from textual.widgets import Label, Static  # noqa: E402
 
@@ -786,6 +786,24 @@ async def main():
           rule.seconds_until_split(0, 3 * rate, True, rate, rate) is None)
     check("nothing said yet, no countdown",
           rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
+    calls = []
+
+    class _TimedSession:
+        def wait_idle(self, timeout=None):
+            calls.append(timeout)
+            return False
+
+    class _OldSession:
+        def wait_idle(self, polish=True):  # a session before the timed wait
+            calls.append(("old", polish))
+
+    check("quit waits for queued text with a bounded timeout",
+          _wait_idle(_TimedSession()) is False and calls == [2.0], str(calls))
+    check("the quit wait timeout is a couple of seconds",
+          WAIT_IDLE_SECONDS == 2.0, str(WAIT_IDLE_SECONDS))
+    calls.clear()
+    check("a session without the timed wait still gets its old call",
+          _wait_idle(_OldSession()) is True and calls == [("old", True)], str(calls))
     await scenario_basic()
     await scenario_autocopy()
     await scenario_typing()

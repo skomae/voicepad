@@ -18,6 +18,24 @@ from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, cur
 from .session import PREVIEW_SECONDS, Listener, Session  # noqa: E402
 from .settings import Settings  # noqa: E402
 
+
+#: Seconds quit waits for the last transcription: enough for a normal finish,
+#: bounded so a wedged worker cannot hang the exit.
+WAIT_IDLE_SECONDS = 2.0
+
+
+def _wait_idle(session, timeout: float = WAIT_IDLE_SECONDS):
+    """Let the queued text land, but never let quit hang on it.
+
+    Returns True when the queue drained, False on timeout (or when the session
+    predates the timed wait); anything unfinished is recovered at next launch.
+    """
+    try:
+        return session.wait_idle(timeout=timeout)
+    except TypeError:  # a session without the timed wait: the old blocking call
+        session.wait_idle()
+        return True
+
 SILENT_INPUT = 3 * 16000  # samples of exact zeros before warning
 
 CSS = """
@@ -1359,8 +1377,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         def finish():
             done = threading.Event()
-            threading.Thread(target=lambda: (self.session.wait_idle(), done.set()), daemon=True).start()
-            done.wait(timeout=60)
+            threading.Thread(target=lambda: (_wait_idle(self.session), done.set()), daemon=True).start()
+            done.wait(timeout=15)
             GLib.idle_add(lambda: (app.release(), app.quit()))
 
         threading.Thread(target=finish, daemon=True).start()
