@@ -135,9 +135,13 @@ enum class LlmChoice(
         "Qwen3.5's larger tier: best task extraction per gigabyte — 32 of 37 bench items, and it ignores empty notes.",
         noThinking = true,
         usesNegativeExampleTurn = true,
-        // Measured on the Find N6: 0 op fallbacks in 25,593 checks (GATED_DELTA_NET and
-        // SSM_CONV included, device side), byte-identical output, decode 1.73x the CPU.
-        runsOnNpu = true,
+        // Measured HTP-safe on its own (0 op fallbacks in 25,593 checks, byte-identical,
+        // decode 1.73x) but NOT enabled here: in the app its ~3 GiB device-side load stalls
+        // inside llama_context building when it follows the final pass's HTP session in the
+        // same process (reproduced twice on the Find N6; from a fresh process it loads in
+        // 4.2 s and decodes fine). Stays on the CPU until the engine reclaims the HTP session
+        // on release — then flip [runsOnNpu] and nothing else.
+        runsOnNpu = false,
     );
 
     val source: ModelSource get() = ModelSource(downloadUrl, bytes, sha256)

@@ -115,6 +115,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -509,6 +510,12 @@ class RecordingController(
 
         /** Whether the note model may use the NPU; off only if the user said so after a crash. */
         private const val LLM_NPU_KEY = "llmNpu"
+
+        /** How long the note model waits for the NPU slot before settling for the CPU. */
+        private const val SLOT_WAIT_MS = 3_000L
+
+        /** How long an NPU load may take before the CPU takes the model (a fresh HTP loads in 1-4 s). */
+        private const val NPU_LOAD_TIMEOUT_MS = 20_000L
 
         /** The LLM the user picked, or the default. */
         fun savedLlmChoice(context: Context): LlmChoice =
@@ -4207,11 +4214,19 @@ class RecordingController(
      *
      * The engine keeps the process-wide [NpuSession] slot for as long as it is loaded (the HTP
      * holds one session, and the memory is the thing that's exclusive), so the slot is taken
-     * here and every way out of this method that doesn't return an engine frees it first — the
-     * CPU load that follows must not queue behind a leak. Call from a background thread.
+     * here — waiting [SLOT_WAIT_MS] for another model to let go — and every way out of this
+     * method that doesn't return an engine frees it first: the CPU load that follows must not
+     * queue behind a leak. Call from a background thread.
      */
-    private fun loadLlmOnNpu(choice: LlmChoice): LlmEngine? {
-        if (!NpuSession.tryAcquire()) {
+    private suspend fun loadLlmOnNpu(choice: LlmChoice): LlmEngine? {
+        if (npuLlmStalled) {
+            // One stalled load per run: the CPU is a fine place for the note model.
+            DebugLog.i(TAG, "the NPU stalled on a load earlier — ${choice.shortName} loads on the CPU")
+            return null
+        }
+        // Opening the pinned page frees the final pass's model in the same breath, so a slot
+        // that is busy this instant is usually free a moment later: wait, don't give up on it.
+        if (!NpuSession.acquire(SLOT_WAIT_MS)) {
             DebugLog.i(TAG, "the NPU is still in use — ${choice.shortName} loads on the CPU")
             return null
         }
@@ -4224,24 +4239,44 @@ class RecordingController(
             NpuSession.release()
             return null
         }
-        return try {
+        // A load that follows the final pass's HTP session can stop dead inside llama_context
+        // (measured on the Find N6), and a hang is not an error the engine can report: the call
+        // only ends when it ends. So it runs detached and is trusted for a while, and the CPU
+        // takes over if it takes too long — the user gets their model either way.
+        val load = scope.async(Dispatchers.Default) {
             createLlmEngine(
                 llmModels.file(choice),
                 context.applicationInfo.nativeLibraryDir,
                 noThinking = choice.noThinking,
                 npuKernelDir = kernel.absolutePath,
-            ).also {
-                DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${it.onNpu})")
-            }
+            )
+        }
+        val engine = try {
+            withTimeoutOrNull(NPU_LOAD_TIMEOUT_MS) { load.await() }
         } catch (e: CancellationException) {
             NpuSession.release()
             throw e
         } catch (e: Throwable) {
             DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
             NpuSession.release()
-            null
+            return null
         }
+        if (engine == null) {
+            // Whatever lands from here is nobody's: free it when it does, and don't ask again.
+            load.invokeOnCompletion { cause ->
+                if (cause == null) runCatching { load.getCompleted().release() }
+            }
+            if (load.isActive) npuLlmStalled = true
+            DebugLog.w(TAG, "the NPU didn't load ${choice.shortName} in ${NPU_LOAD_TIMEOUT_MS / 1000} s — the CPU takes it for this run")
+            NpuSession.release()
+            return null
+        }
+        DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${engine.onNpu})")
+        return engine
     }
+
+    /** Set when an NPU load stopped dead: the rest of this run's note model work is the CPU's. */
+    private var npuLlmStalled = false
 
     /**
      * What the phone can do with the NPU for this model, logged as it is decided. Only looked
