@@ -57,6 +57,7 @@ import com.voicepad.app.llm.Guidance
 import com.voicepad.app.llm.LlmGuidance
 import com.voicepad.app.llm.LlmModelManager
 import com.voicepad.app.llm.LlmPrompt
+import com.voicepad.app.llm.Residency
 import com.voicepad.app.llm.createLlmEngine
 import com.voicepad.app.transcription.AudioLevel
 import com.voicepad.app.transcription.CapabilityDetector
@@ -486,6 +487,12 @@ class RecordingController(
         /** A note longer than this is not rewritten: a small model would lose its thread. */
         private const val MAX_NOTE_REWRITE_CHARS = 4000
         /**
+         * How long a model loaded for a rewrite the user asked for stays: long enough to ask
+         * again without loading it twice, short enough that it is gone while they do something
+         * else. The pinned page keeps it regardless (see [Residency]).
+         */
+        private const val LLM_IDLE_MS = 60_000L
+        /**
          * Most robust to distant, noisy speech: in testing with echo and
          * background noise it made 10% word errors where Parakeet made 41%.
          */
@@ -684,6 +691,15 @@ class RecordingController(
     /** True once [commitSendJob] has picked its text and is copying/typing it. */
     @Volatile private var commitSendTyping = false
     private val llmMutex = Mutex()
+
+    /**
+     * Where the note model may be hot: the pinned page, with the app in front of the user.
+     * Both are set from the UI and the activity, and [reconcileResidency] does the rest.
+     */
+    @Volatile private var pinnedPageVisible = false
+    @Volatile private var appInFront = true
+    /** Lets an on-demand load go once the rewrite the user asked for has been idle a while. */
+    private var llmIdleJob: Job? = null
 
     // Vocal confirmation gate (see armConfirmation): hum → send, silence → nothing.
     private var confirmJob: Job? = null
@@ -1091,6 +1107,8 @@ class RecordingController(
                 setStatus(EngineStatus.Ready)
                 refreshInstalled()
                 processQueue()
+                // The page may have changed while this loaded: the models follow the user.
+                reconcileResidency()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1288,7 +1306,10 @@ class RecordingController(
         processTranslations()
         extractionTried.clear()
         processExtractions()
-        if (engine == null && loadJob?.isActive != true) loadEngine() else processQueue()
+        // The models follow where the user is: the speech model in the app, the note model on
+        // the pinned page (see [Residency]). Notes waiting for transcription go when it's ready.
+        reconcileResidency()
+        if (engine != null) processQueue()
         finalPass.prepare()
     }
 
@@ -1304,6 +1325,10 @@ class RecordingController(
             return
         }
         cancelConfirmation()
+        // The speech model steps aside while the pinned page is open (see [Residency]); capture
+        // gets it back before the first words are read, so a recording started there still
+        // has live text.
+        if (engine == null && loadJob?.isActive != true) loadEngine()
         val fileName = "${UUID.randomUUID()}.wav"
         try {
             // A chosen mic that isn't connected falls back to the phone's default.
@@ -1806,10 +1831,13 @@ class RecordingController(
      * Gives a finished note the model's version of its text, in the background: the
      * note is saved and shown straight away, and the rewrite appears under it when
      * it is ready. Skipped when the note already has one, when rewriting is off,
-     * and for notes too long for a small model to hold.
+     * for notes too long for a small model to hold — and anywhere but the pinned
+     * page, since this is automatic work and the model is hot only there (see
+     * [Residency]). A rewrite the live transcript already made stays on the note.
      */
     private fun rewriteNote(noteId: String) {
         if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
+        if (!Residency.allowsAutomaticWork(residencyWhere())) return
         scope.launch {
             val note = store.notes.value.firstOrNull { it.id == noteId } ?: return@launch
             val revision = note.revisions.lastOrNull() ?: return@launch
@@ -3864,12 +3892,112 @@ class RecordingController(
 
     // endregion
 
+    // region Residency: which models sit in memory
+
+    /**
+     * The pinned-notes page opened or closed. It is the one place the note model stays hot:
+     * there it loads and the speech models step aside; leaving releases it and loads them
+     * back, so the next recording starts on a warm model (see [Residency]).
+     */
+    fun setPinnedPageVisible(visible: Boolean) {
+        if (visible == pinnedPageVisible) return
+        pinnedPageVisible = visible
+        // The page being open is itself the reason to stay loaded: an idle release would undo it.
+        if (visible) llmIdleJob?.cancel()
+        reconcileResidency()
+        // Going hot is also when the notes that were waiting for the model get read.
+        if (visible && Residency.allowsAutomaticWork(residencyWhere())) processExtractions()
+    }
+
+    /** The app came to the front, or left it: nothing stays hot behind another app. */
+    fun setAppInFront(front: Boolean) {
+        if (front == appInFront) return
+        appInFront = front
+        reconcileResidency()
+    }
+
+    /** Where the user is, as far as the models are concerned. */
+    private fun residencyWhere() = Residency.Where(
+        pinnedPage = pinnedPageVisible,
+        appInFront = appInFront,
+        llmEnabled = _state.value.llmEnabled,
+        micBusy = _state.value.isRecording || conversationActive,
+    )
+
+    /**
+     * Loads and releases models to match where the user is, and does nothing when they already
+     * match. Idempotent: safe to call from every place that changes what is on screen.
+     */
+    private fun reconcileResidency() {
+        val where = residencyWhere()
+        val loaded = Residency.Loaded(
+            llm = llm != null,
+            llmLoading = llmLoadJob?.isActive == true,
+            speech = engine != null,
+            speechLoading = loadJob?.isActive == true,
+            finalPass = finalPass.state.value.status is FinalPass.Status.Ready,
+            finalPassBusy = finalPass.state.value.polishing.isNotEmpty(),
+        )
+        val move = Residency.move(where, loaded)
+        if (move.nothing) return
+        DebugLog.i(TAG, "residency: pinned=${where.pinnedPage} enabled=${where.llmEnabled} busy=${where.micBusy} $move")
+        if (move.releaseLlm) releaseLlm()
+        if (move.loadLlm) loadLlm()
+        if (move.unloadFinalPass) finalPass.stepAside()
+        if (move.unloadSpeech) unloadSpeechForLlm()
+        if (move.loadSpeech) loadEngine()
+        if (move.loadFinalPass) finalPass.resume()
+    }
+
+    /**
+     * Frees the live speech models while the note model has the memory. Never while the
+     * microphone is busy: a recording keeps its model until it is done with it.
+     *
+     * Notes still waiting for transcription keep waiting: the queue runs only while a model is
+     * ready, so it steps out at its next turn and starts again when the model is back.
+     */
+    private fun unloadSpeechForLlm() {
+        if (_state.value.isRecording || conversationActive) return
+        val job = loadJob
+        loadJob?.cancel()
+        loadJob = null
+        scope.launch {
+            // A load in flight finishes (or gives up) first: whatever it leaves behind is
+            // released below rather than stranded.
+            job?.join()
+            // And a call in flight is waited for: freeing a model under a running decode
+            // crashes natively.
+            val old = engineMutex.withLock { engine.also { engine = null } }
+            setStatus(EngineStatus.Idle)
+            if (old != null) releaseOffMain(old::release)
+        }
+    }
+
+    /**
+     * Nothing keeps an on-demand load: once the rewrite the user asked for has been idle for
+     * [LLM_IDLE_MS], the model goes again — unless the pinned page is open, which asks for it.
+     */
+    private fun llmMayGoIdle() {
+        llmIdleJob?.cancel()
+        llmIdleJob = scope.launch {
+            // A model still loading (a download can take minutes) is not idle: the ask is
+            // answered first, and the model goes a full window after that.
+            while (llmLoadJob?.isActive == true) delay(LLM_IDLE_MS)
+            delay(LLM_IDLE_MS)
+            llmIdleJob = null
+            reconcileResidency()
+        }
+    }
+
+    // endregion
+
     // region LLM transformer
 
     fun setLlmEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("llmEnabled", enabled) }
         _state.update { it.copy(llmEnabled = enabled) }
-        if (enabled) loadLlm() else releaseLlm()
+        // Loads only where it may be hot; off, it goes wherever the user is.
+        reconcileResidency()
         if (enabled) processExtractions()
     }
 
@@ -3904,7 +4032,9 @@ class RecordingController(
         if (choice == _state.value.llmChoice) return
         prefs.edit { putString("llmChoice", choice.name) }
         _state.update { it.copy(llmChoice = choice) }
-        if (_state.value.llmEnabled) loadLlm()
+        // A model in memory is the old one: hot where it may be, gone otherwise.
+        if (Residency.wantsLlm(residencyWhere())) loadLlm()
+        else if (llm != null || llmLoadJob?.isActive == true) releaseLlm()
     }
 
     /** Uses [instruction] for the LLM rewrite and remembers it if it's the user's own. */
@@ -4060,6 +4190,8 @@ class RecordingController(
     }
 
     private fun releaseLlm() {
+        llmIdleJob?.cancel()
+        llmIdleJob = null
         val job = llmLoadJob
         job?.cancel()
         llmLoadJob = null
@@ -4090,38 +4222,46 @@ class RecordingController(
     /** Starts loading the model if it isn't loaded or loading (for one-off rewrites). */
     fun ensureLlm() {
         if (llm == null && _state.value.llmStatus !is LlmStatus.Loading) loadLlm(force = true)
+        // Loaded for a one-off, not to stay: it is let go once the asking stops.
+        llmMayGoIdle()
     }
 
     /**
-     * The model's rewrite of [text] with [prompt], or null if no model is
-     * loaded or it failed. Cached. Holds [llmMutex] for the whole call so
-     * the engine can't be released underneath it.
+     * The model's rewrite of [text] with [prompt], or null if it failed. Cached. Loads the
+     * model when it isn't loaded — a rewrite the user asked for works wherever they are, and
+     * the model is let go again once they stop asking (see [llmMayGoIdle]). Holds [llmMutex]
+     * for the whole call so the engine can't be released underneath it.
      */
     suspend fun interpret(text: String, prompt: String): String? {
         if (text.isBlank()) return null
         interpretationCache[prompt to text]?.let { return it }
-        val result = llmMutex.withLock {
-            val engine = llm ?: return null
-            try {
-                // The user's dictionary words, so the rewrite spells them their way.
-                val instruction = LlmPrompt.withVocabulary(prompt, dictionaries.activeWords())
-                withContext(Dispatchers.Default) {
-                    val first = engine.transform(text, instruction)
-                    // The worked example came back instead of an edit: ask once more without it.
-                    if (LlmPrompt.isExampleEcho(first)) {
-                        engine.transformStream(text, instruction, withExample = false) { }
-                    } else {
-                        first
-                    }
-                }.takeIf { it.isNotBlank() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-        } ?: return null
-        interpretationCache[prompt to text] = result
-        return result
+        if (awaitLlm() == null) return null
+        try {
+            val result = llmMutex.withLock {
+                val engine = llm ?: return null
+                try {
+                    // The user's dictionary words, so the rewrite spells them their way.
+                    val instruction = LlmPrompt.withVocabulary(prompt, dictionaries.activeWords())
+                    withContext(Dispatchers.Default) {
+                        val first = engine.transform(text, instruction)
+                        // The worked example came back instead of an edit: ask once more without it.
+                        if (LlmPrompt.isExampleEcho(first)) {
+                            engine.transformStream(text, instruction, withExample = false) { }
+                        } else {
+                            first
+                        }
+                    }.takeIf { it.isNotBlank() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            } ?: return null
+            interpretationCache[prompt to text] = result
+            return result
+        } finally {
+            llmMayGoIdle()
+        }
     }
 
     /** The instruction the live rewrite follows. */
@@ -4143,79 +4283,89 @@ class RecordingController(
         // hand finishes, rather than cancelling it and starting over.
         if (rewriteJob?.isActive == true) return
         rewriteJob = scope.launch {
-            while (true) {
-                delay(LIVE_TRANSFORM_DEBOUNCE_MS)
-                // Rewriting was turned off mid-recording: stop where we are.
-                if (!_state.value.rewriteEnabled) return@launch
-                if (awaitLlm() == null) return@launch
-                val instruction = rewriteInstruction()
-                // One quiet pass for each finished utterance that doesn't have one yet.
-                for (segment in s.segments) {
-                    if (segment.rewritten != null || !NoSpeechText.isSubstantive(segment.text)) continue
-                    val made = try {
-                        rewrite(segment.text, instruction)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        DebugLog.w(TAG, "rewrite of a finished utterance failed", e)
-                        return@launch
-                    }
-                    segment.rewritten = made
-                    publishLiveRewrite(s, LiveTransform.Status.DONE)
-                }
-                if (s !== session) return@launch
-                publishLiveRewrite(s)
-                val tail = s.tail
-                if (tail.text.isBlank()) return@launch
-                var first = true
+            try {
+                liveRewrite(s)
+            } finally {
+                // A rewrite is not a reason to keep the model: it goes once the asking stops.
+                llmMayGoIdle()
+            }
+        }
+    }
+
+    /** The loop behind [rewriteLive]: finished utterances first, then the one being spoken. */
+    private suspend fun liveRewrite(s: LiveSession) {
+        while (true) {
+            delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+            // Rewriting was turned off mid-recording: stop where we are.
+            if (!_state.value.rewriteEnabled) return
+            if (awaitLlm() == null) return
+            val instruction = rewriteInstruction()
+            // One quiet pass for each finished utterance that doesn't have one yet.
+            for (segment in s.segments) {
+                if (segment.rewritten != null || !NoSpeechText.isSubstantive(segment.text)) continue
                 val made = try {
-                    rewrite(
-                        tail.text,
-                        instruction,
-                        onChunk = { chunk ->
-                        _state.update { state ->
-                            val running = state.liveTransform
-                                ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
-                            state.copy(
-                                liveTransform = running.copy(
-                                    settled = settledRewrite(s),
-                                    tail = if (first) {
-                                        first = false
-                                        chunk
-                                    } else {
-                                        running.tail + chunk
-                                    },
-                                    status = LiveTransform.Status.WRITING,
-                                ),
-                            )
-                        }
-                        },
-                        onReset = {
-                            // The reply shown was the example, not an edit: start over.
-                            first = true
-                            _state.update { state ->
-                                state.copy(
-                                    liveTransform = (state.liveTransform ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel()))
-                                        .copy(tail = "", status = LiveTransform.Status.WAITING),
-                                )
-                            }
-                        },
-                    )
+                    rewrite(segment.text, instruction)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    DebugLog.w(TAG, "rewrite of the spoken tail failed", e)
-                    return@launch
+                    DebugLog.w(TAG, "rewrite of a finished utterance failed", e)
+                    return
                 }
-                // The words moved on while this was being written: leave it on screen
-                // (still writing) and go round again for the newer ones.
-                if (s.tail === tail) {
-                    tail.rewritten = made
-                    publishLiveRewrite(s, LiveTransform.Status.DONE)
-                    return@launch
-                }
-                if (s !== session) return@launch
+                segment.rewritten = made
+                publishLiveRewrite(s, LiveTransform.Status.DONE)
             }
+            if (s !== session) return
+            publishLiveRewrite(s)
+            val tail = s.tail
+            if (tail.text.isBlank()) return
+            var first = true
+            val made = try {
+                rewrite(
+                    tail.text,
+                    instruction,
+                    onChunk = { chunk ->
+                    _state.update { state ->
+                        val running = state.liveTransform
+                            ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
+                        state.copy(
+                            liveTransform = running.copy(
+                                settled = settledRewrite(s),
+                                tail = if (first) {
+                                    first = false
+                                    chunk
+                                } else {
+                                    running.tail + chunk
+                                },
+                                status = LiveTransform.Status.WRITING,
+                            ),
+                        )
+                    }
+                    },
+                    onReset = {
+                        // The reply shown was the example, not an edit: start over.
+                        first = true
+                        _state.update { state ->
+                            state.copy(
+                                liveTransform = (state.liveTransform ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel()))
+                                    .copy(tail = "", status = LiveTransform.Status.WAITING),
+                            )
+                        }
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DebugLog.w(TAG, "rewrite of the spoken tail failed", e)
+                return
+            }
+            // The words moved on while this was being written: leave it on screen
+            // (still writing) and go round again for the newer ones.
+            if (s.tail === tail) {
+                tail.rewritten = made
+                publishLiveRewrite(s, LiveTransform.Status.DONE)
+                return
+            }
+            if (s !== session) return
         }
     }
 
@@ -4265,18 +4415,24 @@ class RecordingController(
     // Tasks in notes
 
     /**
-     * Reads notes for to-dos, reminders and events, one at a time, when the
-     * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
-     * on, every finished note. Newest first, and notes that sound like commands
-     * ("remind me to", 提醒) go to the front of the queue (see [TaskSignals]).
-     * Never while recording or in a conversation: the
-     * model and the speech model share the phone's memory, and the microphone
-     * comes first. The next change to the notes (a recording saved) starts it
-     * again.
+     * Reads notes for to-dos, reminders and events, one at a time, and only while the pinned
+     * page is open: that page is where the model is hot and where tasks are shown, and the
+     * backlog scan anywhere else is what made the phone hang (see [Residency]). Pinned notes
+     * always, and with [UiState.scanAllNotes] on, every finished note. Newest first, and notes
+     * that sound like commands ("remind me to", 提醒) go to the front of the queue (see
+     * [TaskSignals]). Never while recording or in a conversation: the model and the speech
+     * model share the phone's memory, and the microphone comes first.
      */
     private fun processExtractions() {
         if (!_state.value.llmEnabled) {
             if (_state.value.taskScan.manual) updateScan { it.copy(manual = false, paused = "The on-device model is off.") }
+            return
+        }
+        if (!Residency.allowsAutomaticWork(residencyWhere())) {
+            // Leaving the page mid-scan stops it; what was read stays read.
+            if (_state.value.taskScan.manual || _state.value.taskScan.running) {
+                updateScan { it.copy(paused = "Paused: reading happens on the pinned page.") }
+            }
             return
         }
         if (extractJob?.isActive == true) return
@@ -4286,6 +4442,7 @@ class RecordingController(
                 val s = _state.value
                 val held = when {
                     !s.llmEnabled -> "The on-device model is off."
+                    !Residency.allowsAutomaticWork(residencyWhere()) -> "Paused: reading happens on the pinned page."
                     s.isRecording -> "Paused while you record: the microphone comes first."
                     conversationActive -> "Paused during a conversation: listening comes first."
                     else -> null
@@ -4368,7 +4525,15 @@ class RecordingController(
             showError("Turn on the on-device model in Settings to find tasks in notes.")
             return
         }
-        scope.launch { extractTasks(noteId, force = true) }
+        // A tap is the user asking, wherever they are: the model loads for it, and is let go
+        // once it has been idle (see [llmMayGoIdle]).
+        scope.launch {
+            try {
+                extractTasks(noteId, force = true)
+            } finally {
+                llmMayGoIdle()
+            }
+        }
     }
 
     private suspend fun extractTasks(noteId: String, force: Boolean = false) {
@@ -4448,7 +4613,12 @@ class RecordingController(
         if (awaitLlm() == null) {
             throw IllegalStateException((_state.value.llmStatus as? LlmStatus.Failed)?.message ?: "The model couldn't load.")
         }
-        return rewrite(text, prompt, onChunk, onReset)
+        return try {
+            rewrite(text, prompt, onChunk, onReset)
+        } finally {
+            // Trying a prompt is not a reason to keep the model: it is let go once idle.
+            llmMayGoIdle()
+        }
     }
 
     /** The loaded engine, waiting for the chosen model to load first (null if it can't). */

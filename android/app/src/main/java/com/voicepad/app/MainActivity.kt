@@ -239,11 +239,17 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         // Folding or unfolding recreates the activity; that's not leaving the app.
-        if (!isChangingConfigurations) conversation.onAppStopped()
+        if (!isChangingConfigurations) {
+            // Nothing stays hot behind another app: the note model goes with the pinned page.
+            controller.setAppInFront(false)
+            conversation.onAppStopped()
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        // Back in front: a page that was open is open again, and the models follow it.
+        controller.setAppInFront(true)
         // Start recording the moment the app is opened.
         if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
             controller.appBecameActive()
