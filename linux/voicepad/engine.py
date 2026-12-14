@@ -112,18 +112,29 @@ def split_language(raw: str, reported: str | None = None) -> tuple[str | None, s
     return language, _ASR_TAG.sub("", text).strip()
 
 
+def final_pass_threads(cores: int | None = None) -> int:
+    """Threads for the Qwen3 final pass: 1 on small machines (<= 4 cores),
+    else 2 — the measured sweet spot, never more (four is slower)."""
+    count = cores if cores is not None else (os.cpu_count() or 1)
+    return 1 if count <= 4 else 2
+
+
 class Qwen3FinalPass:
     """Qwen3-ASR 0.6B: one finished note, transcribed again for accuracy.
 
     Not a live engine — it is slower and reads one clip whole. Two threads is
-    the measured sweet spot on desktop CPUs (four is slower), and the KV cache
-    is given a longer total length than the 512 default: at 512 the model drops
-    the tail of anything past ~15 s of audio and returns half a sentence.
+    the measured sweet spot on desktop CPUs (one thread on <= 4 cores; four is
+    slower), and the KV cache is given a longer total length than the 512
+    default: at 512 the model drops the tail of anything past ~15 s of audio
+    and returns half a sentence.
     """
 
-    def __init__(self, model_dir: Path | None = None, num_threads: int = 2,
+    def __init__(self, model_dir: Path | None = None, num_threads: int | None = None,
                  max_new_tokens: int = 512):
         folder = Path(model_dir) if model_dir else models.final_pass_dir()
+        if num_threads is None:
+            num_threads = final_pass_threads()
+        self.num_threads = num_threads
         self._rec = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
             conv_frontend=str(folder / "conv_frontend.onnx"),
             encoder=str(folder / "encoder.int8.onnx"),
