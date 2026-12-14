@@ -330,6 +330,8 @@ async def scenario_edit_note() -> None:
     tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     saved_editor = os.environ.get("EDITOR")
     os.environ["EDITOR"] = str(tool)
+    from voicepad.settings import Settings
+    Settings(base=data).dictionary_enabled = True  # opt in: the offering is gated
     app = make_app("speech.wav", data)
     try:
         async with app.run_test(size=(120, 36)) as pilot:
@@ -360,6 +362,47 @@ async def scenario_edit_note() -> None:
             check("the dictionary applies them now",
                   dictionary.apply("the Voicepad note") == "the VoicePad note",
                   dictionary.apply("the Voicepad note"))
+    finally:
+        if saved_editor is None:
+            os.environ.pop("EDITOR", None)
+        else:
+            os.environ["EDITOR"] = saved_editor
+
+
+async def scenario_edit_note_dictionary_off() -> None:
+    """With the dictionary off, `E` still edits — it just offers no dictionary words."""
+    import stat
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-dictoff-"))
+    tool = Path(tempfile.mkdtemp(prefix="vp-tui-editor3-")) / "fake-editor"
+    tool.write_text('#!/bin/sh\nprintf "the corrected VoicePad note\\n" > "$1"\n')
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    saved_editor = os.environ.get("EDITOR")
+    os.environ["EDITOR"] = str(tool)
+    app = make_app("speech.wav", data)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.store is not None
+            app.store.add({"id": "seed", "createdAt": int(time.time() * 1000), "status": "DONE",
+                           "revisions": [{"id": "r0", "text": "the spoken voice pad note",
+                                          "timestamp": 1, "source": "TRANSCRIPTION"}]})
+            app.state.mark_dirty()
+            await pilot.pause(0.3)
+            await pilot.press("E")
+            await pilot.pause(0.5)
+            note = app.store.get("seed")
+            texts = [r["text"] for r in (note or {}).get("revisions", [])]
+            check("the edit is still saved as a revision",
+                  len(texts) == 2 and texts[-1] == "the corrected VoicePad note\n", str(texts))
+            check("the dictionary is off by default",
+                  app.screen.__class__.__name__ != "_SaveWordsScreen",
+                  app.screen.__class__.__name__)
+            check("no dictionary.txt is written when off", not (data / "dictionary.txt").exists())
+            app.action_edit_dictionary()
+            await pilot.pause(0.1)
+            strip = str(app.query_one("#log", Static).content)
+            check("editing the dictionary says it is off", "Dictionary is off" in strip, strip)
     finally:
         if saved_editor is None:
             os.environ.pop("EDITOR", None)
@@ -643,6 +686,7 @@ async def main():
     await scenario_speakers()
     await scenario_copy_while_listening()
     await scenario_edit_while_listening()
+    await scenario_edit_note_dictionary_off()
     await scenario_edit_note()
     await scenario_split_timing()
     await scenario_lower_guard()

@@ -19,6 +19,7 @@
       <li>Live preview of the sentence in progress</li>
       <li>Split a note at any instant without stopping the microphone</li>
       <li>Notes with their audio: play, copy, pin, search</li>
+      <li>Optional dictionary, off by default: <code>dictionary.txt</code> rules apply to transcripts and edits offer new words only with <code>dictionaryEnabled</code> set in <code>settings.json</code></li>
     </ul>
   </description>
   <launchable type="desktop-id">cc.x0t.VoicePad.desktop</launchable>

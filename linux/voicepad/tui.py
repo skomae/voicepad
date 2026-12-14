@@ -332,12 +332,16 @@ class DictionaryProvider(Provider):
     """Offers dictionary.txt editing in the command palette (Ctrl+P)."""
 
     async def search(self, query: str) -> Hits:
+        if not dictionary.enabled():
+            return
         matcher = self.matcher(query)
         if (match := matcher.match("edit dictionary")) > 0:
             yield Hit(match, matcher.highlight("Edit dictionary"),
                       self.edit_dictionary, help="Open dictionary.txt in $EDITOR")
 
     async def discover(self) -> Hits:
+        if not dictionary.enabled():
+            return
         yield DiscoveryHit("Edit dictionary", self.edit_dictionary,
                           help="Open dictionary.txt in $EDITOR")
 
@@ -446,7 +450,8 @@ class VoicepadApp(App):
             dictionary.use_base(self.data_root)
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
                                self.listener, language=self.settings.language,
-                               final_pass=self.settings.final_pass)
+                               final_pass=self.settings.final_pass,
+                               dictionary_enabled=self.settings.dictionary_enabled)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             self.session.set_separate_speakers(True)
@@ -903,12 +908,13 @@ class VoicepadApp(App):
         self.say("Edited")
         if self.settings.copy_when_done:
             self._copy_text(after)
-        words = dictionary.new_words(before, after, known=dictionary.known())
-        if words:
-            self.push_screen(_SaveWordsScreen(words), self._add_words)
+        if dictionary.enabled():
+            words = dictionary.new_words(before, after, known=dictionary.known())
+            if words:
+                self.push_screen(_SaveWordsScreen(words), self._add_words)
 
     def _add_words(self, words: list[str] | None):
-        if not words:
+        if not words or not dictionary.enabled():
             return
         added = dictionary.add(words)
         self.say(f"Added {len(added)} word{'s' if len(added) != 1 else ''} to dictionary.txt"
@@ -971,6 +977,9 @@ class VoicepadApp(App):
 
     def action_edit_dictionary(self):
         """Opens dictionary.txt in $EDITOR."""
+        if not dictionary.enabled():
+            self.say("Dictionary is off — set dictionaryEnabled in settings.json to use it")
+            return
         dp = dictionary.path()
         before = dp.read_text(encoding="utf-8") if dp.exists() else ""
         driver = getattr(self, "_driver", None)

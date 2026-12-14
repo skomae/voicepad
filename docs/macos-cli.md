@@ -78,8 +78,9 @@ inside the Homebrew install, so it is never downloaded.
 
 ## Dictionary
 
-Recognisers spell what they hear; they do not know your product names. A
-`dictionary.txt` next to the notes fixes that after the fact — one rule per
+Off by default: a `dictionary.txt` on disk does nothing until you opt in with
+`"dictionaryEnabled": true` in `settings.json`. With it on, a `dictionary.txt`
+next to the notes fixes spellings after the fact — one rule per
 line, `#` for comments:
 
 ```
@@ -91,9 +92,9 @@ Rules apply in order, ignoring case, on word boundaries, so a rule for `App`
 leaves `Apple` alone, and applying them twice changes nothing. Editing the file
 takes effect on the next note; no restart.
 
-The terminal app fills it in for you: edit a note with `e` and the words the
-edit introduced are offered for saving, exactly as the phone app offers them
-after an edit.
+The terminal app fills it in for you when it is on: edit a note with `e` and
+the words the edit introduced are offered for saving, exactly as the phone app
+offers them after an edit.
 
 This is a text pass rather than hotword biasing on purpose: sherpa-onnx can
 bias a transducer with hotwords, but only when the model ships a BPE vocabulary

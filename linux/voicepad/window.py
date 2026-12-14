@@ -274,7 +274,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
                                _UiListener(self), language=self.settings.language,
-                               final_pass=self.settings.final_pass)
+                               final_pass=self.settings.final_pass,
+                               dictionary_enabled=self.settings.dictionary_enabled)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so

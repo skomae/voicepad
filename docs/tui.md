@@ -54,7 +54,7 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `A` | auto-copy finished notes on / off (the top bar says which) |
 | `V` | paste each finished note into the focused app |
 | `T` | how long a pause has to be before a new note starts (any number of seconds) |
-| `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
+| `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary (only when the dictionary is on) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
 | `S` | settings: the final pass on / off, and its model download |
@@ -119,8 +119,13 @@ cancel and changes nothing. Pressed on the live note once its words have arrived
 it behaves like `n` first: the note ends, the dictation carries on into the next
 one, and the finished text is what the editor opens. When auto-copy is on, the
 edited text goes to the clipboard as the editor closes, and the transcript that
-was still on its way does not overwrite your correction. If the edit brought in words the dictionary does not
-already know, it lists them and `y` adds them to `dictionary.txt` — the same
+was still on its way does not overwrite your correction.
+
+The dictionary is **off by default**: a `dictionary.txt` neither changes a
+transcript nor offers anything after an edit, and `Edit dictionary` is hidden
+from the command palette, until you opt in with `"dictionaryEnabled": true` in
+`settings.json`. With it on, an edit that brought in words the dictionary does
+not already know lists them and `y` adds them to `dictionary.txt` — the same
 offer the phone app makes after an edit, down to the details: case matters
 ("iphone" → "iPhone" is a new word), plain numbers do not count, a possessive
 offers its word, and words the dictionary already has are left out. An added

@@ -73,6 +73,17 @@ class Settings:
         self._set("finalPass", value)
 
     @property
+    def dictionary_enabled(self) -> bool:
+        """Apply dictionary.txt to transcripts and offer edit words for it.
+        Off by default: the dictionary stays in the code but unused until
+        `dictionaryEnabled` is set to true in settings.json."""
+        return self._data.get("dictionaryEnabled", False)
+
+    @dictionary_enabled.setter
+    def dictionary_enabled(self, value: bool):
+        self._set("dictionaryEnabled", value)
+
+    @property
     def auto_split(self) -> autosplit.AutoSplit:
         return autosplit.from_key(self._data.get("autoSplit", ""), self._data.get("autoSplitSeconds"))
 

@@ -112,6 +112,11 @@ Flathub automatically.
   text is never replaced, and a note the model misread keeps what it had. The
   model is a 937 MB download, started only by the settings action (`S`, then
   `d`), never by a note.
+- **Dictionary** (off by default): a `dictionary.txt` next to the notes holds
+  `spoken => canonical` rules and bare-word casing fixes applied to every
+  transcript, and `E` offers the new words an edit brought in. Both are off
+  until you put `"dictionaryEnabled": true` in `settings.json`; with the flag
+  off a dictionary file is ignored.
 - Closing the window stops recording and lets the last transcription
   finish before the app quits.
 
@@ -128,7 +133,7 @@ Everything is inside the Flatpak's own folder,
 | `notes/YYYYMMDD.json` (+ `.bak`) | notes, using the Android `Note` field names |
 | `recordings/*.wav`, `*.opus` | only for notes from an older version or an import; a note recorded now has no file |
 | `models/<archive>/` | downloaded speech models (and `sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/` for the final pass) |
-| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers*, *Final pass* |
+| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers*, *Final pass*, *Dictionary* (`dictionaryEnabled`, off by default) |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 

@@ -22,7 +22,7 @@ import traceback
 
 import numpy as np
 
-from . import SAMPLE_RATE, autosplit, backlog, models, speakers
+from . import SAMPLE_RATE, autosplit, backlog, dictionary, models, speakers
 from . import engine as engines
 from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
@@ -107,11 +107,15 @@ class _Recording:
 class Session:
     def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
                  listener: Listener | None = None, language: str = "",
-                 final_pass: bool = False):
+                 final_pass: bool = False, dictionary_enabled: bool = False):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
         self.language = language
+        # The dictionary is off unless the setting says otherwise: one gate
+        # (dictionary.enabled()) covers rule application in every engine — live,
+        # preview, retranscribe and final pass — and the edit flow's word offer.
+        dictionary.set_enabled(dictionary_enabled)
         self.auto_split = autosplit.OFF
         # Separate speakers, off by default. The setting applies from the next
         # note: a note being recorded keeps how it started.
