@@ -19,7 +19,11 @@ class SpeechDetector:
     def __init__(self, model_path: str):
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = model_path
-        config.silero_vad.threshold = 0.5
+        # 0.65 rather than 0.5: the pre-VAD normalizer brings quiet room noise
+        # up near the speech level, and Silero's 0.5 boundary then reads the
+        # boosted noise between utterances as continuous speech. 0.65 keeps a
+        # clean utterance's boundaries unchanged while still finding the pause.
+        config.silero_vad.threshold = 0.65
         # A quarter-second gap ends an utterance: short enough to keep a switch
         # between languages out of one model call, long enough not to cut
         # between words.

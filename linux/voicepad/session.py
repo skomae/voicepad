@@ -66,7 +66,7 @@ class AudioNormalizer:
     SILENCE_RMS = 0.0027
     PEAK_LIMIT = 0.95
     ATTACK = 0.5      # raising the gain toward quiet speech
-    RELEASE = 0.25    # lowering it again (still smooth, slower than attack)
+    RELEASE = 0.5     # lowering it again; ramped across the block, never a step
 
     def __init__(self):
         self._gain = 1.0
