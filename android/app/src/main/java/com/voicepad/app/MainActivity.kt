@@ -134,12 +134,14 @@ class MainActivity : ComponentActivity() {
                             CrashGuard.Risky.LOCAL_LLM -> controller.downgradeLlm()
                             CrashGuard.Risky.HEAVY_ASR -> controller.downgradeSpeechModel()
                             CrashGuard.Risky.NPU_ASR -> controller.finalPass.setUseNpu(false)
+                            CrashGuard.Risky.NPU_LLM -> controller.setLlmNpu(false)
                             else -> Unit
                         }
                         conversation.answerCrashPrompt(crashedDuring, off)
                         // The held-back model loads now: the lighter one, or the same one if kept.
                         if (crashedDuring == CrashGuard.Risky.HEAVY_ASR) controller.loadEngine()
                         if (crashedDuring == CrashGuard.Risky.NPU_ASR) controller.finalPass.prepare()
+                        if (crashedDuring == CrashGuard.Risky.NPU_LLM) controller.loadLlm()
                     })
                 } else {
                     CrashReportDialog()

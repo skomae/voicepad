@@ -86,6 +86,9 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, offer: String? = null, onAnswer: (
                         CrashGuard.Risky.NPU_ASR ->
                             "That most likely made the app crash. The final pass can run on the CPU instead: " +
                                 "slower, and for shorter notes. You can switch back in Settings."
+                        CrashGuard.Risky.NPU_LLM ->
+                            "That most likely made the app crash. The note model can run on the CPU instead: " +
+                                "slower, but the NPU won't be tried again for it."
                         else -> "That most likely made the app crash. Turn it off? You can turn it back on in " +
                             "conversation settings."
                     },
