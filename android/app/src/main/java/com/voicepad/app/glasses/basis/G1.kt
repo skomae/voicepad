@@ -124,13 +124,27 @@ class G1 {
     // requests ------------------------------------------------------------------------------------
 
     /**
-     * Shows [page] (lines joined with `\n`) as one 0x4E "text show" page:
-     * every packet to the left arm, each acknowledged, then the same to the
-     * right — the order Even Realities' own app uses.
+     * Shows [page] (lines joined with `\n`) as one 0x4E "text show" page: the
+     * same packets go to both arms in parallel (each arm still one request at a
+     * time, [G1Device.requestAll] mutex), and the page only counts as shown when
+     * both arms have acknowledged every packet.
      */
-    suspend fun displayTextPage(page: List<String>): Boolean {
-        val packets = G1Protocol.text(page.joinToString("\n"), seq = textSeq++ and 0xFF)
-        return left.requestAll(packets, TEXT_TIMEOUT_MS) && right.requestAll(packets, TEXT_TIMEOUT_MS)
+    suspend fun displayTextPage(page: List<String>): Boolean = coroutineScope {
+        val chunk = minOf(G1Protocol.TEXT_CHUNK, left.maxTextChunk, right.maxTextChunk)
+        val packets = G1Protocol.text(page.joinToString("\n"), seq = textSeq++ and 0xFF, chunkBytes = chunk)
+        val results = awaitAll(
+            async { left.requestAll(packets, TEXT_TIMEOUT_MS) },
+            async { right.requestAll(packets, TEXT_TIMEOUT_MS) },
+        )
+        val ok = results[0] && results[1]
+        if (!ok) {
+            DebugLog.w(
+                "G1",
+                "displayTextPage failed: seq=${packets.firstOrNull()?.get(1)} packets=${packets.size} " +
+                    "chunk=$chunk left=${results[0]} right=${results[1]}",
+            )
+        }
+        ok
     }
 
     /** Back to the dashboard. */

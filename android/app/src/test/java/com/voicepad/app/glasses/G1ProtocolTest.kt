@@ -109,6 +109,33 @@ class G1ProtocolTest {
     }
 
     @Test
+    fun echoedSequenceMustMatchThePacketBeingAcknowledged() {
+        // Deferred completion frame: 4E C9 <seq> <totalChunks> <finalChunkIndex>.
+        val echoed = bytes(0x4E, 0xC9, 7, 2, 1)
+        assertTrue(G1Protocol.accepted(echoed, seq = 7, total = 2, index = 1))
+        assertFalse(G1Protocol.accepted(echoed, seq = 8, total = 2, index = 1))
+        assertFalse(G1Protocol.accepted(echoed, seq = 7, total = 3, index = 1))
+        assertFalse(G1Protocol.accepted(echoed, seq = 7, total = 2, index = 0))
+        // A stale ack for an earlier packet must not pass either.
+        assertFalse(G1Protocol.accepted(bytes(0x4E, 0xC9, 6, 2, 1), seq = 7, total = 2, index = 1))
+        // Intermediate continue frame with echoed fields is checked the same way.
+        assertTrue(G1Protocol.accepted(bytes(0x4E, 0xCB, 7, 2, 0), seq = 7, total = 2, index = 0))
+        assertFalse(G1Protocol.accepted(bytes(0x4E, 0xCB, 6, 2, 0), seq = 7, total = 2, index = 0))
+        // The firmware also replies inline with the short two-byte form (no seq to check).
+        assertTrue(G1Protocol.accepted(bytes(0x4E, 0xC9), seq = 7, total = 2, index = 1))
+    }
+
+    @Test
+    fun chunkSizeIsClampedToTheProtocolMaximum() {
+        val page = "x".repeat(300)
+        val small = G1Protocol.text(page, seq = 1, chunkBytes = 40)
+        assertTrue(small.size > 2)
+        assertTrue(small.all { it.size <= 9 + 40 })
+        assertEquals(page, small.flatMap { it.drop(9) }.toByteArray().decodeToString())
+        assertEquals(2, G1Protocol.text(page, seq = 1, chunkBytes = 500).size)
+    }
+
+    @Test
     fun batteryLevelIsReadFromTheReport() {
         assertEquals(94, G1Protocol.batteryLevel(bytes(0x2C, 0x66, 0x5E, 0x00)))
         assertNull(G1Protocol.batteryLevel(bytes(0x2C, 0x01, 0x5E)))

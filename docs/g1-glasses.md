@@ -47,15 +47,20 @@ glasses/basis/                         vendored Basis protocol (G1.kt, G1Device.
   never leaves a closing mark at the start of a line, cuts over-long tokens by
   width, and always returns exactly five lines.
 - `GlassesController` mirrors the conversation: it maps the state to a page,
-  drops duplicates, and conflates — a page still in flight is abandoned rather
-  than queued behind a newer one. Writes are spaced at least 350 ms apart and
-  time out after 5 s.
+  drops duplicates, and keeps only the newest queued page in a single writer —
+  obsolete queued pages are dropped, a page in flight is never cancelled
+  mid-packet, and a failed or timed-out write is retried (latest page wins,
+  small backoff) instead of waiting for the next content change. Writes are
+  spaced at least 350 ms apart and time out after 5 s.
 - `BasisGlassesLink` pairs the two arms by the channel number in their
-  advertised names and writes the page to both: left first, then right once
-  the left has acknowledged, as Even Realities' demo app does. A page is cut
-  into 191-byte `0x4E` packets, each acknowledged (`G1Protocol`, unit-tested in
-  `G1ProtocolTest`). Each arm gets the official `0x25` heartbeat every 8 s
-  (the link drops after ~30 s of silence) and a battery check every ~30 s.
+  advertised names and writes the page to both arms in parallel (each arm's
+  requests still one at a time); a page only counts as shown when both arms
+  have acknowledged every packet. A page is cut into 0x4E packets of at most
+  `min(191, mtu - 3 - 9)` bytes using the negotiated MTU (safe BLE-minimum
+  until known), each acknowledged on its echoed seq/total/index (`G1Protocol`,
+  unit-tested in `G1ProtocolTest`). Each arm gets the official `0x25` heartbeat
+  every 8 s (the link drops after ~30 s of silence) and a battery check every
+  ~30 s, and send/receive logs carry the arm's name and address.
 - A link lost mid-conversation shows as *Connecting* while Android reconnects
   it; after 45 s without it the glasses are let go and shown as disconnected,
   and *Look for the glasses again* scans afresh at any point.

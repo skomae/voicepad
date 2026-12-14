@@ -26,6 +26,8 @@ import java.util.UUID
 @SuppressLint("MissingPermission")
 internal class G1BLEManager(
     context: Context,
+    /** Which arm this is (`name (address)`), so captures can tell left from right. */
+    private val arm: String,
     /** Every notification from the glasses, raw. Called on the main thread. */
     private val onIncoming: (ByteArray) -> Unit,
 ) : BleManager(context) {
@@ -35,6 +37,11 @@ internal class G1BLEManager(
 
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
     private var readCharacteristic: BluetoothGattCharacteristic? = null
+
+    /** The negotiated ATT MTU; the BLE minimum until the request answers. */
+    @Volatile
+    var negotiatedMtu: Int = DEFAULT_MTU
+        private set
 
     init {
         // Set once, not in initialize(): that runs again on every reconnection.
@@ -74,10 +81,18 @@ internal class G1BLEManager(
         // Upstream called createBondInsecure() here without enqueuing it, so it
         // never ran; the glasses work unbonded and bonding would add a system
         // pairing prompt, so it's left out rather than "fixed".
-        requestMtu(251).enqueue()
+        requestMtu(MTU_REQUEST)
+            .with { _, negotiated ->
+                negotiatedMtu = negotiated
+                DebugLog.i(TAG, "$arm MTU negotiated: $negotiated (payload chunk ${maxChunkFor(negotiated)})")
+            }
+            .fail { _, status ->
+                DebugLog.w(TAG, "$arm MTU request failed (status=$status); keeping ${negotiatedMtu}")
+            }
+            .enqueue()
         setNotificationCallback(readCharacteristic).with { _, data ->
             val bytes = data.value ?: return@with
-            DebugLog.v(TAG, "received ${G1Protocol.hex(bytes)}")
+            DebugLog.v(TAG, "$arm received ${G1Protocol.hex(bytes)}")
             onIncoming(bytes)
         }
         enableNotifications(readCharacteristic).enqueue()
@@ -86,7 +101,7 @@ internal class G1BLEManager(
     /** Writes [bytes], retrying twice; false if the write never went through. */
     suspend fun send(bytes: ByteArray): Boolean {
         val characteristic = writeCharacteristic ?: return false
-        DebugLog.v(TAG, "send ${G1Protocol.hex(bytes)}")
+        DebugLog.v(TAG, "$arm send ${G1Protocol.hex(bytes)}")
         repeat(3) { attempt ->
             try {
                 writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT).suspend()
@@ -94,7 +109,7 @@ internal class G1BLEManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                DebugLog.d(TAG, "write failed (attempt ${attempt + 1}): $e")
+                DebugLog.d(TAG, "$arm write failed (attempt ${attempt + 1}): $e")
             }
         }
         return false
@@ -118,9 +133,18 @@ internal class G1BLEManager(
     override fun onServicesInvalidated() {
         writeCharacteristic = null
         readCharacteristic = null
+        negotiatedMtu = DEFAULT_MTU
     }
 
-    private companion object {
+    companion object {
         const val TAG = "G1BLEManager"
+        /** ATT default MTU (BLE minimum); safe until requestMtu answers. */
+        const val DEFAULT_MTU = 23
+        const val MTU_REQUEST = 251
+        /** ATT overhead (opcode + handle/offset), matching the 0x4E header. */
+        const val ATT_OVERHEAD = 3
+
+        fun maxChunkFor(mtu: Int): Int =
+            (mtu - ATT_OVERHEAD - G1Protocol.TEXT_HEADER_SIZE).coerceIn(1, G1Protocol.TEXT_CHUNK)
     }
 }

@@ -44,6 +44,9 @@ object G1Protocol {
      */
     const val TEXT_CHUNK = 191
 
+    /** Fixed 0x4E header size: command, seq, total, index, status, pos hi/lo, page, pages. */
+    const val TEXT_HEADER_SIZE = 9
+
     /**
      * Screen status for 0x4E: upper nibble 0x70 is "text show" (the mode the
      * demo's text sender uses, which the glasses leave up until told otherwise),
@@ -86,18 +89,21 @@ object G1Protocol {
         pages: Int = 1,
         screenStatus: Int = TEXT_SHOW_NEW,
         position: Int = 0,
+        /** Text bytes per packet, clamped to [TEXT_CHUNK] (smaller when the negotiated MTU is low). */
+        chunkBytes: Int = TEXT_CHUNK,
     ): List<ByteArray> {
+        val limit = chunkBytes.coerceIn(1, TEXT_CHUNK)
         val chunks = mutableListOf<ByteArray>()
-        var chunk = ByteArrayOutputStream(TEXT_CHUNK)
+        var chunk = ByteArrayOutputStream(limit)
         // By code point, not Char: a surrogate pair is one glyph and four bytes, and
         // cutting between its halves breaks it exactly like a split Han character.
         var index = 0
         while (index < text.length) {
             val codePoint = Character.codePointAt(text, index)
             val encoded = String(Character.toChars(codePoint)).encodeToByteArray()
-            if (chunk.size() > 0 && chunk.size() + encoded.size > TEXT_CHUNK) {
+            if (chunk.size() > 0 && chunk.size() + encoded.size > limit) {
                 chunks.add(chunk.toByteArray())
-                chunk = ByteArrayOutputStream(TEXT_CHUNK)
+                chunk = ByteArrayOutputStream(limit)
             }
             chunk.write(encoded)
             index += Character.charCount(codePoint)
@@ -123,9 +129,30 @@ object G1Protocol {
         }
     }
 
-    /** Whether [response] acknowledges a packet of a command whose status sits at index 1. */
-    fun accepted(response: ByteArray?): Boolean =
-        response != null && response.size > 1 && (response[1] == STATUS_OK || response[1] == STATUS_CONTINUE)
+    /**
+     * Whether [response] acknowledges a packet of a command whose status sits at index 1.
+     *
+     * A 0x4E acknowledgement may echo the request header after the status byte
+     * (`4E <status> <seq> <total> <index>`, as the deferred completion frame does) or be the
+     * short two-byte form the firmware also replies inline. When the frame carries an echoed
+     * sequence, [seq] (and [total]/[index] when present) must match the packet being awaited,
+     * so a late acknowledgement for an earlier chunk or page cannot complete this one.
+     */
+    fun accepted(
+        response: ByteArray?,
+        seq: Int? = null,
+        total: Int? = null,
+        index: Int? = null,
+    ): Boolean {
+        if (response == null || response.size <= 1) return false
+        if (response[1] != STATUS_OK && response[1] != STATUS_CONTINUE) return false
+        if (response[0] == TEXT && response.size > 2) {
+            if (seq != null && (response[2].toInt() and 0xFF) != (seq and 0xFF)) return false
+            if (total != null && response.size > 3 && (response[3].toInt() and 0xFF) != (total and 0xFF)) return false
+            if (index != null && response.size > 4 && (response[4].toInt() and 0xFF) != (index and 0xFF)) return false
+        }
+        return true
+    }
 
     /** Whether [response] answers a heartbeat. */
     fun heartbeatAnswered(response: ByteArray?): Boolean =

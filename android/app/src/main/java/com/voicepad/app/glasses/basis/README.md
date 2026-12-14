@@ -39,3 +39,12 @@ author's separate Hub app, and it needed these fixes:
    per arm); the unenqueued `createBondInsecure()` call was dropped.
 
 `G1Name.kt` and `G1Protocol` are ours; the rest is upstream apart from the changes above.
+
+9. **Text-render lag fix (VoicePad divergence).** VoicePad's copy goes further than
+   g1read/bikenerd's: `G1Device` matches 0x4E acknowledgements on the echoed
+   seq/total/index (not just the command byte) and logs timeouts and stale acks;
+   `G1BLEManager` records and logs the negotiated MTU (clamping `G1Protocol.text`
+   chunk to `min(191, mtu - 3 - 9)`, BLE-minimum default until known) and puts the
+   arm's name and address on every send/receive log line; `G1.displayTextPage`
+   writes both arms in parallel (success requires both fully acked) at the clamped
+   chunk size. g1read/bikenerd remain unchanged.
