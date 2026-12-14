@@ -104,6 +104,24 @@ def note_placeholder(status: str | None) -> str:
     return "(no speech)"
 
 
+#: Seconds quit waits for the last transcription: enough for a normal finish,
+#: bounded so a wedged worker cannot hang the exit.
+WAIT_IDLE_SECONDS = 2.0
+
+
+def _wait_idle(session, timeout: float = WAIT_IDLE_SECONDS):
+    """Let the queued text land, but never let quit hang on it.
+
+    Returns True when the queue drained, False on timeout (or when the session
+    predates the timed wait); anything unfinished is recovered at next launch.
+    """
+    try:
+        return session.wait_idle(timeout=timeout)
+    except TypeError:  # a session without the timed wait: the old blocking call
+        session.wait_idle()
+        return True
+
+
 class _SplitScreen(ModalScreen[str | None]):
     """Asks how long a pause has to be before a new note starts.
 
@@ -492,7 +510,8 @@ class VoicepadApp(App):
             self.source.stop()
         if self.session is not None:
             self.session.stop()
-            self.session.wait_idle()  # last note's text is already queued; keep it
+            # last note's text is already queued; wait for it, but not forever
+            _wait_idle(self.session)
         if self.store is not None:
             self.store.close()  # a note finished within the debounce window must not die with the app
 
