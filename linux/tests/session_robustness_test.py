@@ -23,13 +23,14 @@ sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad import SAMPLE_RATE, engine as enginemod, models, paths  # noqa: E402
 from voicepad.chunks import Span, UTTERANCES  # noqa: E402
+from voicepad.detector import SpeechDetector  # noqa: E402
 from voicepad.engine import Transcript, final_pass_threads  # noqa: E402
 from voicepad.notes import (  # noqa: E402
-    DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, current_text, read_wav,
+    DONE, FAILED, IN_PROGRESS, PENDING, NoteStore, WavWriter, current_text, read_wav,
 )
 from voicepad.session import (  # noqa: E402
     AudioNormalizer, COMMIT_PREROLL, COMMIT_PREROLL_SAMPLES, Listener,
-    PAD, Session, _MAX_JOBS,
+    PAD, Session, _MAX_CONTROL_JOBS, _MAX_CONTROL_OVERFLOW, _MAX_JOBS,
 )
 
 FIXTURES = REPO / "web" / "dev-fixtures"
@@ -144,7 +145,7 @@ def feed_wav(session, path):
     return samples
 
 
-def blocked_session(store, engine=None):
+def blocked_session(store, engine=None, listener=None):
     """A Session whose worker is parked in _load_engine behind a gate."""
     gate = threading.Event()
     entered = threading.Event()
@@ -155,7 +156,7 @@ def blocked_session(store, engine=None):
             gate.wait(5)
             self._engine, self._engine_choice = engine or LiveEngine(), choice
 
-    session = Blocked(store, models.DEFAULT, str(VAD))
+    session = Blocked(store, models.DEFAULT, str(VAD), listener)
     entered.wait(2)
     return session, gate
 
@@ -410,6 +411,111 @@ with tempfile.TemporaryDirectory() as tmp:
 
 
 # ---------------------------------------------------------------------------
+# F1: bounded control overflow with visible loss
+# ---------------------------------------------------------------------------
+
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    recorder = Recorder()
+    session, gate = blocked_session(store, listener=recorder)
+    for i in range(_MAX_CONTROL_JOBS):
+        session._put_control(("finish", f"fill-{i}", np.zeros(0, np.float32)))
+    check("the control queue fills to its cap",
+          session._control.qsize() == _MAX_CONTROL_JOBS, str(session._control.qsize()))
+    overflow_ids = []
+    now = int(time.time() * 1000)
+    for i in range(_MAX_CONTROL_OVERFLOW + 3):
+        nid = f"overflow-{i}"
+        store.add({"id": nid, "createdAt": now + i, "status": PENDING,
+                   "audioFileName": None, "partialText": None, "revisions": [],
+                   "attempts": 0})
+        overflow_ids.append(nid)
+        session._put_control(("finish", nid, np.zeros(8, np.float32)))
+    check("the control overflow stays bounded",
+          len(session._control_overflow) == _MAX_CONTROL_OVERFLOW,
+          str(len(session._control_overflow)))
+    check("dropped_finishes counts the oldest overflowed finishes",
+          session.dropped_finishes == 3, str(session.dropped_finishes))
+    check("dropped_control_jobs matches the visible loss",
+          session.dropped_control_jobs == 3, str(session.dropped_control_jobs))
+    dropped_note = store.get(overflow_ids[0])
+    check("a dropped finish marks its note FAILED with the reason",
+          dropped_note is not None and dropped_note.get("status") == FAILED
+          and "Dropped 1 finished note" in (dropped_note.get("lastError") or ""),
+          str(dropped_note and (dropped_note.get("status"), dropped_note.get("lastError"))))
+    kept_note = store.get(overflow_ids[-1])
+    check("the newest finish survives in the overflow",
+          kept_note is not None and kept_note.get("status") == PENDING,
+          str(kept_note and kept_note.get("status")))
+    errors = [s for s in recorder.engine_states if s[0] == "error"]
+    check("the loss is surfaced as a listener status note",
+          errors and "Dropped 1 finished note" in errors[0][2]
+          and "Dropped 3 finished notes" in errors[-1][2], str(errors[:1] + errors[-1:]))
+    gate.set()
+    session.wait_idle(polish=False, timeout=10)
+
+
+# ---------------------------------------------------------------------------
+# F2: no blocking puts on job paths; worker retranscribe cannot self-deadlock
+# ---------------------------------------------------------------------------
+
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    session, gate = blocked_session(store)
+    for i in range(_MAX_JOBS):
+        session._jobs.put_nowait(("noop", i))
+    started = time.monotonic()
+    session.set_engine(models.SENSE_VOICE_MODEL)
+    session.set_separate_speakers(False)
+    session.retranscribe("missing-note")
+    elapsed = time.monotonic() - started
+    check("set_engine/set_separate_speakers/retranscribe never block on a full queue",
+          elapsed < 0.5, f"{elapsed:.3f}s")
+    check("all three landed on the control channel",
+          session._control.qsize() >= 3, str(session._control.qsize()))
+    gate.set()
+    session.wait_idle(polish=False, timeout=10)
+
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    wav = store.recordings / "legacy.wav"
+    writer = WavWriter(wav)
+    writer.write(np.zeros(SAMPLE_RATE, np.float32))
+    writer.close()
+    store.add({"id": "legacy", "createdAt": int(time.time() * 1000), "status": PENDING,
+               "audioFileName": "legacy.wav", "partialText": None, "revisions": [],
+               "attempts": 0})
+    entered = threading.Event()
+    gate = threading.Event()
+    requeued = threading.Event()
+
+    class RequeueSession(Session):
+        def _load_engine(self, choice):
+            entered.set()
+            gate.wait(5)
+            self._engine, self._engine_choice = LiveEngine(), choice
+            for n in self.store.all():
+                if n.get("status") in (PENDING, FAILED) and n["id"] != self.current_note \
+                        and n["id"] not in self._segments and n.get("attempts", 0) < 3 \
+                        and n.get("audioFileName"):
+                    self.retranscribe(n["id"], "TRANSCRIPTION")
+            requeued.set()
+
+    session = RequeueSession(store, models.DEFAULT, str(VAD))
+    entered.wait(2)
+    for i in range(_MAX_JOBS):
+        session._jobs.put_nowait(("noop", i))
+    gate.set()
+    returned = requeued.wait(2.0)
+    check("_load_engine -> retranscribe returns with a full main queue (no self-deadlock)",
+          returned)
+    check("the worker thread is alive after the worker-path retranscribe",
+          session._worker.is_alive())
+    check("the session drains after the worker-path retranscribe",
+          session.wait_idle(polish=False, timeout=10) is True)
+
+
+# ---------------------------------------------------------------------------
 # A5: polish deferred while recording, Qwen3 thread cap
 # ---------------------------------------------------------------------------
 
@@ -562,6 +668,62 @@ finally:
 
 
 # ---------------------------------------------------------------------------
+# F4: transcribe-time containment (load succeeds, transcribe raises)
+# ---------------------------------------------------------------------------
+
+class RaisingFinalEngine:
+    instances = 0
+
+    def __init__(self, model_dir=None, **kw):
+        RaisingFinalEngine.instances += 1
+
+    def transcribe(self, samples):
+        raise RuntimeError("final transcribe exploded")
+
+
+_orig_installed = models.final_pass_installed
+_orig_qwen3 = enginemod.Qwen3FinalPass
+models.final_pass_installed = lambda: True
+enginemod.Qwen3FinalPass = RaisingFinalEngine
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = NoteStore(base=Path(tmp))
+        recorder = Recorder()
+        session = make_session(store, LiveEngine(), recorder, final_pass=True)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            feed_wav(session, FIXTURES / "speech.wav")
+            session.stop()
+            session.wait_idle(polish=True, timeout=10)
+            feed_wav(session, FIXTURES / "speech.wav")
+            session.stop()
+            session.wait_idle(polish=True, timeout=10)
+        notes = store.all()
+        check("a transcribe-time failure still leaves both live notes DONE",
+              len(notes) == 2 and all(n["status"] == DONE and current_text(n) == EXPECTED
+                                      and len(n.get("revisions") or []) == 1 for n in notes),
+              str([(n["status"], len(n.get("revisions") or [])) for n in notes]))
+        check("the final pass engine is loaded once despite transcribe raising",
+              RaisingFinalEngine.instances == 1, str(RaisingFinalEngine.instances))
+        loading = [s for s in recorder.engine_states if s[0] == "loading"]
+        errors = [s for s in recorder.engine_states if s[0] == "error"]
+        check("the transcribe failure is not retried on the next note",
+              len(loading) == 1, f"loading={len(loading)}")
+        check("the transcribe failure is cached and surfaced as a status note",
+              len(errors) >= 2 and "final transcribe exploded" in errors[-1][2],
+              str(errors[-2:]))
+        check("later notes skip polish (no new polishing state)",
+              len([s for s in recorder.polish_states if s[1] == "polishing"]) == 1,
+              str(recorder.polish_states))
+        tracebacks = stderr.getvalue().count("Traceback (most recent call last)")
+        check("at most one traceback per Session for transcribe failures",
+              tracebacks <= 1, f"tracebacks={tracebacks}")
+finally:
+    models.final_pass_installed = _orig_installed
+    enginemod.Qwen3FinalPass = _orig_qwen3
+
+
+# ---------------------------------------------------------------------------
 # A7: pre-VAD normalization
 # ---------------------------------------------------------------------------
 
@@ -667,6 +829,55 @@ with tempfile.TemporaryDirectory() as tmp:
           len(notes) == 1 and notes[0]["status"] == DONE
           and current_text(notes[0]) == EXPECTED,
           f"{notes[0].get('status') if notes else ''} {current_text(notes[0])[:40] if notes else ''}")
+
+
+# ---------------------------------------------------------------------------
+# F3: sweep-convention normalization guards (amplitude scaling 10^(dB/20))
+# ---------------------------------------------------------------------------
+# The release baseline sweep scales a normal-level sentence by amplitude
+# (10^(dB/20)): clean -40 dB scaling -> rms 0.0015 and clean -50 dB -> rms
+# 0.00047. Both are below SILENCE_RMS (0.0027), so the normalizer leaves them
+# at gain 1.0 (they are NOT boosted). Measured reviewer E1 outcomes on that
+# sentence, encoded here as regression guards of today's honest behavior
+# (do NOT tune the floor/threshold to change these in this pass):
+#   clean -40 dB scaling -> "John Fox jumps over the lazy dog." (leading word lost)
+#   clean -50 dB scaling -> "Fox jumps over the lazy dog."
+#   -40 dB + SNR 10 dB noise -> usable partial "Brown fox jumps over the lazy dog."
+#   pure noise at any level -> never fires the VAD / no speech
+for db in (-40, -50):
+    scaled = (raw * (10 ** (db / 20.0))).astype(np.float32)
+    check(f"fixture {db} dB amplitude scaling is below the silence floor",
+          rms(scaled) < AudioNormalizer.SILENCE_RMS, f"rms={rms(scaled):.5f}")
+    n = AudioNormalizer()
+    pieces = [n.process(scaled[at: at + 800]) for at in range(0, scaled.size, 800)]
+    out_scaled = np.concatenate(pieces)
+    check(f"fixture {db} dB amplitude-scaled speech is not boosted (gain 1.0)",
+          n.gain == 1.0 and np.array_equal(out_scaled, scaled),
+          f"gain={n.gain} rms in={rms(scaled):.5f} out={rms(out_scaled):.5f}")
+
+for label, target in (("clean -40 dB scaling", 0.0015), ("clean -50 dB scaling", 0.00047)):
+    payload = (raw * (target / rms(raw))).astype(np.float32)
+    check(f"{label} rms {target} is below the silence floor",
+          rms(payload) < AudioNormalizer.SILENCE_RMS, f"rms={rms(payload):.5f}")
+    n = AudioNormalizer()
+    out_payload = n.process(payload)
+    check(f"{label} is not boosted (gain 1.0, output rms unchanged)",
+          n.gain == 1.0 and np.array_equal(out_payload, payload)
+          and abs(rms(out_payload) - target) < 1e-6,
+          f"gain={n.gain} rms={rms(out_payload):.5f}")
+
+# Pure noise never fires the VAD at any level (sub-floor or boosted).
+for level in (0.001, 0.003, 0.02, 0.1):
+    rng_noise = np.random.default_rng(42)
+    noise = rng_noise.standard_normal(6 * SAMPLE_RATE).astype(np.float32)
+    noise = (noise * (level / rms(noise))).astype(np.float32)
+    detector = SpeechDetector(str(VAD))
+    n = AudioNormalizer()
+    spans = []
+    for at in range(0, noise.size, 1600):
+        spans += detector.feed(n.process(noise[at: at + 1600]))
+    spans += detector.flush()
+    check(f"pure noise at rms {level} never fires the VAD", not spans, str(spans))
 
 
 # ---------------------------------------------------------------------------

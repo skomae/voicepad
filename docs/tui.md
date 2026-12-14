@@ -43,8 +43,10 @@ and neither one changes the state:
   the microphone looks exactly like this; recording carries on regardless.
 - `dropped N utterances (model behind)` — the transcription queue was full and
   whole utterances were discarded (`dropped 1 utterance (model behind)` for
-  one). The count is cumulative for the run, and the count stays visible after
-  you stop: a dropped utterance is gone, not merely late.
+  one). The count is cumulative for the run. In the terminal app it stays
+  visible after you stop; in the GTK window it lives in the recording label
+  and disappears when recording stops. A dropped utterance is gone, not
+  merely late.
 
 ## Install
 

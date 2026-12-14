@@ -64,11 +64,18 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
                 ids.append(new)
             print(f"[split] at {(at + block) / SAMPLE_RATE:.1f} s", file=sys.stderr)
     session.stop()
-    session.wait_idle()
+    if not session.wait_idle(timeout=30):
+        print("[error] transcription did not finish within 30 s", file=sys.stderr)
+        store.close()
+        return 1
     store.close()  # the process ends here: flush what the debounce still holds
     notes = [store.get(i) for i in dict.fromkeys(ids + started_ids)]
     notes = [n for n in notes if n]
     print(f"[done]  {samples.size / SAMPLE_RATE:.1f} s of audio in {time.monotonic() - started:.1f} s", file=sys.stderr)
+    if not notes:
+        # No speech was found: the empty note was dropped; still emit valid JSON.
+        print("[]")
+        return 1
     print(json.dumps(notes if len(notes) > 1 else notes[0], ensure_ascii=False, indent=2))
     return 0 if all(n and n.get("revisions") for n in notes) else 1
 

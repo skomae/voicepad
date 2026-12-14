@@ -53,6 +53,9 @@ _MAX_JOBS = 200
 #: Control jobs (a finished note's audio, model switches) wait here so a full
 #: transcription queue can never block the microphone or the UI thread.
 _MAX_CONTROL_JOBS = 32
+#: Overflow for the control queue when the worker is wedged. Also bounded:
+#: past this cap the oldest overflowed job is dropped with a visible count.
+_MAX_CONTROL_OVERFLOW = 8
 
 
 class AudioNormalizer:
@@ -204,6 +207,8 @@ class Session:
         self._control: queue.Queue = queue.Queue(maxsize=_MAX_CONTROL_JOBS)
         self._control_overflow: collections.deque = collections.deque()
         self._control_overflow_lock = threading.Lock()
+        self._dropped_finishes = 0
+        self._dropped_control_jobs = 0
         # When each queued utterance began (time.monotonic()). Entries are
         # removed by their own job (completed or dropped), never by popleft.
         self._waiting: collections.deque[float] = collections.deque()
@@ -235,13 +240,13 @@ class Session:
         self._final_engine = None
         self._final_engine_attempted = False
         self._final_engine_error: str | None = None
+        self._final_transcribe_error: str | None = None
         self._final_pass_message = ""
         self._worker = threading.Thread(target=self._run, name="asr", daemon=True)
         self._worker.start()
         self._polish_thread = threading.Thread(target=self._run_polish, name="final-pass", daemon=True)
         self._polish_thread.start()
-        self._jobs.put(("engine", choice))
-        self._wake_worker()
+        self._put_control(("engine", choice))
 
     # --- recording (audio thread / UI thread) ------------------------------
 
@@ -267,6 +272,18 @@ class Session:
         """Cumulative count of utterances dropped because the queue was full."""
         with self._waiting_lock:
             return self._dropped_count
+
+    @property
+    def dropped_finishes(self) -> int:
+        """Cumulative count of finished notes dropped by the control overflow."""
+        with self._control_overflow_lock:
+            return self._dropped_finishes
+
+    @property
+    def dropped_control_jobs(self) -> int:
+        """Cumulative count of control jobs (finish/engine/...) dropped."""
+        with self._control_overflow_lock:
+            return self._dropped_control_jobs
 
     def _wake_worker(self):
         self._preview_wake.set()
@@ -455,13 +472,49 @@ class Session:
     # --- queueing -----------------------------------------------------------
 
     def _put_control(self, job):
-        """A control job never blocks: the caller may be the mic or UI thread."""
-        try:
-            self._control.put_nowait(job)
-        except queue.Full:
-            with self._control_overflow_lock:
-                self._control_overflow.append(job)
+        """A control job never blocks: the caller may be the mic or UI thread.
+
+        The bounded control queue is backed by a bounded overflow deque. Over
+        the cap the OLDEST overflowed job is dropped with a visible count, and
+        a dropped finish marks its note FAILED instead of vanishing silently."""
+        dropped = None
+        dropped_count = 0
+        with self._control_overflow_lock:
+            if not self._control_overflow:
+                try:
+                    self._control.put_nowait(job)
+                    self._wake_worker()
+                    return
+                except queue.Full:
+                    pass
+            self._control_overflow.append(job)
+            while len(self._control_overflow) > _MAX_CONTROL_OVERFLOW:
+                dropped = self._control_overflow.popleft()
+                self._dropped_control_jobs += 1
+                if dropped and dropped[0] == "finish":
+                    self._dropped_finishes += 1
+                dropped_count = self._dropped_control_jobs
+        if dropped is not None:
+            self._report_dropped_control(dropped, dropped_count)
         self._wake_worker()
+
+    def _report_dropped_control(self, job, count: int):
+        """Surfaces a control-queue loss to the listener and the note store."""
+        kind = job[0] if job else "control"
+        plural = "s" if count != 1 else ""
+        if kind == "finish":
+            message = f"Dropped {count} finished note{plural} (worker stalled)"
+            try:
+                self.store.update(job[1], status=FAILED, lastError=message)
+                self.listener.on_note_changed(job[1])
+            except Exception:
+                try:
+                    traceback.print_exc()
+                except Exception:
+                    pass
+        else:
+            message = f"Dropped {count} queued {kind} job{plural} (worker stalled)"
+        self._notify_engine_error(message)
 
     def _flush_outbox(self):
         with self._outbox_lock:
@@ -531,20 +584,20 @@ class Session:
 
     def set_engine(self, choice: models.EngineChoice):
         self.choice = choice
-        self._jobs.put(("engine", choice))
-        self._wake_worker()
+        self._put_control(("engine", choice))
 
     def set_separate_speakers(self, on: bool):
         """Turns voice separation on or off; a model load or release happens on
         the worker thread, so the window never waits for a download."""
         self.separate_speakers = on
-        self._jobs.put(("speakers", on))
-        self._wake_worker()
+        self._put_control(("speakers", on))
 
     def retranscribe(self, note_id: str, source: str = "RETRANSCRIPTION"):
-        """Transcribes a saved note again from its WAV (recovery, or on request)."""
-        self._jobs.put(("file", note_id, source))
-        self._wake_worker()
+        """Transcribes a saved note again from its WAV (recovery, or on request).
+
+        Routed through the control channel: never blocks, even when called from
+        the worker thread (_load_engine) while the main queue is full."""
+        self._put_control(("file", note_id, source))
 
     @staticmethod
     def _join_queue(q: queue.Queue, deadline: float | None) -> bool:
@@ -614,13 +667,13 @@ class Session:
         """Handles control jobs (finish, ...) before any main-queue job."""
         while True:
             from_queue = False
-            with self._control_overflow_lock:
-                job = self._control_overflow.popleft() if self._control_overflow else None
-            if job is None:
-                try:
-                    job = self._control.get_nowait()
-                    from_queue = True
-                except queue.Empty:
+            try:
+                job = self._control.get_nowait()
+                from_queue = True
+            except queue.Empty:
+                with self._control_overflow_lock:
+                    job = self._control_overflow.popleft() if self._control_overflow else None
+                if job is None:
                     return
             if job[0] == "finish":
                 for pending in self._take_commits_for(job[1]):
@@ -888,8 +941,7 @@ class Session:
         if ready:
             self._polish_wake.set()
 
-    def _notify_final_pass_unavailable(self):
-        message = self._final_pass_message or "Final pass isn't available"
+    def _notify_engine_error(self, message: str):
         try:
             self.listener.on_engine_state("error", 0.0, message)
         except Exception:
@@ -897,6 +949,10 @@ class Session:
                 traceback.print_exc()
             except Exception:
                 pass
+
+    def _notify_final_pass_unavailable(self):
+        message = self._final_pass_message or "Final pass isn't available"
+        self._notify_engine_error(message)
 
     def _offer_final_pass(self, note_id: str, samples: np.ndarray | None, text: str):
         """Hands a finished note's audio to the polish thread, if it is worth it."""
@@ -911,9 +967,9 @@ class Session:
             # The model is a 937 MB download and only the settings action starts
             # one: a note never does it behind the user's back.
             return
-        if self._final_engine_error is not None:
-            # A broken model already failed once: skip later notes quietly
-            # (just a status line), never retry or storm the traceback.
+        if self._final_engine_error is not None or self._final_transcribe_error is not None:
+            # The final pass already failed once this session: skip later notes
+            # quietly (just a status line), never retry or storm the traceback.
             self._notify_final_pass_unavailable()
             return
         with self._polish_lock:
@@ -964,8 +1020,8 @@ class Session:
         live_text = live.get("text") or ""
         if live.get("source") != "TRANSCRIPTION" or note.get("editedAt"):
             return  # corrected by hand: their words stay the note
-        if self._final_engine_error is not None:
-            # The model failed to load earlier this session: don't retry it.
+        if self._final_engine_error is not None or self._final_transcribe_error is not None:
+            # The final pass already failed earlier this session: don't retry.
             self._notify_final_pass_unavailable()
             self.listener.on_polish_state(note_id, "")
             return
@@ -973,9 +1029,19 @@ class Session:
         say = self.listener.on_engine_state
         try:
             engine = self._final_pass_engine(say)
-            t = engine.transcribe(samples)
         except Exception:
             traceback.print_exc()
+            self.listener.on_polish_state(note_id, "")
+            return
+        try:
+            t = engine.transcribe(samples)
+        except Exception as e:
+            # A loaded model that raises while transcribing is cached too: at
+            # most one traceback per Session, later notes skip with a status line.
+            self._final_transcribe_error = str(e) or e.__class__.__name__
+            self._final_pass_message = f"Final pass isn't available: {self._final_transcribe_error}"
+            traceback.print_exc()
+            self._notify_final_pass_unavailable()
             self.listener.on_polish_state(note_id, "")
             return
         better = polished_text_or_none(live_text, t.text)
@@ -1009,6 +1075,8 @@ class Session:
         starts one. A folder that will not load costs the polish, not the note,
         and the load is attempted at most once per Session: the failure is
         cached and the stuck loading state is cleared via an error state."""
+        if self._final_transcribe_error is not None:
+            raise RuntimeError(self._final_pass_message or "final pass model failed to transcribe")
         if self._final_engine is not None:
             return self._final_engine
         if self._final_engine_error is not None:
