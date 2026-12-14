@@ -17,6 +17,8 @@
     <ul>
       <li>Parakeet v3 (25 European languages), SenseVoice (Mandarin, Cantonese, Japanese, Korean), and Whisper models, downloaded once</li>
       <li>Live preview of the sentence in progress</li>
+      <li>Quiet input is normalised before detection (boosted up to 30×; silence is not) and utterances keep a 1 s pre-roll, so short leading words survive</li>
+      <li>Status shows a note still transcribing separately from one that heard no speech, warns when the input is very quiet, and counts utterances dropped when the model falls behind</li>
       <li>Split a note at any instant without stopping the microphone</li>
       <li>Notes with their audio: play, copy, pin, search</li>
       <li>Optional dictionary, off by default: <code>dictionary.txt</code> rules apply to transcripts and edits offer new words only with <code>dictionaryEnabled</code> set in <code>settings.json</code></li>

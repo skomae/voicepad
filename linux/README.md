@@ -29,8 +29,11 @@ Flathub automatically.
   and what the voice sounds like.
 - **Silence trimming and pause splitting** use the Android app's Silero VAD
   file and its settings: a 0.25 s pause ends an utterance, anything shorter
-  than 0.25 s is dropped, and speech running past 20 s is cut. Each utterance
-  is transcribed as soon as its pause is detected.
+  than 0.25 s is dropped, and speech running past 20 s is cut. Input is
+  normalised to a consistent level before detection — quiet input is boosted
+  up to 30×, silence is not — and each committed utterance keeps a 1 s
+  pre-roll, so a short leading word survives. Each utterance is transcribed as
+  soon as its pause is detected.
 - **Live preview.** Every 1.2 s the sentence in progress is transcribed again
   and shown in italics, as the Android app does.
 - **Split** (scissors, or Ctrl+Enter) ends the current note at that moment and
@@ -77,7 +80,15 @@ Flathub automatically.
   starts one: switching the feature on with no model fetches it with progress
   in a banner, and until it arrives each note simply keeps its live text. A
   note never downloads anything. Audio never reaches the disk, so the polish
-  runs the moment the note is done, while its samples still exist.
+  runs once the note is done, while its samples still exist; while you are
+  still recording it waits until you stop, so it never competes with the live
+  transcription.
+- **Status you can read**: a note still waiting for its transcription reads
+  *(transcribing…)*; only a finished note that heard nothing reads *No speech
+  detected*. While recording, a very quiet input shows `input very quiet —
+  check input device / other apps using the mic` (a warning only, the
+  recording carries on), and whole utterances lost when the model falls behind
+  are counted: `dropped N utterances (model behind)`.
 - **Notes**: click a note to copy it. Each note shows how long ago it was
   recorded ("2 min ago", "3 h ago"), with the exact time in its tooltip, and
   the list is divided by day — *Today*, *Yesterday*, then e.g. *Wednesday 26
@@ -225,7 +236,10 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 Microphone: GStreamer in the Flatpak, `parec` on a plain Linux install,
 `sounddevice` on macOS. `--feed FILE.wav` drives it from a file instead. The
 text is kept; the audio never leaves memory, so nothing is deleted after
-transcription. See [`../docs/tui.md`](../docs/tui.md).
+transcription. An empty note reads `(transcribing…)` while it is still queued
+for transcription — only a finished note with no words reads `(no speech)` —
+and while listening a very quiet input or a model that fell behind says so in
+the status line. See [`../docs/tui.md`](../docs/tui.md).
 
 ## The command line on macOS
 

@@ -90,6 +90,20 @@ def copy_preview(text: str, limit: int = 140) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
+def note_placeholder(status: str | None) -> str:
+    """What an empty note reads as.
+
+    Only a terminal note has heard "no speech": a note still queued for
+    transcription is not transcribed yet, and calling it silent made a busy
+    machine look like it lost the dictation.
+    """
+    if status == RECORDING:
+        return "(listening…)"
+    if status in (PENDING, IN_PROGRESS):
+        return "(transcribing…)"
+    return "(no speech)"
+
+
 class _SplitScreen(ModalScreen[str | None]):
     """Asks how long a pause has to be before a new note starts.
 
@@ -595,6 +609,11 @@ class VoicepadApp(App):
             if behind:
                 # A stalled model must not read as a quiet room.
                 marker += f"  [yellow]{behind}s behind[/]"
+            if getattr(self.session, "low_input", False):
+                # A warning only: a quiet input never changes the state — the
+                # recording carries on, and the other app holding the mic is
+                # usually the thing to fix.
+                marker += "  [yellow]input very quiet — check input device / other apps using the mic[/]"
         else:
             marker = "[dim]○ ready[/]"
         bar = ("[bold]" if snapshot["speaking"] else "[dim]") + braille_meter(snapshot["level"]) + "[/]"
@@ -603,6 +622,12 @@ class VoicepadApp(App):
         text = f"{marker}  {bar}"
         if self.settings.copy_when_done:
             text += " [dim]⧉[/]"
+        dropped = getattr(self.session, "dropped_utterances", 0) or 0
+        if dropped > 0:
+            # Whole utterances the model fell behind on: the words are gone,
+            # so the count must be visible rather than only the delay.
+            text += (f"  [yellow]dropped {dropped} "
+                     f"utterance{'s' if dropped != 1 else ''} (model behind)[/]")
         remaining = self.session.seconds_to_split()
         if remaining is not None:
             secs = max(0, int(remaining + 0.5))
@@ -691,7 +716,7 @@ class VoicepadApp(App):
         star = "★ " if note.get("pinned") else ""
         text = (current_text(note) or note.get("partialText") or "").replace("\n", " ")
         if not text:
-            text = "(listening…)" if status == RECORDING else "(no speech)"
+            text = note_placeholder(status)
         text = text if len(text) <= 64 else text[:63] + "…"
         when = dates.relative(note["createdAt"])
         return f"{icon}[dim]{when:>10}[/]  {star}{escape(text)}"
@@ -751,7 +776,7 @@ class VoicepadApp(App):
                 for line in wrapped[1:]:
                     top.append("\n" + " " * 10 + line)
             else:
-                top.append("(no speech)", style="dim")
+                top.append(note_placeholder(n.get("status")), style="dim")
             top.append("\n\n")
 
         if not top.plain:

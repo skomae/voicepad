@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
+from voicepad.tui import VoicepadApp, braille_meter, copy_preview, note_placeholder, split_meter  # noqa: E402
 from voicepad import autosplit, dictionary, typing as typing_module  # noqa: E402
 from textual.widgets import Label, Static  # noqa: E402
 
@@ -152,6 +152,113 @@ async def scenario_basic() -> None:
         check("pinning streams into the status strip", "Pinned" in strip, strip)
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the list gains a Pinned divider", any("Pinned" in l for l in labels), str(labels[:6]))
+
+
+async def scenario_placeholders() -> None:
+    """An empty note is only '(no speech)' once it is finished; one still
+    waiting for its transcription reads '(transcribing…)'."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-notes-"))
+    app = make_app("speech.wav", data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        assert app.store is not None
+        now = int(time.time() * 1000)
+        for i, status in enumerate(("PENDING", "IN_PROGRESS", "DONE", "FAILED")):
+            app.store.add({"id": f"seed-{status}", "createdAt": now + i, "status": status,
+                           "revisions": []})
+        app.state.mark_dirty()
+        await pilot.pause(0.5)  # the list and the panes paint the seeded notes
+        for status in ("PENDING", "IN_PROGRESS"):
+            row = app._note_row({"id": "x", "createdAt": now, "status": status, "revisions": []})
+            check(f"an empty {status} note reads (transcribing…)",
+                  "(transcribing…)" in row and "(no speech)" not in row, row)
+        for status in ("DONE", "FAILED"):
+            row = app._note_row({"id": "x", "createdAt": now, "status": status, "revisions": []})
+            check(f"an empty {status} note reads (no speech)",
+                  "(no speech)" in row and "(transcribing…)" not in row, row)
+        row = app._note_row({"id": "x", "createdAt": now, "status": "RECORDING", "revisions": []})
+        check("an empty RECORDING note reads (listening…)", "(listening…)" in row, row)
+        check("the placeholder helper covers every status",
+              note_placeholder("PENDING") == "(transcribing…)"
+              and note_placeholder("IN_PROGRESS") == "(transcribing…)"
+              and note_placeholder("DONE") == "(no speech)"
+              and note_placeholder("FAILED") == "(no speech)"
+              and note_placeholder("RECORDING") == "(listening…)")
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("the notes list says transcribing for a queued note",
+              any("(transcribing…)" in l for l in labels), str(labels[:8]))
+        check("the notes list reserves (no speech) for finished notes",
+              any("(no speech)" in l for l in labels), str(labels[:8]))
+        transcript = str(app.query_one("#selected-text", Static).content)
+        check("the transcript pane says transcribing for a queued note",
+              "(transcribing…)" in transcript, transcript[:300])
+        check("the transcript pane reserves (no speech) for finished notes",
+              "(no speech)" in transcript, transcript[:300])
+
+
+class _SessionView:
+    """The real session with the two pinned core signals overridden.
+
+    The core lane defines `low_input` and `dropped_utterances` as properties,
+    which a test must not assign over on the session itself; a delegating view
+    supplies them whether or not the session has them yet.
+    """
+
+    def __init__(self, inner, **values):
+        self._inner = inner
+        self._values = values
+
+    def __getattr__(self, name):
+        if name in self._values:
+            return self._values[name]
+        return getattr(self._inner, name)
+
+
+async def scenario_status_hints() -> None:
+    """The status line says when input is very quiet and when utterances drop."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-hints-"))
+    app = make_app("speech.wav", data, realtime=True)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.session is not None
+            real = app.session
+            status = str(app.query_one("#status", Static).content)
+            check("the status line starts with neither hint",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            # Idle: a quiet input is not hinted (nothing is being recorded), but
+            # a non-zero dropped count is visible.
+            app.session = _SessionView(real, low_input=True, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a quiet input is not hinted while idle", "input very quiet" not in status, status)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=2)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the dropped count shows in the status line",
+                  "dropped 2 utterances (model behind)" in status, status)
+            # Recording: a quiet input is a one-line warning, not a state change.
+            app.session = real
+            await pilot.press("space")
+            await pilot.pause(0.4)
+            check("the note is recording before the hint is shown", real.recording)
+            app.session = _SessionView(real, low_input=True, dropped_utterances=1)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a very quiet input shows the hint while recording",
+                  "input very quiet — check input device / other apps using the mic" in status, status)
+            check("a single dropped utterance reads singular",
+                  "dropped 1 utterance (model behind)" in status, status)
+            check("the quiet hint does not stop the recording", real.recording)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the hints clear when the signals go away",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            app.session = real
+    finally:
+        if app.session is not None:
+            app.session.stop()
 
 
 async def scenario_split() -> None:
@@ -683,6 +790,8 @@ async def main():
     await scenario_autocopy()
     await scenario_typing()
     await scenario_split()
+    await scenario_placeholders()
+    await scenario_status_hints()
     await scenario_speakers()
     await scenario_copy_while_listening()
     await scenario_edit_while_listening()
