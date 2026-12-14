@@ -115,7 +115,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -127,6 +126,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONArray
@@ -4241,42 +4243,67 @@ class RecordingController(
         }
         // A load that follows the final pass's HTP session can stop dead inside llama_context
         // (measured on the Find N6), and a hang is not an error the engine can report: the call
-        // only ends when it ends. So it runs detached and is trusted for a while, and the CPU
-        // takes over if it takes too long — the user gets their model either way.
-        val load = scope.async(Dispatchers.Default) {
-            createLlmEngine(
-                llmModels.file(choice),
-                context.applicationInfo.nativeLibraryDir,
-                noThinking = choice.noThinking,
-                npuKernelDir = kernel.absolutePath,
-            )
-        }
-        val engine = try {
-            withTimeoutOrNull(NPU_LOAD_TIMEOUT_MS) { load.await() }
-        } catch (e: CancellationException) {
-            NpuSession.release()
-            throw e
-        } catch (e: Throwable) {
-            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
-            NpuSession.release()
-            return null
-        }
-        if (engine == null) {
-            // Whatever lands from here is nobody's: free it when it does, and don't ask again.
-            load.invokeOnCompletion { cause ->
-                if (cause == null) runCatching { load.getCompleted().release() }
-            }
-            if (load.isActive) npuLlmStalled = true
-            DebugLog.w(TAG, "the NPU didn't load ${choice.shortName} in ${NPU_LOAD_TIMEOUT_MS / 1000} s — the CPU takes it for this run")
-            NpuSession.release()
-            return null
-        }
+        // only ends when it ends. So it gets a thread of its own and a deadline — a pool worker
+        // is no use here, as a stalled load also starves the coroutine that would time it out.
+        val engine = loadOnOwnThread(choice, kernel)
+        if (engine == null) return null
         DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${engine.onNpu})")
         return engine
     }
 
+    /**
+     * [loadLlmOnNpu]'s native call, bounded by [NPU_LOAD_TIMEOUT_MS]. A model that lands after
+     * that is freed on arrival: it holds the DSP memory the next NPU load would need.
+     */
+    private suspend fun loadOnOwnThread(choice: LlmChoice, kernel: File): LlmEngine? {
+        val landed = AtomicReference<LlmEngine?>()
+        val failed = AtomicReference<Throwable?>()
+        val abandoned = AtomicBoolean(false)
+        npuLoader.submit {
+            val engine = try {
+                createLlmEngine(
+                    llmModels.file(choice),
+                    context.applicationInfo.nativeLibraryDir,
+                    noThinking = choice.noThinking,
+                    npuKernelDir = kernel.absolutePath,
+                )
+            } catch (e: Throwable) {
+                failed.set(e)
+                null
+            } ?: return@submit
+            if (abandoned.get()) runCatching { engine.release() } else landed.set(engine)
+        }
+        // Bounded wait, on a thread that is not the one that would resume a coroutine: the
+        // deadline has to hold even when the load has taken the dispatcher down with it.
+        val engine = withContext(Dispatchers.IO) {
+            val deadline = System.currentTimeMillis() + NPU_LOAD_TIMEOUT_MS
+            while (landed.get() == null && failed.get() == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50)
+            }
+            landed.get()
+        }
+        if (engine != null) return engine
+        abandoned.set(true)
+        // The load may have landed between the wait and now: that one is ours to free.
+        landed.getAndSet(null)?.let { late -> NpuSession.release(); runCatching { late.release() }; return null }
+        failed.get()?.let { e ->
+            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
+            NpuSession.release()
+            return null
+        }
+        npuLlmStalled = true
+        DebugLog.w(TAG, "the NPU didn't load ${choice.shortName} in ${NPU_LOAD_TIMEOUT_MS / 1000} s — the CPU takes it for this run")
+        NpuSession.release()
+        return null
+    }
+
     /** Set when an NPU load stopped dead: the rest of this run's note model work is the CPU's. */
     private var npuLlmStalled = false
+
+    /** One thread for NPU loads, so a stalled one can be left behind without taking a pool worker. */
+    private val npuLoader = Executors.newCachedThreadPool { r ->
+        Thread(r, "voicepad-npu-load").apply { isDaemon = true }
+    }
 
     /**
      * What the phone can do with the NPU for this model, logged as it is decided. Only looked
