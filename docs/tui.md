@@ -27,6 +27,25 @@ partial one at the edge, so loudness reads at a glance without a moving trace.
 When an auto-split rule is armed, `→ 3s` counts down beside it: the remaining
 pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
+## What the screen says
+
+An empty note reads `(transcribing…)` while it is still queued for its
+transcription (`PENDING` or `IN_PROGRESS`); `(no speech)` is reserved for a
+finished note (`DONE` or `FAILED`) that genuinely heard nothing, and
+`(listening…)` for the live note. A note still on `(transcribing…)` under
+load was never lost — it fills in on its own.
+
+While listening, two warnings can join the status line, one short line each,
+and neither one changes the state:
+
+- `input very quiet — check input device / other apps using the mic` — the
+  mean input level stayed below -45 dBFS for five seconds. Another app holding
+  the microphone looks exactly like this; recording carries on regardless.
+- `dropped N utterances (model behind)` — the transcription queue was full and
+  whole utterances were discarded (`dropped 1 utterance (model behind)` for
+  one). The count is cumulative for the run, and the count stays visible after
+  you stop: a dropped utterance is gone, not merely late.
+
 ## Install
 
 macOS and Linux, from the tap (the only Python it needs comes from Homebrew):
@@ -140,6 +159,11 @@ ever written under `recordings/`, so there is nothing to play back and nothing
 on disk to leak. A crash loses the recording being made; only a note from an
 older version (or an import) still has a file on disk.
 
+Before voice detection the input is normalised to a consistent level: quiet
+input is boosted up to 30×, and silence is not boosted, so a quiet microphone
+still reaches the detector. Each committed utterance keeps a 1 s pre-roll, so a
+short word right before the pause that committed it survives.
+
 ## Final pass
 
 `S` opens the settings. `f` turns the final pass on and `d` downloads its model
@@ -148,7 +172,9 @@ on, each finished note is transcribed again on its own thread; when the new
 text is a plausible correction (not empty, not less than half the live words,
 not more than twice them plus two) it is appended as a `FINAL_PASS` revision
 and the status line says *Polished*. The live text is never replaced, and a note
-you edited or deleted meanwhile is left alone.
+you edited or deleted meanwhile is left alone. While you are still recording,
+the polish of a finished note is deferred until you stop, so it never competes
+with the live transcription; the samples stay in memory until then.
 
 ## Microphone
 

@@ -60,6 +60,18 @@ only offer 44.1 or 48 kHz. macOS asks once per app: the first time you press
 `space`, approve the microphone for whatever launches `voicepad` (Terminal,
 iTerm, kitty…). `voicepad --feed FILE.wav` skips the microphone entirely.
 
+Input is normalised to a consistent level before voice detection — quiet input
+is boosted up to 30×, silence is not — and each committed utterance keeps a 1 s
+pre-roll, so a short leading word survives. While listening, a very quiet input
+for five seconds shows `input very quiet — check input device / other apps
+using the mic` in the status line: a warning only, usually another app holding
+the microphone. If the model falls behind and whole utterances are dropped, the
+status line counts them: `dropped N utterances (model behind)`. An empty note
+reads `(transcribing…)` until its transcription lands; only a finished note
+that heard nothing reads `(no speech)`. The final pass waits while you are
+still recording, so polishing finished notes never competes with the live
+transcription.
+
 ## Where things live
 
 `~/Library/Application Support/voicepad-cli/` — `notes.json`, `recordings/`,
