@@ -126,4 +126,25 @@ check("adding the same words again adds nothing", dictionary.add(["Kandra"]) == 
 check("known() lists every spelling", {"VoicePad", "Kandra", "nuuksio", "Voicepad"} <= dictionary.known(),
       str(sorted(dictionary.known())))
 
+# A backslash in a canonical form is literal text, never a regex template.
+# `cat => \1` used to raise re.PatternError inside transcribe() and fail the note.
+dictionary.path().write_text("one => \\1\ntwo => \\g<1>\nthree => \\n\nfour => C:\\new\n")
+dictionary._cache = None
+check("a backslash group reference is replaced literally",
+      dictionary.apply("one") == "\\1", repr(dictionary.apply("one")))
+check("a named group reference is replaced literally",
+      dictionary.apply("two") == "\\g<1>", repr(dictionary.apply("two")))
+check("a backslash-n is two characters, not a newline",
+      dictionary.apply("three") == "\\n", repr(dictionary.apply("three")))
+check("a Windows path is replaced literally",
+      dictionary.apply("four") == "C:\\new", repr(dictionary.apply("four")))
+check("backslash rules mix with plain rules",
+      dictionary.apply("one and two and three and four") == "\\1 and \\g<1> and \\n and C:\\new",
+      repr(dictionary.apply("one and two and three and four")))
+dictionary.path().write_text("voice pad => VoicePad\n")
+dictionary._cache = None
+check("a normal rule still substitutes as before",
+      dictionary.apply("open voice pad now") == "open VoicePad now",
+      repr(dictionary.apply("open voice pad now")))
+
 print("dictionary test passed")

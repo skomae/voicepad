@@ -159,5 +159,7 @@ def add(spoken) -> list[str]:
 def apply(text: str, rules: list[Rule] | None = None) -> str:
     """Spells `text` the way the dictionary says. Idempotent."""
     for rule in load() if rules is None else rules:
-        text = rule.pattern.sub(rule.canonical, text)
+        # A callable makes the replacement literal: a backslash in the canonical
+        # spelling must not be read as a group escape or control character.
+        text = rule.pattern.sub(lambda _match, c=rule.canonical: c, text)
     return text
