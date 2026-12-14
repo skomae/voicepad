@@ -143,6 +143,12 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     var showArchive by remember { mutableStateOf(false) }
     var showPinned by remember { mutableStateOf(false) }
     var showUnderTheHood by remember { mutableStateOf(false) }
+    // The note model is hot only while this page is open: opening it loads the model and frees
+    // the speech models, closing it puts them back before the next recording (see Residency).
+    DisposableEffect(showPinned) {
+        controller.setPinnedPageVisible(showPinned)
+        onDispose { if (showPinned) controller.setPinnedPageVisible(false) }
+    }
     var showCleanup by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }

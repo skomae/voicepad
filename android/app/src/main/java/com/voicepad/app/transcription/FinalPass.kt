@@ -258,6 +258,34 @@ class FinalPass(
         if (mode == FinalPassMode.OFF) unload() else prepare()
     }
 
+    /**
+     * Whether the model has been made to step aside so the note model (the pinned page) can
+     * have its memory. While so, [prepare] leaves it out of memory on purpose.
+     */
+    @Volatile private var steppingAside = false
+
+    /**
+     * Frees the model while the user is on the page the note model is hot on (see
+     * [com.voicepad.app.llm.Residency]): the final pass runs when a recording ends, which never
+     * happens there, and it holds about 2 GB on the NPU.
+     *
+     * Left alone while a note is being polished right now: [unload] releases after a call in
+     * flight, but a polish already holding the engine would have nothing to read with. The
+     * pinned page never waits for one: no recording can end while it is open.
+     */
+    fun stepAside() {
+        if (_state.value.polishing.isNotEmpty()) return
+        steppingAside = true
+        unload()
+    }
+
+    /** The note model has stepped aside: the final pass may have its memory back. */
+    fun resume() {
+        if (!steppingAside) return
+        steppingAside = false
+        prepare()
+    }
+
     /** Whether a note finishing now would get a final pass. */
     val isActive: Boolean get() = when (_state.value.mode) {
         FinalPassMode.OFF -> false
@@ -280,6 +308,8 @@ class FinalPass(
     /** Downloads (the first time) and loads the model, unless it's off, loaded or loading. */
     fun prepare() {
         if (_state.value.mode == FinalPassMode.OFF || engine != null || loadJob?.isActive == true) return
+        // The pinned page has the memory: nothing loads this one until it closes (see [resume]).
+        if (steppingAside) return
         if (heldBack()) return // MainActivity calls again once the user has answered
         loadJob = scope.launch {
             findNpu()
@@ -377,6 +407,9 @@ class FinalPass(
         prepare()
     }
 
+    // One release at a time: the pinned page and the setting can both ask at once, and a
+    // model released twice is a native crash.
+    @Synchronized
     private fun unload() {
         earlyPasses.dropAll()
         loadJob?.cancel()
