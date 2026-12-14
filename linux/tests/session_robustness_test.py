@@ -735,4 +735,61 @@ with tempfile.TemporaryDirectory() as tmp:
     session.stop()
     session.wait_idle(polish=False, timeout=5)
 
+
+# ---------------------------------------------------------------------------
+# low_input hint (-45 dBFS sustained for 5 s while recording)
+# ---------------------------------------------------------------------------
+
+
+def tone(amplitude: float, seconds: float, freq: float = 220.0) -> np.ndarray:
+    t = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return (amplitude * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    session = make_session(store, LiveEngine())
+    check("low_input is False when not recording", session.low_input is False)
+    session.start()
+    quiet_block = tone(0.0005, 0.1)          # rms ~0.00035 -> ~-69 dBFS
+    feed_samples(session, quiet_block, block=quiet_block.size)
+    for _ in range(48):
+        session.feed(quiet_block)            # 4.9 s of quiet in total
+    check("low_input stays False before the 5 s sustain", session.low_input is False,
+          f"seconds={session._low_samples / SAMPLE_RATE:.2f}")
+    session.feed(quiet_block)                # now exactly 5.0 s
+    check("low_input becomes True after 5 s of quiet input", session.low_input is True,
+          f"seconds={session._low_samples / SAMPLE_RATE:.2f}")
+    session.stop()
+    check("low_input goes back to False when recording stops",
+          session.low_input is False)
+    session.wait_idle(polish=False, timeout=5)
+
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    session = make_session(store, LiveEngine())
+    session.start()
+    loud_block = tone(0.1, 0.1)              # rms ~0.071 -> ~-23 dBFS
+    for _ in range(60):                      # 6 s of adequate input
+        session.feed(loud_block)
+    check("low_input stays False on adequate input", session.low_input is False)
+    # A quiet run is reset by a single adequate block (it must be consecutive).
+    for _ in range(40):                      # 4 s quiet
+        session.feed(quiet_block)
+    check("a 4 s quiet run alone is not enough", session.low_input is False)
+    session.feed(loud_block)                 # resets the streak
+    for _ in range(49):                      # 4.9 s quiet again
+        session.feed(quiet_block)
+    check("an adequate block breaks the quiet streak", session.low_input is False)
+    session.feed(quiet_block)                # 5.0 s quiet since the reset
+    check("low_input returns True after a fresh 5 s quiet streak",
+          session.low_input is True)
+    session.stop()
+    session.wait_idle(polish=False, timeout=5)
+    # Feeding while not recording cannot trip the hint.
+    for _ in range(60):
+        session.feed(quiet_block)
+    check("low_input is False after recording stopped and while idle",
+          session.low_input is False)
+
 print("session robustness test passed")

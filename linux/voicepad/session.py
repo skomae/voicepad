@@ -36,6 +36,10 @@ PAD = SAMPLE_RATE // 4               # 0.25 s of context either side of an utter
 #: ("The ...") needs more than a quarter second to survive the VAD's start.
 COMMIT_PREROLL = 1.0
 COMMIT_PREROLL_SAMPLES = int(COMMIT_PREROLL * SAMPLE_RATE)
+#: A quiet-input hint for the UI: recording input stayed below -45 dBFS for
+#: five consecutive seconds (a wrong/contending mic or a gated capture).
+LOW_INPUT_DB = -45.0
+LOW_INPUT_SECONDS = 5.0
 PREVIEW_SECONDS = 1.2                # live preview tick
 PREVIEW_MAX = 20 * SAMPLE_RATE       # the preview never looks further back than this
 MAX_CHUNK = {LONGEST_PAUSES: 25 * SAMPLE_RATE}
@@ -205,6 +209,10 @@ class Session:
         self._waiting: collections.deque[float] = collections.deque()
         self._waiting_lock = threading.Lock()
         self._dropped_count = 0
+        # Consecutive samples of quiet input in the current recording, and the
+        # lock the UI paint path shares with the mic callback.
+        self._low_lock = threading.Lock()
+        self._low_samples = 0
         # Commits are queued outside session._lock, after the audio state is
         # updated: no put ever happens while the lock is held.
         self._outbox: list[tuple] = []
@@ -247,6 +255,14 @@ class Session:
         return rec.note_id if rec else None
 
     @property
+    def low_input(self) -> bool:
+        """True while recording if the mean input stayed below -45 dBFS for
+        5+ consecutive seconds (read by the UI paint path; thread-safe)."""
+        with self._low_lock:
+            samples = self._low_samples
+        return self.recording and samples >= LOW_INPUT_SECONDS * SAMPLE_RATE
+
+    @property
     def dropped_utterances(self) -> int:
         """Cumulative count of utterances dropped because the queue was full."""
         with self._waiting_lock:
@@ -279,6 +295,8 @@ class Session:
         self._detector.reset()
         self._spectrum.reset()
         self._normalizer.reset()
+        with self._low_lock:
+            self._low_samples = 0
         # Nothing is opened for writing: the note's audio lives in this object.
         self._current = _Recording(note["id"], MemoryAudio())
         self.listener.on_note_started(note["id"])
@@ -307,6 +325,8 @@ class Session:
             rec, self._current = self._current, None
             if rec:
                 payload = self._finish(rec)
+        with self._low_lock:
+            self._low_samples = 0
         self._flush_outbox()
         if payload is not None:
             self._put_control(("finish", *payload))
@@ -337,6 +357,7 @@ class Session:
     def feed(self, samples: np.ndarray):
         """16 kHz mono float frames from the microphone."""
         level = 0.0
+        db = -120.0
         if samples.size:
             rms = float(np.sqrt(np.mean(samples * samples)))
             db = 20 * np.log10(max(rms, 1e-6))
@@ -347,6 +368,14 @@ class Session:
             if rec is None:
                 self.listener.on_level(level, False)
                 return
+            # Low-input hint: consecutive quiet time in the current recording,
+            # measured in audio durations so it is independent of feed pacing.
+            if samples.size:
+                with self._low_lock:
+                    if db < LOW_INPUT_DB:
+                        self._low_samples += samples.size
+                    else:
+                        self._low_samples = 0
             # Normalise once, before anything sees the audio: the VAD, the live
             # buffer, the in-memory note and the ASR all get the same samples,
             # so timestamps and committed audio stay aligned.
