@@ -4544,16 +4544,21 @@ class RecordingController(
                     else -> null
                 }
                 if (held != null) {
-                    // Only worth saying when there's something left to read.
-                    val left = TaskSignals.nextToScan(store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual) != null
+                    // Only worth saying when there's something left to read. Scoring the whole
+                    // corpus walks every cue phrase over every note; keep it off the main thread.
+                    val left = withContext(Dispatchers.Default) {
+                        TaskSignals.nextToScan(store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual) != null
+                    }
                     updateScan { it.copy(paused = if (left) held else null) }
                     break
                 }
                 // A manual "scan all" walks the same queue as the automatic reader,
                 // with unpinned notes in it too.
-                val next = TaskSignals.nextToScan(
-                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual,
-                )
+                val next = withContext(Dispatchers.Default) {
+                    TaskSignals.nextToScan(
+                        store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual,
+                    )
+                }
                 if (next == null) {
                     updateScan { it.copy(manual = false, paused = null) }
                     break

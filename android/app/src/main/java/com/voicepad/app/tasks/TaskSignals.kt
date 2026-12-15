@@ -32,10 +32,12 @@ object TaskSignals {
      */
     fun contentUnits(text: String): Int {
         val han = text.count { it in '\u4e00'..'\u9fff' }
-        val latin = Regex("[A-Za-z0-9']+").findAll(text)
+        val latin = LATIN_WORD.findAll(text)
             .count { it.value.lowercase() !in EMPTY_WORDS }
         return han + latin
     }
+
+    private val LATIN_WORD = Regex("[A-Za-z0-9']+")
 
     /**
      * False for notes too thin to hold a task; the model is never woken for them.
@@ -91,39 +93,46 @@ object TaskSignals {
     )
 
     /**
-     * True when [phrase] appears in [lower] as a whole word. Substring matching is wrong here:
-     * "Disappointment" contains "appointment", and the model then listed Anger and Frustration
-     * as to-dos. Mandarin has no word boundaries, so those phrases stay substring matches.
+     * One phrase ready to match. A Latin phrase is a whole-word regex: substring matching is
+     * wrong here ("Disappointment" contains "appointment", and the model then listed Anger and
+     * Frustration as to-dos). Mandarin has no word boundaries, so those phrases stay substring
+     * matches. The regexes are compiled once here, not per phrase per note per comparison.
      */
-    private fun containsPhrase(lower: String, phrase: String): Boolean =
-        if (phrase.all { it.code < 128 }) {
-            Regex("\\b" + Regex.escape(phrase) + "\\b").containsMatchIn(lower)
-        } else {
-            lower.contains(phrase)
-        }
+    private class Cue(val phrase: String, private val regex: Regex?) {
+        fun foundIn(lower: String): Boolean =
+            if (regex != null) regex.containsMatchIn(lower) else lower.contains(phrase)
+    }
+
+    private fun compileCues(phrases: List<String>): List<Cue> = phrases.map { phrase ->
+        Cue(phrase, if (phrase.all { it.code < 128 }) Regex("\\b" + Regex.escape(phrase) + "\\b") else null)
+    }
+
+    private val commandCues: List<Cue> = compileCues(commandPhrases)
+    private val strongCues: List<Cue> = compileCues(strongPhrases)
+    private val looseCues: List<Cue> = compileCues(loosePhrases)
 
     /** True when [text] contains any command phrase (case-insensitive; Mandarin is unaffected by casing). */
     fun hasCommandPhrase(text: String): Boolean {
         val lower = text.lowercase()
-        return commandPhrases.any { containsPhrase(lower, it) }
+        return commandCues.any { it.foundIn(lower) }
     }
 
     /** The phrases measured to predict a real item; what the scan queue should read first. */
     fun hasStrongCue(text: String): Boolean {
         val lower = text.lowercase()
-        return strongPhrases.any { containsPhrase(lower, it) }
+        return strongCues.any { it.foundIn(lower) }
     }
 
     /** Worth reading before undifferentiated notes; says nothing about what will be found. */
     fun hasLooseCue(text: String): Boolean {
         val lower = text.lowercase()
-        return loosePhrases.any { containsPhrase(lower, it) }
+        return looseCues.any { it.foundIn(lower) }
     }
 
     /** The command phrases [text] contains, for logging. */
     fun signalsIn(text: String): List<String> {
         val lower = text.lowercase()
-        return commandPhrases.filter { containsPhrase(lower, it) }
+        return commandCues.filter { it.foundIn(lower) }.map { it.phrase }
     }
 
     /**
@@ -132,19 +141,37 @@ object TaskSignals {
      * sound like commands first, then newest first. A manual "scan all" walks
      * the same queue with [includeUnpinned].
      */
-    fun queue(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): List<Note> =
-        notes.filter {
-            (it.id + ":" + it.revisions.lastOrNull()?.id) !in tried &&
-                it.needsExtraction(maxAttempts, includeUnpinned) &&
-                hasEnoughText(it.currentText)
+    private class Candidate(
+        val note: Note,
+        val strong: Boolean,
+        val command: Boolean,
+        val loose: Boolean,
+    )
+
+    fun queue(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): List<Note> {
+        // Score every note once, then sort on those keys. Evaluating the cues inside the
+        // comparator re-matched every phrase O(n log n) times per render.
+        val candidates = notes.mapNotNull { note ->
+            if ((note.id + ":" + note.revisions.lastOrNull()?.id) in tried) return@mapNotNull null
+            if (!note.needsExtraction(maxAttempts, includeUnpinned)) return@mapNotNull null
+            val text = note.currentText
+            val lower = text.lowercase()
+            val strong = strongCues.any { it.foundIn(lower) }
+            val command = commandCues.any { it.foundIn(lower) }
+            val loose = looseCues.any { it.foundIn(lower) }
+            if (contentUnits(text) < MIN_CONTENT_UNITS && !command && !loose) return@mapNotNull null
+            Candidate(note, strong, command, loose)
         }
-            // strong cue, then context words, then the loose verbs/clock words, then newest
+        // strong cue, then context words, then the loose verbs/clock words, then newest
+        return candidates
             .sortedWith(
-                compareByDescending<Note> { hasStrongCue(it.currentText) }
-                    .thenByDescending { hasCommandPhrase(it.currentText) }
-                    .thenByDescending { hasLooseCue(it.currentText) }
-                    .thenByDescending { it.createdAt },
+                compareByDescending<Candidate> { it.strong }
+                    .thenByDescending { it.command }
+                    .thenByDescending { it.loose }
+                    .thenByDescending { it.note.createdAt },
             )
+            .map { it.note }
+    }
 
     /** The next note to read for tasks, or null when none needs it (the head of [queue]). */
     fun nextToScan(notes: List<Note>, tried: Set<String>, maxAttempts: Int, includeUnpinned: Boolean): Note? =
@@ -153,9 +180,9 @@ object TaskSignals {
     /** Why [text] sits where it does in the queue, in words for the activity view. */
     fun reason(text: String): String {
         val lower = text.lowercase()
-        strongPhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "says “$it”" }
-        commandPhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "mentions “$it”" }
-        loosePhrases.firstOrNull { containsPhrase(lower, it) }?.let { return "has “$it” in it" }
+        strongCues.firstOrNull { it.foundIn(lower) }?.let { return "says “${it.phrase}”" }
+        commandCues.firstOrNull { it.foundIn(lower) }?.let { return "mentions “${it.phrase}”" }
+        looseCues.firstOrNull { it.foundIn(lower) }?.let { return "has “${it.phrase}” in it" }
         return "newest first"
     }
 }
