@@ -46,9 +46,11 @@ class FakeSession:
     wait_results: list = []
     instances: list = []
 
-    def __init__(self, store, choice, vad, listener, language="", dictionary_enabled=False):
+    def __init__(self, store, choice, vad, listener, language="", dictionary_enabled=False,
+                 audio_prefilter=True):
         self.store = store
         self.listener = listener
+        self.audio_prefilter = audio_prefilter
         self.waits = []
         self.results = list(FakeSession.wait_results)
         self.auto_split = None
@@ -78,14 +80,14 @@ class FakeSession:
         pass
 
 
-def run_feed(store_notes: dict, wait_results: list):
+def run_feed(store_notes: dict, wait_results: list, **kwargs):
     FakeStore.notes = store_notes
     FakeStore.instances.clear()
     FakeSession.wait_results = wait_results
     FakeSession.instances.clear()
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = main.feed("dummy.wav", "PARAKEET_V3", [], "OFF")
+        rc = main.feed("dummy.wav", "PARAKEET_V3", [], "OFF", **kwargs)
     return rc, out.getvalue(), err.getvalue(), list(FakeSession.instances), list(FakeStore.instances)
 
 
@@ -120,6 +122,13 @@ try:
     rc, out, err, sessions, stores = run_feed({"n1": note}, [True, True])
     check("a successful --feed still prints the note and returns 0",
           rc == 0 and json.loads(out)["id"] == "n1", f"rc={rc} stdout={out.strip()[:60]}")
+    check("--feed defaults the prefilter to on",
+          bool(sessions) and sessions[0].audio_prefilter is True,
+          str(sessions[0].audio_prefilter if sessions else None))
+    rc, out, err, sessions, stores = run_feed({"n1": note}, [True, True], audio_prefilter=False)
+    check("--feed passes audioPrefilter=false through to the Session",
+          rc == 0 and bool(sessions) and sessions[0].audio_prefilter is False,
+          str(sessions[0].audio_prefilter if sessions else None))
 finally:
     notes.NoteStore, notes.read_wav, session_mod.Session, models.ensure_vad = orig
 
