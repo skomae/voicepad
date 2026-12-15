@@ -27,6 +27,27 @@ partial one at the edge, so loudness reads at a glance without a moving trace.
 When an auto-split rule is armed, `→ 3s` counts down beside it: the remaining
 pause for a silence rule, the remaining interval for an every-N-minutes rule.
 
+## What the screen says
+
+An empty note reads `(transcribing…)` while it is still queued for its
+transcription (`PENDING` or `IN_PROGRESS`); `(no speech)` is reserved for a
+finished note (`DONE` or `FAILED`) that genuinely heard nothing, and
+`(listening…)` for the live note. A note still on `(transcribing…)` under
+load was never lost — it fills in on its own.
+
+While listening, two warnings can join the status line, one short line each,
+and neither one changes the state:
+
+- `input very quiet — check input device / other apps using the mic` — the
+  mean input level stayed below -45 dBFS for five seconds. Another app holding
+  the microphone looks exactly like this; recording carries on regardless.
+- `dropped N utterances (model behind)` — the transcription queue was full and
+  whole utterances were discarded (`dropped 1 utterance (model behind)` for
+  one). The count is cumulative for the run. In the terminal app it stays
+  visible after you stop; in the GTK window it lives in the recording label
+  and disappears when recording stops. A dropped utterance is gone, not
+  merely late.
+
 ## Install
 
 macOS and Linux, from the tap (the only Python it needs comes from Homebrew):
@@ -54,15 +75,15 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `A` | auto-copy finished notes on / off (the top bar says which) |
 | `V` | paste each finished note into the focused app |
 | `T` | how long a pause has to be before a new note starts (any number of seconds) |
-| `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary |
+| `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary (only when the dictionary is on) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
-| `r` | transcribe the selected note again with the current model |
+| `S` | settings: the final pass on / off, and its model download |
 | `enter` | open the highlighted note (detail view) |
 | `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
 | `↑` `↓` | browse notes (the live note stops following until you start another) |
-| `q` | quit (a note still transcribing stays on disk and finishes next launch) |
+| `q` | quit (the last note's text is finished before the app exits) |
 
 Enter opens a note; `c` copies it, like clicking a note in the GTK app.
 
@@ -97,7 +118,7 @@ from other apps, so there the desktop app's portal toggle is the way and `c`
 is the fallback. `VOICEPAD_TYPE` forces `macos`, `quartz`, `xdotool` or `none`.
 If the terminal still has focus nothing is typed — those keys would land in the
 app itself, where `q` quits — and the strip says to click into the window. Notes
-transcribed again, or recovered at startup, are never typed.
+recovered at startup are never typed.
 
 `T` asks how long a pause has to be before a new note starts. Any whole number
 of seconds, 1 to 3600, not just the presets; it is remembered in
@@ -119,8 +140,13 @@ cancel and changes nothing. Pressed on the live note once its words have arrived
 it behaves like `n` first: the note ends, the dictation carries on into the next
 one, and the finished text is what the editor opens. When auto-copy is on, the
 edited text goes to the clipboard as the editor closes, and the transcript that
-was still on its way does not overwrite your correction. If the edit brought in words the dictionary does not
-already know, it lists them and `y` adds them to `dictionary.txt` — the same
+was still on its way does not overwrite your correction.
+
+The dictionary is **off by default**: a `dictionary.txt` neither changes a
+transcript nor offers anything after an edit, and `Edit dictionary` is hidden
+from the command palette, until you opt in with `"dictionaryEnabled": true` in
+`settings.json`. With it on, an edit that brought in words the dictionary does
+not already know lists them and `y` adds them to `dictionary.txt` — the same
 offer the phone app makes after an edit, down to the details: case matters
 ("iphone" → "iPhone" is a new word), plain numbers do not count, a possessive
 offers its word, and words the dictionary already has are left out. An added
@@ -129,11 +155,28 @@ note on; a phrase still needs a `spoken => canonical` rule of its own.
 
 ## Audio
 
-The text is the note; the voice is not kept. As soon as a note's transcription
-finishes the TUI deletes its recording and clears `audioFileName`, so there is
-nothing to play back and nothing left on disk to leak. A note that failed keeps
-its audio so `r` can try again; on the others `r` says "No audio kept · text
-only". (The GNOME window and the Android app still keep their recordings.)
+The text is the note; the voice is not kept. A note's audio is held in memory
+as float samples while it is recorded and dropped when it finishes: nothing is
+ever written under `recordings/`, so there is nothing to play back and nothing
+on disk to leak. A crash loses the recording being made; only a note from an
+older version (or an import) still has a file on disk.
+
+Before voice detection the input is normalised to a consistent level: quiet
+input is boosted up to 30×, and silence is not boosted, so a quiet microphone
+still reaches the detector. Each committed utterance keeps a 1 s pre-roll, so a
+short word right before the pause that committed it survives.
+
+## Final pass
+
+`S` opens the settings. `f` turns the final pass on and `d` downloads its model
+(Qwen3-ASR 0.6B, ~937 MB — the only place a download is ever started). With it
+on, each finished note is transcribed again on its own thread; when the new
+text is a plausible correction (not empty, not less than half the live words,
+not more than twice them plus two) it is appended as a `FINAL_PASS` revision
+and the status line says *Polished*. The live text is never replaced, and a note
+you edited or deleted meanwhile is left alone. While you are still recording,
+the polish of a finished note is deferred until you stop, so it never competes
+with the live transcription; the samples stay in memory until then.
 
 ## Microphone
 

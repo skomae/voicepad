@@ -14,7 +14,7 @@ from . import APP_NAME, SAMPLE_RATE, VERSION, autosplit, models
 
 def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
          separate: bool = False, auto_split_seconds: int | None = None,
-         language: str = "") -> int:
+         language: str = "", dictionary_enabled: bool = False) -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -38,7 +38,8 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
 
     choice = models.BY_KEY[model_key]
     store = NoteStore()
-    session = Session(store, choice, str(models.ensure_vad()), Printer(), language=language)
+    session = Session(store, choice, str(models.ensure_vad()), Printer(), language=language,
+                      dictionary_enabled=dictionary_enabled)
     if separate:
         session.set_separate_speakers(True)
     session.wait_idle()  # models ready before the clock starts
@@ -63,11 +64,18 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
                 ids.append(new)
             print(f"[split] at {(at + block) / SAMPLE_RATE:.1f} s", file=sys.stderr)
     session.stop()
-    session.wait_idle()
+    if not session.wait_idle(timeout=30):
+        print("[error] transcription did not finish within 30 s", file=sys.stderr)
+        store.close()
+        return 1
     store.close()  # the process ends here: flush what the debounce still holds
     notes = [store.get(i) for i in dict.fromkeys(ids + started_ids)]
     notes = [n for n in notes if n]
     print(f"[done]  {samples.size / SAMPLE_RATE:.1f} s of audio in {time.monotonic() - started:.1f} s", file=sys.stderr)
+    if not notes:
+        # No speech was found: the empty note was dropped; still emit valid JSON.
+        print("[]")
+        return 1
     print(json.dumps(notes if len(notes) > 1 else notes[0], ensure_ascii=False, indent=2))
     return 0 if all(n and n.get("revisions") for n in notes) else 1
 
@@ -121,7 +129,8 @@ def main(argv=None) -> int:
         settings = Settings()
         return feed(args.feed, args.model or settings.engine.key, args.split_at, rule,
                     args.speakers, args.auto_split_seconds,
-                    args.language if args.language is not None else settings.language)
+                    args.language if args.language is not None else settings.language,
+                    settings.dictionary_enabled)
     try:
         from .window import run
     except (ImportError, ValueError):

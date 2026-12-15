@@ -60,6 +60,18 @@ only offer 44.1 or 48 kHz. macOS asks once per app: the first time you press
 `space`, approve the microphone for whatever launches `voicepad` (Terminal,
 iTerm, kitty…). `voicepad --feed FILE.wav` skips the microphone entirely.
 
+Input is normalised to a consistent level before voice detection — quiet input
+is boosted up to 30×, silence is not — and each committed utterance keeps a 1 s
+pre-roll, so a short leading word survives. While listening, a very quiet input
+for five seconds shows `input very quiet — check input device / other apps
+using the mic` in the status line: a warning only, usually another app holding
+the microphone. If the model falls behind and whole utterances are dropped, the
+status line counts them: `dropped N utterances (model behind)`. An empty note
+reads `(transcribing…)` until its transcription lands; only a finished note
+that heard nothing reads `(no speech)`. The final pass waits while you are
+still recording, so polishing finished notes never competes with the live
+transcription.
+
 ## Where things live
 
 `~/Library/Application Support/voicepad-cli/` — `notes.json`, `recordings/`,
@@ -78,8 +90,9 @@ inside the Homebrew install, so it is never downloaded.
 
 ## Dictionary
 
-Recognisers spell what they hear; they do not know your product names. A
-`dictionary.txt` next to the notes fixes that after the fact — one rule per
+Off by default: a `dictionary.txt` on disk does nothing until you opt in with
+`"dictionaryEnabled": true` in `settings.json`. With it on, a `dictionary.txt`
+next to the notes fixes spellings after the fact — one rule per
 line, `#` for comments:
 
 ```
@@ -91,9 +104,9 @@ Rules apply in order, ignoring case, on word boundaries, so a rule for `App`
 leaves `Apple` alone, and applying them twice changes nothing. Editing the file
 takes effect on the next note; no restart.
 
-The terminal app fills it in for you: edit a note with `e` and the words the
-edit introduced are offered for saving, exactly as the phone app offers them
-after an edit.
+The terminal app fills it in for you when it is on: edit a note with `e` and
+the words the edit introduced are offered for saving, exactly as the phone app
+offers them after an edit.
 
 This is a text pass rather than hotword biasing on purpose: sherpa-onnx can
 bias a transducer with hotwords, but only when the model ships a BPE vocabulary

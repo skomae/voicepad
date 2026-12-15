@@ -1,5 +1,9 @@
 """Notes and their audio: the Note.kt / NoteStore.kt schema and WavFile.kt.
 
+Audio for a note being recorded lives in `MemoryAudio` — a list of float32
+blocks, capped — and is never written to disk. The WAV helpers below are for
+notes from an older build (or an import) that still carry an `audioFileName`.
+
 One JSON file per day under `notes/` (e.g. `notes/20261209.json`, with
 `notes/20261209.json.bak` as crash backup).  The Android app keeps a single
 `notes.json` — the first run migrates it to day files.
@@ -19,6 +23,11 @@ import numpy as np
 from . import SAMPLE_RATE, paths
 
 RECORDING, PENDING, IN_PROGRESS, DONE, FAILED = "RECORDING", "PENDING", "IN_PROGRESS", "DONE", "FAILED"
+
+#: How much of one note's audio is kept: 30 minutes, about 115 MB as float32.
+#: Past the cap audio stops accumulating rather than the process growing
+#: without bound; the note keeps its text and is simply not polished.
+MEMORY_CAP = 30 * 60 * SAMPLE_RATE
 
 
 def now_ms() -> int:
@@ -58,7 +67,9 @@ def new_note() -> dict:
         "id": nid,
         "createdAt": now_ms(),
         "durationSeconds": 0.0,
-        "audioFileName": f"{nid}.wav",
+        # The key stays for schema parity with the Android app, which allows
+        # null; this build never writes a recording to disk.
+        "audioFileName": None,
         "revisions": [],
         "status": RECORDING,
         "attempts": 0,
@@ -287,26 +298,88 @@ class NoteStore:
         return self.recordings / name if name else None
 
     def recover_after_restart(self) -> list[str]:
-        """RECORDING → repaired WAV + PENDING, IN_PROGRESS → PENDING. Returns the
-        ids that still need transcription."""
+        """Settles notes interrupted by a crash; returns the ids that still need
+        transcription.
+
+        A note left `RECORDING` whose audio lived in memory has nothing to
+        recover from: its samples died with the process. What was heard is kept
+        as `DONE`, and a note with neither text nor audio is dropped. Only a
+        note that still has an audio file can be queued for transcription."""
         todo = []
         with self._lock:
+            kept = []
             for n in self._notes:
-                if n.get("status") == RECORDING:
-                    p = self.audio_path(n)
-                    if p and p.exists():
-                        n["durationSeconds"] = repair_wav(p) / SAMPLE_RATE
-                    n["status"] = PENDING
-                elif n.get("status") == IN_PROGRESS:
-                    n["status"] = PENDING
-                if n.get("status") in (PENDING, FAILED) and n.get("attempts", 0) < 3:
-                    todo.append(n["id"])
+                if n.get("status") not in (RECORDING, IN_PROGRESS, PENDING, FAILED):
+                    kept.append(n)
+                    continue
                 self._dirty_days.add(_day_key(n["createdAt"]))
+                p = self.audio_path(n)
+                has_file = p is not None and p.exists()
+                if has_file:
+                    if n.get("status") == RECORDING:
+                        n["durationSeconds"] = repair_wav(p) / SAMPLE_RATE
+                    if n.get("status") in (RECORDING, IN_PROGRESS):
+                        n["status"] = PENDING
+                else:
+                    # Nothing on disk to work from and no way to transcribe it
+                    # again: what was heard is the note, or there is no note.
+                    words = (n.get("partialText") or "").strip() or current_text(n).strip()
+                    n["status"] = DONE if words else None
+                if n.get("status") is None:
+                    continue  # an interrupted note with no words and no audio
+                if n.get("status") in (PENDING, FAILED) and has_file and n.get("attempts", 0) < 3:
+                    todo.append(n["id"])
+                kept.append(n)
+            self._notes = kept
             self._save_now()
         return todo
 
 
 # --- WAV ---------------------------------------------------------------------
+
+
+class MemoryAudio:
+    """One note's audio, in memory only, with the surface `WavWriter` had.
+
+    Blocks are appended as they arrive and concatenated on `array()`, so the
+    final pass gets the whole note without a file ever being opened. Past
+    `MEMORY_CAP` the samples are dropped and `truncated` is set: the note still
+    transcribes live, it just is not polished (and nothing raises)."""
+
+    def __init__(self, cap: int | None = None):
+        self._blocks: list[np.ndarray] = []
+        self.samples = 0
+        self.truncated = False
+        self._cap = cap
+
+    @property
+    def cap(self) -> int:
+        return MEMORY_CAP if self._cap is None else self._cap
+
+    def write(self, samples: np.ndarray):
+        data = np.asarray(samples, dtype=np.float32).ravel()
+        room = self.cap - self.samples
+        if room <= 0:
+            if data.size:
+                self.truncated = True
+            return
+        if data.size > room:
+            data = data[:room]
+            self.truncated = True
+        # The microphone reuses its buffer, so the block is copied in.
+        self._blocks.append(data.copy())
+        self.samples += data.size
+
+    def array(self) -> np.ndarray:
+        if not self._blocks:
+            return np.zeros(0, np.float32)
+        if len(self._blocks) == 1:
+            return self._blocks[0].copy()
+        return np.concatenate(self._blocks)
+
+    def close(self):
+        """Nothing to flush: the audio is already where it is kept."""
+
 
 def _header(data_bytes: int) -> bytes:
     return struct.pack(

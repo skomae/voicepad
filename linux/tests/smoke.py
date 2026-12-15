@@ -119,9 +119,11 @@ picked = cleanup.select(empty, cleanup.DELETE_EMPTY, cleanup.AGE_BY_KEY["NOW"], 
 check("clean-up keeps pinned notes", len(picked) == 1 and not picked[0]["pinned"])
 
 # The minute-scale ages: 5 minutes old is old enough for a 3-minute rule, not
-# for a 15-minute one, and a 1-minute-old note waits either way.
+# for a 15-minute one, and a 1-minute-old note waits either way. A note from
+# this build has no recording at all, so the fixture carries one, the way a note
+# left on disk by an older version does — clean-up only has audio to delete there.
 now = int(time.time() * 1000)
-note_5m = dict(new_note(), status=DONE, createdAt=now - 5 * 60_000,
+note_5m = dict(new_note(), status=DONE, createdAt=now - 5 * 60_000, audioFileName="a.wav",
                revisions=[{"id": "r", "text": "hello", "timestamp": now, "source": "TRANSCRIPTION"}])
 note_1m = dict(note_5m, id="young", createdAt=now - 60_000)
 three = cleanup.AGE_BY_KEY["MINUTES_3"]

@@ -14,6 +14,10 @@ One rule per line, `#` for comments:
 
 Rules apply in file order, case-insensitively, on word boundaries, and applying
 them twice changes nothing.
+
+Off by default: a dictionary.txt on disk does nothing — neither a transcript nor
+the edit flow's word offer — until the terminal app's `dictionaryEnabled`
+setting in settings.json is turned on.
 """
 
 import re
@@ -28,6 +32,20 @@ NAME = "dictionary.txt"
 #: (mtime, size, rules) of the last load, so an edit is picked up without a
 #: restart and a dictionary that is not there costs one stat per transcript.
 _cache: tuple[float, int, list["Rule"]] | None = None
+
+#: One gate for every dictionary path (rule application, the edit flow's word
+#: offer, adding rules). Off until a caller turns it on from the
+#: `dictionaryEnabled` setting, so nothing can bypass it.
+_enabled: bool = False
+
+
+def enabled() -> bool:
+    return _enabled
+
+
+def set_enabled(on: bool):
+    global _enabled
+    _enabled = bool(on)
 
 
 @dataclass(frozen=True)
@@ -116,6 +134,8 @@ def new_words(before: str, after: str, known=()) -> list[str]:
     its word ("Kubernetes's" offers "Kubernetes"), and anything the dictionary
     already knows is left out.
     """
+    if not enabled():
+        return []
     old = {_strip_possessive(w) for w in words(before)}
     skip = set(known)
     out: list[str] = []
@@ -140,6 +160,8 @@ def add(spoken) -> list[str]:
     A bare word means "always spell it like this", which is what an edit that
     corrects a name is asking for. Returns what was actually added.
     """
+    if not enabled():
+        return []
     have = known()
     fresh: list[str] = []
     for word in spoken:
@@ -157,7 +179,11 @@ def add(spoken) -> list[str]:
 
 
 def apply(text: str, rules: list[Rule] | None = None) -> str:
-    """Spells `text` the way the dictionary says. Idempotent."""
+    """Spells `text` the way the dictionary says. Idempotent. Off means off."""
+    if not enabled():
+        return text
     for rule in load() if rules is None else rules:
-        text = rule.pattern.sub(rule.canonical, text)
+        # A callable makes the replacement literal: a backslash in the canonical
+        # spelling must not be read as a group escape or control character.
+        text = rule.pattern.sub(lambda _match, c=rule.canonical: c, text)
     return text

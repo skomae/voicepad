@@ -42,6 +42,26 @@ rules = dictionary.load()
 check("comments and blanks are skipped", len(rules) == 4, str([r.spoken for r in rules]))
 check("rules keep their order", [r.canonical for r in rules] == ["VoicePad", "Homebrew", "VoicePad", "Kandra"])
 
+# Off by default: rules on disk do nothing until the setting enables the dictionary.
+check("the dictionary is off by default", not dictionary.enabled())
+check("with it off a rule leaves a transcript alone",
+      dictionary.apply("open voice pad now") == "open voice pad now",
+      dictionary.apply("open voice pad now"))
+check("with it off an edit offers no words",
+      dictionary.new_words("my voice pad", "my VoicePad") == [],
+      str(dictionary.new_words("my voice pad", "my VoicePad")))
+check("with it off nothing is added to the file",
+      dictionary.add(["Kandra"]) == [] and
+      dictionary.path().read_text().splitlines()[-1] == "kandra => Kandra",
+      dictionary.path().read_text())
+dictionary.set_enabled(True)
+check("enabling it restores rule application",
+      dictionary.apply("open voice pad now") == "open VoicePad now",
+      dictionary.apply("open voice pad now"))
+check("enabling it restores the word offer",
+      dictionary.new_words("my voice pad", "my VoicePad") == ["VoicePad"],
+      str(dictionary.new_words("my voice pad", "my VoicePad")))
+
 # A spoken form becomes the canonical spelling, in any case it was heard in.
 check("a phrase is replaced", dictionary.apply("open voice pad now") == "open VoicePad now")
 check("replacement ignores the case heard", dictionary.apply("VOICE PAD and Voice Pad") == "VoicePad and VoicePad")
@@ -125,5 +145,26 @@ check("they apply at once", dictionary.apply("kandra and nuuksio") == "Kandra an
 check("adding the same words again adds nothing", dictionary.add(["Kandra"]) == [])
 check("known() lists every spelling", {"VoicePad", "Kandra", "nuuksio", "Voicepad"} <= dictionary.known(),
       str(sorted(dictionary.known())))
+
+# A backslash in a canonical form is literal text, never a regex template.
+# `cat => \1` used to raise re.PatternError inside transcribe() and fail the note.
+dictionary.path().write_text("one => \\1\ntwo => \\g<1>\nthree => \\n\nfour => C:\\new\n")
+dictionary._cache = None
+check("a backslash group reference is replaced literally",
+      dictionary.apply("one") == "\\1", repr(dictionary.apply("one")))
+check("a named group reference is replaced literally",
+      dictionary.apply("two") == "\\g<1>", repr(dictionary.apply("two")))
+check("a backslash-n is two characters, not a newline",
+      dictionary.apply("three") == "\\n", repr(dictionary.apply("three")))
+check("a Windows path is replaced literally",
+      dictionary.apply("four") == "C:\\new", repr(dictionary.apply("four")))
+check("backslash rules mix with plain rules",
+      dictionary.apply("one and two and three and four") == "\\1 and \\g<1> and \\n and C:\\new",
+      repr(dictionary.apply("one and two and three and four")))
+dictionary.path().write_text("voice pad => VoicePad\n")
+dictionary._cache = None
+check("a normal rule still substitutes as before",
+      dictionary.apply("open voice pad now") == "open VoicePad now",
+      repr(dictionary.apply("open voice pad now")))
 
 print("dictionary test passed")

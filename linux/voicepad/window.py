@@ -10,12 +10,31 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
-from . import APP_ID, APP_NAME, VERSION, autosplit, cleanup, dates, models, paths, speakers  # noqa: E402
+from . import (APP_ID, APP_NAME, VERSION, autosplit, cleanup, dates, finalpass_ui, models, paths,  # noqa: E402
+               speakers)
 from .audio import Microphone, Player  # noqa: E402
 from .paste import Typist  # noqa: E402
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, RECORDING, NoteStore, current_text  # noqa: E402
 from .session import PREVIEW_SECONDS, Listener, Session  # noqa: E402
 from .settings import Settings  # noqa: E402
+
+
+#: Seconds quit waits for the last transcription: enough for a normal finish,
+#: bounded so a wedged worker cannot hang the exit.
+WAIT_IDLE_SECONDS = 2.0
+
+
+def _wait_idle(session, timeout: float = WAIT_IDLE_SECONDS):
+    """Let the queued text land, but never let quit hang on it.
+
+    Returns True when the queue drained, False on timeout (or when the session
+    predates the timed wait); anything unfinished is recovered at next launch.
+    """
+    try:
+        return session.wait_idle(timeout=timeout)
+    except TypeError:  # a session without the timed wait: the old blocking call
+        session.wait_idle()
+        return True
 
 SILENT_INPUT = 3 * 16000  # samples of exact zeros before warning
 
@@ -240,6 +259,10 @@ class _UiListener(Listener):
     def on_engine_state(self, state, progress, message):
         GLib.idle_add(self.win.on_engine_state, state, progress, message)
 
+    def on_polish_state(self, note_id, state):
+        # Called from the polish thread: never touch a widget from here.
+        GLib.idle_add(self.win.on_polish_state, note_id, state)
+
 
 class VoicePadWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
@@ -249,6 +272,13 @@ class VoicePadWindow(Adw.ApplicationWindow):
         self.store.recover_after_restart()
         self.live: dict[str, str] = {}
         self.preview: dict[str, str] = {}
+        # The final pass: notes the polish thread is working on, the model
+        # download in flight (progress, or None), and its last error.
+        self.polishing: set[str] = set()
+        self._polish_row = None
+        self._polish_cancel: threading.Event | None = None
+        self._polish_progress: float | None = None
+        self._polish_error = ""
         self.started_at: float | None = None
         self.part = 0
         self.engine_state = ("loading", 0.0, "")
@@ -261,7 +291,9 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         self._build()
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
-                               _UiListener(self), language=self.settings.language)
+                               _UiListener(self), language=self.settings.language,
+                               final_pass=self.settings.final_pass,
+                               dictionary_enabled=self.settings.dictionary_enabled)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             # Loads (and if needed downloads) the voice model straight away, so
@@ -361,6 +393,11 @@ class VoicePadWindow(Adw.ApplicationWindow):
                                        "Pick the input in Settings → Sound.")
         self.view.add_top_bar(self.no_mic)
         self._zero_samples = 0
+
+        # Progress for the one-off final pass model download. Its own banner: the
+        # one above retries the live engine, and must not be clicked for this.
+        self.polish_banner = Adw.Banner(revealed=False)
+        self.view.add_top_bar(self.polish_banner)
 
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -533,6 +570,85 @@ class VoicePadWindow(Adw.ApplicationWindow):
     def _speakers_switched(self, switch, _pspec):
         self._apply_separate_speakers(switch.get_active())
 
+    # --- the final pass (Qwen3-ASR) -----------------------------------------
+
+    def _final_pass_switched(self, switch, _pspec):
+        self._apply_final_pass(switch.get_active())
+
+    def _apply_final_pass(self, on: bool):
+        """Persists the setting and tells the session, live — the next note that
+        finishes is polished. Turning it on with the model missing starts the
+        one-off download; the polish path itself never downloads anything."""
+        if on == self.settings.final_pass:
+            return
+        self.settings.final_pass = on
+        if getattr(self, "session", None) is not None:
+            self.session.final_pass = on
+        decision = finalpass_ui.toggle(on, models.final_pass_installed())
+        self.toast(decision.message)
+        if decision.download:
+            self._download_final_pass()
+
+    def _download_final_pass(self):
+        """The one place this model is ever fetched: a worker with progress in the
+        banner and the row, and a partial folder discarded on failure (a model
+        without its `.complete` stamp is downloaded again from scratch)."""
+        if self._polish_progress is not None or models.final_pass_installed():
+            if self._polish_progress is None:
+                self.toast("Final pass model already downloaded")
+            return
+        cancel = threading.Event()
+        self._polish_cancel = cancel
+        self._polish_error = ""
+        self._polish_progress = 0.0
+        size = models.FINAL_PASS.size_mb
+        self.polish_banner.set_title(f"Downloading the final pass model (~{size} MB)…")
+        self.polish_banner.set_revealed(True)
+        self._update_polish_row()
+
+        def work():
+            try:
+                models.install_final_pass(lambda p: GLib.idle_add(self._polish_downloaded, p), cancel)
+                GLib.idle_add(self._polish_download_finished, None)
+            except Exception as e:  # noqa: BLE001 — a failed download must not take the app down
+                GLib.idle_add(self._polish_download_finished, str(e) or e.__class__.__name__)
+
+        threading.Thread(target=work, name="final-pass-download", daemon=True).start()
+
+    def _polish_downloaded(self, progress: float):
+        if self._polish_progress is None:  # cancelled while this was in flight
+            return False
+        self._polish_progress = progress
+        self.polish_banner.set_title(f"Downloading the final pass model… {finalpass_ui.percent(progress)}%")
+        self._update_polish_row()
+        return False
+
+    def _polish_download_finished(self, error):
+        cancelled = self._polish_cancel is not None and self._polish_cancel.is_set()
+        self._polish_progress = None
+        self._polish_cancel = None
+        self._polish_error = "" if cancelled else (error or "")
+        self.polish_banner.set_revealed(False)
+        self._update_polish_row()
+        if cancelled:
+            return False  # the window is closing: nothing to say about it
+        if error:
+            # The switch stays on: the note that just finished keeps its live
+            # text, and the next one is polished once the model is there.
+            self.toast(f"The final pass model isn't available: {error}")
+        else:
+            self.toast("Final pass model ready")
+        return False
+
+    def _update_polish_row(self):
+        if self._polish_row is None:
+            return
+        info = finalpass_ui.model_row(models.final_pass_installed(), self._polish_progress,
+                                     self._polish_error)
+        self._polish_row.set_title(info.title)
+        self._polish_row.set_subtitle(info.subtitle)
+        self._polish_row.set_sensitive(info.sensitive)
+
     def _model_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
         box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"],
@@ -648,7 +764,15 @@ class VoicePadWindow(Adw.ApplicationWindow):
         # Right after the state word, so a stalled model is the first thing read
         # rather than something that looks like a quiet room.
         behind = self.session.behind_seconds()
-        return f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
+        label = f"Recording · {behind}s behind — click ■ to stop" if behind else "Recording — click ■ to stop"
+        if getattr(self.session, "low_input", False):
+            # A warning only, never a state change: check the input device or
+            # whatever other app is holding the microphone.
+            label += " · input very quiet — check input device / other apps using the mic"
+        dropped = getattr(self.session, "dropped_utterances", 0) or 0
+        if dropped > 0:
+            label += f" · dropped {dropped} utterance{'s' if dropped != 1 else ''} (model behind)"
+        return label
 
     def _tick(self):
         self.store.flush_if_due()  # the debounce may delay a write, never swallow one
@@ -683,6 +807,24 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
     # --- session events (main loop) ----------------------------------------
 
+    def on_polish_state(self, note_id, state):
+        """The polish thread says when it takes a note on and when it lets go.
+
+        "polishing" marks the card, "polished" says so once (the revision that
+        landed is the real evidence), and "" — gave up, edited meanwhile, or
+        nothing better — clears the mark without a word.
+        """
+        if state == "polishing":
+            self.polishing.add(note_id)
+            self.refresh()
+            return
+        had = note_id in self.polishing
+        self.polishing.discard(note_id)
+        if had:
+            self.refresh()
+        if state == "polished":
+            self.toast("Polished")
+
     def on_note_started(self, note_id):
         # Counts parts of this recording, whether split by hand or by auto-split.
         self.part += 1
@@ -700,7 +842,7 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.refresh()
 
     def on_note_finished(self, note_id, text):
-        # Only a note just recorded is pasted, not one transcribed again.
+        # Only a note just recorded is pasted, not one recovered at startup.
         was_live = self.live.pop(note_id, None) is not None
         self.preview.pop(note_id, None)
         if text and self.settings.copy_when_done:
@@ -768,17 +910,19 @@ class VoicePadWindow(Adw.ApplicationWindow):
         clean = Adw.PreferencesGroup(
             title="Automatic clean-up",
             description="Runs when VoicePad opens and every minute while it's open. Notes still "
-                        "recording or being transcribed are never touched.")
+                        "recording or being transcribed are never touched. Only notes that still "
+                        "have a recording on disk — older notes and imports — are affected: this "
+                        "build keeps audio in memory and never writes it.")
         labels = Gtk.StringList.new([a.label for a in cleanup.AGES])
         for action, title, detail in [
             (cleanup.DELETE_EMPTY, "Delete \u201cNo speech detected\u201d notes after",
              "Removes the note and its audio permanently. Pinned notes are kept."),
-            (cleanup.DELETE_AUDIO, "Delete audio after",
-             "Keeps the note and its text; the recording is deleted permanently. "
-             "\u201cImmediately\u201d removes it as soon as the note has its text. Pinned notes keep theirs."),
-            (cleanup.COMPRESS, "Compress audio after",
-             "Shrinks recordings to about a tenth of their size; notes still play and can be "
-             "transcribed again. Each file is checked before the original is removed."),
+            (cleanup.DELETE_AUDIO, "Delete recorded files after",
+             "Keeps the note and its text; a recording left on disk by an older version is "
+             "deleted permanently. Pinned notes keep theirs."),
+            (cleanup.COMPRESS, "Compress recorded files after",
+             "Shrinks recordings left on disk to about a tenth of their size; notes still play. "
+             "Each file is checked before the original is removed."),
         ]:
             row = Adw.ComboRow(title=title, subtitle=detail, model=labels, subtitle_lines=0)
             row.set_selected(cleanup.AGES.index(self.settings.cleanup_age(action)))
@@ -805,6 +949,29 @@ class VoicePadWindow(Adw.ApplicationWindow):
         speak.add(sep)
         page.add(speak)
 
+        polish = Adw.PreferencesGroup(
+            title="Final pass",
+            description="Each finished note is transcribed again with Qwen3-ASR 0.6B, in the "
+                        "background, for accuracy: the better text is added as a FINAL_PASS "
+                        "revision and the live text is never replaced, so a note the model "
+                        f"misreads keeps what it had. The model is a ~{models.FINAL_PASS.size_mb} MB "
+                        "download, fetched once and then used offline. Audio never reaches the "
+                        "disk: the samples are held in memory for the life of the note, and the "
+                        "polish runs the moment the note is done.")
+        fp = Adw.SwitchRow(title="Transcribe finished notes again",
+                           subtitle="Qwen3-ASR reads the whole recording once it has stopped and "
+                                    "appends a corrected revision. A note corrected by hand keeps "
+                                    "your words. Applies from the next note.")
+        fp.set_active(self.settings.final_pass)
+        fp.connect("notify::active", self._final_pass_switched)
+        polish.add(fp)
+        row = Adw.ActionRow(activatable=True)
+        row.connect("activated", lambda *_: self._download_final_pass())
+        polish.add(row)
+        self._polish_row = row
+        self._update_polish_row()
+        page.add(polish)
+
         vis = Adw.PreferencesGroup(
             title="Visualizer",
             description="The animated bar that shows your voice level during recording.")
@@ -818,6 +985,14 @@ class VoicePadWindow(Adw.ApplicationWindow):
         page.add(vis)
 
         dialog.add(page)
+
+        # The row belongs to this dialog: a download in flight outlives it, and
+        # must not paint into a widget that is gone.
+        def forget_row(*_):
+            if self._polish_row is row:
+                self._polish_row = None
+
+        dialog.connect("closed", forget_row)
         dialog.present(self)
 
     def _cleanup_changed(self, row, _pspec, action):
@@ -1032,6 +1207,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
             bits.append("edited")
         elif revs and revs[-1].get("engine"):
             bits.append(revs[-1]["engine"])
+        if n["id"] in self.polishing:
+            bits.append(finalpass_ui.POLISHING)
         if live and status == RECORDING:
             bits.append("recording")
         elif status in (PENDING, IN_PROGRESS) or (live and status != DONE):
@@ -1071,8 +1248,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
             original = next((r for r in revs if r.get("source") in ("TRANSCRIPTION", "RETRANSCRIPTION")), None)
             if revs and revs[-1].get("source") == "EDIT" and original:
                 items.append(("restore", "Restore the transcribed text", self._restore))
-            if audio and audio.exists():
-                items.append(("retranscribe", f"Transcribe again ({self.settings.engine.short_name})", self._retranscribe))
             items.append(("delete", "Delete", self._delete))
             for name, title, fn in items:
                 a = Gio.SimpleAction.new(name, None)
@@ -1143,10 +1318,6 @@ class VoicePadWindow(Adw.ApplicationWindow):
             self.refresh()
             self.toast("Transcribed text restored")
 
-    def _retranscribe(self, nid):
-        self.session.retranscribe(nid)
-        self.toast("Transcribing again…")
-
     def _delete(self, nid):
         if self.player.playing == nid:
             self.player.stop()
@@ -1194,6 +1365,11 @@ class VoicePadWindow(Adw.ApplicationWindow):
         app = self.get_application()
         if self.session.recording:
             self.stop_recording()
+        if self._polish_cancel is not None:
+            # Stops the download between two archive entries instead of leaving
+            # it to be killed mid-write; a partial folder has no `.complete`
+            # stamp, so the next attempt fetches it again from scratch.
+            self._polish_cancel.set()
         self.player.stop()
         self.typist.close()
         app.hold()
@@ -1201,8 +1377,8 @@ class VoicePadWindow(Adw.ApplicationWindow):
 
         def finish():
             done = threading.Event()
-            threading.Thread(target=lambda: (self.session.wait_idle(), done.set()), daemon=True).start()
-            done.wait(timeout=60)
+            threading.Thread(target=lambda: (_wait_idle(self.session), done.set()), daemon=True).start()
+            done.wait(timeout=15)
             GLib.idle_add(lambda: (app.release(), app.quit()))
 
         threading.Thread(target=finish, daemon=True).start()

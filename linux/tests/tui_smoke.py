@@ -21,9 +21,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "linux"))
 
 from voicepad.notes import NoteStore, current_text  # noqa: E402
-from voicepad.tui import VoicepadApp, braille_meter, copy_preview, split_meter  # noqa: E402
+from voicepad.tui import VoicepadApp, WAIT_IDLE_SECONDS, _wait_idle, braille_meter, copy_preview, note_placeholder, split_meter  # noqa: E402
 from voicepad import autosplit, dictionary, typing as typing_module  # noqa: E402
-from textual.widgets import Static  # noqa: E402
+from textual.widgets import Label, Static  # noqa: E402
 
 FIXTURES = REPO / "web" / "dev-fixtures"
 EXPECTED = "After early nightfall the yellow lamps would light up here and there the squalid quarter of the brothels."
@@ -109,8 +109,13 @@ async def scenario_basic() -> None:
         )
         check("the audio is discarded once the text exists", gone,
               str((NoteStore(base=data).get(notes[0]["id"]) or {}).get("audioFileName")))
+        check("the note names no audio file at all",
+              all(n.get("audioFileName") is None for n in notes_of(data)),
+              str([n.get("audioFileName") for n in notes_of(data)]))
         check("no recording stays on disk", not list((data / "recordings").iterdir()),
               str([p.name for p in (data / "recordings").iterdir()]))
+        check("and no WAV exists anywhere in the data dir", not list(data.rglob("*.wav")),
+              str([p.name for p in data.rglob("*.wav")]))
         border = str(app.screen.styles.border)
         check("the screen border goes back to black", "0, 0, 0" in border and "255, 0, 0" not in border, border)
         out, restore = fake_clipboard()
@@ -145,12 +150,115 @@ async def scenario_basic() -> None:
         check("p pins the selected note", pinned)
         strip = str(app.query_one("#log", Static).content)
         check("pinning streams into the status strip", "Pinned" in strip, strip)
-        await pilot.press("r")
-        await pilot.pause(0.3)
-        strip = str(app.query_one("#log", Static).content)
-        check("r explains there is no audio to redo", "No audio kept" in strip, strip)
         labels = [str(w.content) for w in app.query("#notes Label").results()]
         check("the list gains a Pinned divider", any("Pinned" in l for l in labels), str(labels[:6]))
+
+
+async def scenario_placeholders() -> None:
+    """An empty note is only '(no speech)' once it is finished; one still
+    waiting for its transcription reads '(transcribing…)'."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-notes-"))
+    app = make_app("speech.wav", data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        assert app.store is not None
+        now = int(time.time() * 1000)
+        for i, status in enumerate(("PENDING", "IN_PROGRESS", "DONE", "FAILED")):
+            app.store.add({"id": f"seed-{status}", "createdAt": now + i, "status": status,
+                           "revisions": []})
+        app.state.mark_dirty()
+        await pilot.pause(0.5)  # the list and the panes paint the seeded notes
+        for status in ("PENDING", "IN_PROGRESS"):
+            row = app._note_row({"id": "x", "createdAt": now, "status": status, "revisions": []})
+            check(f"an empty {status} note reads (transcribing…)",
+                  "(transcribing…)" in row and "(no speech)" not in row, row)
+        for status in ("DONE", "FAILED"):
+            row = app._note_row({"id": "x", "createdAt": now, "status": status, "revisions": []})
+            check(f"an empty {status} note reads (no speech)",
+                  "(no speech)" in row and "(transcribing…)" not in row, row)
+        row = app._note_row({"id": "x", "createdAt": now, "status": "RECORDING", "revisions": []})
+        check("an empty RECORDING note reads (listening…)", "(listening…)" in row, row)
+        check("the placeholder helper covers every status",
+              note_placeholder("PENDING") == "(transcribing…)"
+              and note_placeholder("IN_PROGRESS") == "(transcribing…)"
+              and note_placeholder("DONE") == "(no speech)"
+              and note_placeholder("FAILED") == "(no speech)"
+              and note_placeholder("RECORDING") == "(listening…)")
+        labels = [str(w.content) for w in app.query("#notes Label").results()]
+        check("the notes list says transcribing for a queued note",
+              any("(transcribing…)" in l for l in labels), str(labels[:8]))
+        check("the notes list reserves (no speech) for finished notes",
+              any("(no speech)" in l for l in labels), str(labels[:8]))
+        transcript = str(app.query_one("#selected-text", Static).content)
+        check("the transcript pane says transcribing for a queued note",
+              "(transcribing…)" in transcript, transcript[:300])
+        check("the transcript pane reserves (no speech) for finished notes",
+              "(no speech)" in transcript, transcript[:300])
+
+
+class _SessionView:
+    """The real session with the two pinned core signals overridden.
+
+    The core lane defines `low_input` and `dropped_utterances` as properties,
+    which a test must not assign over on the session itself; a delegating view
+    supplies them whether or not the session has them yet.
+    """
+
+    def __init__(self, inner, **values):
+        self._inner = inner
+        self._values = values
+
+    def __getattr__(self, name):
+        if name in self._values:
+            return self._values[name]
+        return getattr(self._inner, name)
+
+
+async def scenario_status_hints() -> None:
+    """The status line says when input is very quiet and when utterances drop."""
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-hints-"))
+    app = make_app("speech.wav", data, realtime=True)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.session is not None
+            real = app.session
+            status = str(app.query_one("#status", Static).content)
+            check("the status line starts with neither hint",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            # Idle: a quiet input is not hinted (nothing is being recorded), but
+            # a non-zero dropped count is visible.
+            app.session = _SessionView(real, low_input=True, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a quiet input is not hinted while idle", "input very quiet" not in status, status)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=2)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the dropped count shows in the status line",
+                  "dropped 2 utterances (model behind)" in status, status)
+            # Recording: a quiet input is a one-line warning, not a state change.
+            app.session = real
+            await pilot.press("space")
+            await pilot.pause(0.4)
+            check("the note is recording before the hint is shown", real.recording)
+            app.session = _SessionView(real, low_input=True, dropped_utterances=1)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("a very quiet input shows the hint while recording",
+                  "input very quiet — check input device / other apps using the mic" in status, status)
+            check("a single dropped utterance reads singular",
+                  "dropped 1 utterance (model behind)" in status, status)
+            check("the quiet hint does not stop the recording", real.recording)
+            app.session = _SessionView(real, low_input=False, dropped_utterances=0)  # type: ignore[assignment]
+            await pilot.pause(0.3)
+            status = str(app.query_one("#status", Static).content)
+            check("the hints clear when the signals go away",
+                  "input very quiet" not in status and "dropped" not in status, status)
+            app.session = real
+    finally:
+        if app.session is not None:
+            app.session.stop()
 
 
 async def scenario_split() -> None:
@@ -329,6 +437,8 @@ async def scenario_edit_note() -> None:
     tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     saved_editor = os.environ.get("EDITOR")
     os.environ["EDITOR"] = str(tool)
+    from voicepad.settings import Settings
+    Settings(base=data).dictionary_enabled = True  # opt in: the offering is gated
     app = make_app("speech.wav", data)
     try:
         async with app.run_test(size=(120, 36)) as pilot:
@@ -366,6 +476,47 @@ async def scenario_edit_note() -> None:
             os.environ["EDITOR"] = saved_editor
 
 
+async def scenario_edit_note_dictionary_off() -> None:
+    """With the dictionary off, `E` still edits — it just offers no dictionary words."""
+    import stat
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-dictoff-"))
+    tool = Path(tempfile.mkdtemp(prefix="vp-tui-editor3-")) / "fake-editor"
+    tool.write_text('#!/bin/sh\nprintf "the corrected VoicePad note\\n" > "$1"\n')
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    saved_editor = os.environ.get("EDITOR")
+    os.environ["EDITOR"] = str(tool)
+    app = make_app("speech.wav", data)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert app.store is not None
+            app.store.add({"id": "seed", "createdAt": int(time.time() * 1000), "status": "DONE",
+                           "revisions": [{"id": "r0", "text": "the spoken voice pad note",
+                                          "timestamp": 1, "source": "TRANSCRIPTION"}]})
+            app.state.mark_dirty()
+            await pilot.pause(0.3)
+            await pilot.press("E")
+            await pilot.pause(0.5)
+            note = app.store.get("seed")
+            texts = [r["text"] for r in (note or {}).get("revisions", [])]
+            check("the edit is still saved as a revision",
+                  len(texts) == 2 and texts[-1] == "the corrected VoicePad note\n", str(texts))
+            check("the dictionary is off by default",
+                  app.screen.__class__.__name__ != "_SaveWordsScreen",
+                  app.screen.__class__.__name__)
+            check("no dictionary.txt is written when off", not (data / "dictionary.txt").exists())
+            app.action_edit_dictionary()
+            await pilot.pause(0.1)
+            strip = str(app.query_one("#log", Static).content)
+            check("editing the dictionary says it is off", "Dictionary is off" in strip, strip)
+    finally:
+        if saved_editor is None:
+            os.environ.pop("EDITOR", None)
+        else:
+            os.environ["EDITOR"] = saved_editor
+
+
 async def scenario_edit_while_listening() -> None:
     """`E` on the live note splits it, edits the finished text, and copies it back."""
     import stat
@@ -387,7 +538,11 @@ async def scenario_edit_while_listening() -> None:
 
     speech = read_wav(FIXTURES / "speech.wav")
     cut = 3 * 16000
-    mixed = np.concatenate([speech[:cut], np.zeros(int(1.2 * 16000), np.float32), speech[cut:]])
+    mixed = np.concatenate([speech[:cut], np.zeros(int(1.2 * 16000), np.float32), speech[cut:],
+                            # The feed is paced in real time and the note stops when
+                            # the file ends; a slow run must not reach that end
+                            # between the E press and the check right after it.
+                            np.zeros(int(8 * 16000), np.float32)])
     paused = data / "paused.wav"
     with wave.open(str(paused), "wb") as handle:
         handle.setnchannels(1)
@@ -554,6 +709,44 @@ async def scenario_lower_guard() -> None:
             os.environ["EDITOR"] = saved_editor
 
 
+async def scenario_settings() -> None:
+    """`S` opens the settings: what is kept, and the final pass's model row."""
+    from voicepad.settings import Settings
+
+    data = Path(tempfile.mkdtemp(prefix="vp-tui-settings-"))
+    app = make_app("speech.wav", data)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        check("S opens the settings screen",
+              app.screen.__class__.__name__ == "_SettingsScreen", app.screen.__class__.__name__)
+        rows = " ".join(str(w.content) for w in
+                        list(app.screen.query(Static).results()) + list(app.screen.query(Label).results()))
+        check("the settings say the audio is held in memory", "held in memory" in rows, rows[:200])
+        check("the settings say a crash loses the recording", "crash loses" in rows, rows[:200])
+        check("the download row offers the final pass model",
+              "Download the final pass model (~937 MB)" in rows, rows[:300])
+        check("the final pass starts off", app.settings.final_pass is False)
+        # The row itself is the action: enter on the highlighted row.
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("the final-pass row toggles it",
+              app.settings.final_pass is True and app.session is not None
+              and app.session.final_pass is True, str(app.settings.final_pass))
+        check("the setting is written for the next run", Settings(base=data).final_pass is True)
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        row = str(app.screen.query_one("#final-pass Label", Label).content)
+        check("the row now reads on", "[green]on[/]" in row, row)
+        await pilot.press("f")
+        await pilot.pause(0.3)
+        check("f turns the final pass off again",
+              app.settings.final_pass is False and app.session is not None
+              and app.session.final_pass is False, str(app.settings.final_pass))
+        check("and that is written too", Settings(base=data).final_pass is False)
+
+
 async def scenario_search_and_help() -> None:
     data = Path(tempfile.mkdtemp(prefix="vp-tui-ui-"))
     app = make_app("speech.wav", data)
@@ -593,16 +786,38 @@ async def main():
           rule.seconds_until_split(0, 3 * rate, True, rate, rate) is None)
     check("nothing said yet, no countdown",
           rule.seconds_until_split(0, 3 * rate, False, None, rate) is None)
+    calls = []
+
+    class _TimedSession:
+        def wait_idle(self, timeout=None):
+            calls.append(timeout)
+            return False
+
+    class _OldSession:
+        def wait_idle(self, polish=True):  # a session before the timed wait
+            calls.append(("old", polish))
+
+    check("quit waits for queued text with a bounded timeout",
+          _wait_idle(_TimedSession()) is False and calls == [2.0], str(calls))
+    check("the quit wait timeout is a couple of seconds",
+          WAIT_IDLE_SECONDS == 2.0, str(WAIT_IDLE_SECONDS))
+    calls.clear()
+    check("a session without the timed wait still gets its old call",
+          _wait_idle(_OldSession()) is True and calls == [("old", True)], str(calls))
     await scenario_basic()
     await scenario_autocopy()
     await scenario_typing()
     await scenario_split()
+    await scenario_placeholders()
+    await scenario_status_hints()
     await scenario_speakers()
     await scenario_copy_while_listening()
     await scenario_edit_while_listening()
+    await scenario_edit_note_dictionary_off()
     await scenario_edit_note()
     await scenario_split_timing()
     await scenario_lower_guard()
+    await scenario_settings()
     await scenario_search_and_help()
     print("tui smoke test passed")
 
