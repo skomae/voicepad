@@ -62,7 +62,13 @@ iTerm, kitty…). `voicepad --feed FILE.wav` skips the microphone entirely.
 
 Input is normalised to a consistent level before voice detection — quiet input
 is boosted up to 30×, silence is not — and each committed utterance keeps a 1 s
-pre-roll, so a short leading word survives. While listening, a very quiet input
+pre-roll, so a short leading word survives. Turn that prefilter off with
+`"audioPrefilter": false` in `settings.json` (or `S`, then `r` in the terminal
+app's settings): raw audio then goes straight to the VAD and the model with the
+original 0.5 speech threshold (0.65 exists only to compensate for the
+normalizer's boost of room noise). The level meter and the quiet-input hint
+still read the raw input either way. The GTK window has no switch for it; the
+`settings.json` flag applies there too. While listening, a very quiet input
 for five seconds shows `input very quiet — check input device / other apps
 using the mic` in the status line: a warning only, usually another app holding
 the microphone. If the model falls behind and whole utterances are dropped, the

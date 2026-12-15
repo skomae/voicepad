@@ -1003,4 +1003,147 @@ with tempfile.TemporaryDirectory() as tmp:
     check("low_input is False after recording stopped and while idle",
           session.low_input is False)
 
+
+# ---------------------------------------------------------------------------
+# A8: audioPrefilter — pre-VAD normalization on (default) vs raw (0.3.3 path)
+# ---------------------------------------------------------------------------
+
+import json as _json  # noqa: E402
+
+from voicepad.detector import NORMALIZED_THRESHOLD, RAW_THRESHOLD  # noqa: E402
+from voicepad.settings import Settings  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp)
+    check("audioPrefilter defaults to on with no settings.json",
+          Settings(base=base).audio_prefilter is True)
+    s = Settings(base=base)
+    s.audio_prefilter = False
+    check("audioPrefilter false persists across a Settings reload",
+          Settings(base=base).audio_prefilter is False)
+    check("audioPrefilter is stored as audioPrefilter in settings.json",
+          _json.loads((base / "settings.json").read_text()).get("audioPrefilter") is False)
+    s.audio_prefilter = True
+    check("audioPrefilter true persists across a Settings reload",
+          Settings(base=base).audio_prefilter is True)
+
+# The VAD gate is coupled to the regime on purpose: 0.65 with the normalizer
+# on (boosted room noise), 0.5 with it off (raw audio, the 0.3.3 gate).
+with tempfile.TemporaryDirectory() as tmp:
+    store = NoteStore(base=Path(tmp))
+    session = make_session(store, LiveEngine())
+    check("prefilter is on by default and picks the 0.65 gate",
+          session.audio_prefilter is True and session.vad_threshold == NORMALIZED_THRESHOLD)
+    session.start()
+    check("prefilter on: the detector gets the 0.65 threshold",
+          session._detector.threshold == 0.65 == NORMALIZED_THRESHOLD,
+          str(session._detector.threshold))
+    session.stop()
+    session.audio_prefilter = False
+    session.start()
+    check("prefilter off: the detector gets 0.5 on the next note",
+          session._detector.threshold == 0.5 == RAW_THRESHOLD
+          and session.vad_threshold == RAW_THRESHOLD,
+          str(session._detector.threshold))
+    session.stop()
+
+
+class _RecordingDetector:
+    """Stand-in VAD that records what it was fed and commits one span at the end."""
+
+    def __init__(self):
+        self.threshold = 0.5
+        self.fed: list[np.ndarray] = []
+        self.in_speech = False
+        self._seen = 0
+        self._done = False
+
+    def feed(self, samples):
+        self.fed.append(np.asarray(samples).copy())
+        self._seen += samples.size
+        if not self._done:
+            self._done = True
+            self.in_speech = True
+            return [Span(0, self._seen)]
+        return []
+
+    def flush(self):
+        return []
+
+    def reset(self):
+        pass
+
+
+# Same quiet synthetic input (rms ~0.005) through both regimes: OFF keeps the
+# raw samples byte-identical all the way to the VAD, the buffer and the ASR;
+# ON boosts them (the 0.3.4 path).
+for prefilter, label in ((False, "off"), (True, "on")):
+    with tempfile.TemporaryDirectory() as tmp:
+        store = NoteStore(base=Path(tmp))
+        engine = LiveEngine()
+        session = make_session(store, engine, audio_prefilter=prefilter)
+        session.start()
+        det = _RecordingDetector()
+        session._detector = det
+        quiet_in = tone(0.007, 1.0)                   # rms ~0.005 (~-46 dBFS)
+        session.feed(quiet_in)
+        stored = session._current.audio.array()
+        fed = np.concatenate(det.fed)
+        session.stop()
+        session.wait_idle(polish=False, timeout=10)
+        if not prefilter:
+            check("prefilter off: raw samples reach the VAD byte-identical",
+                  fed.size == quiet_in.size and np.array_equal(fed, quiet_in),
+                  f"fed rms={rms(fed):.5f} raw rms={rms(quiet_in):.5f}")
+            check("prefilter off: the buffered note audio is the raw input",
+                  stored.size == quiet_in.size and np.array_equal(stored, quiet_in),
+                  f"stored rms={rms(stored):.5f} raw rms={rms(quiet_in):.5f}")
+            check("prefilter off: the ASR receives the raw input unboosted",
+                  engine.received and np.array_equal(engine.received[0], quiet_in),
+                  f"rms={rms(engine.received[0]) if engine.received else 0:.5f}")
+        else:
+            check("prefilter on: quiet input is boosted before the VAD",
+                  rms(fed) > 2.5 * rms(quiet_in), f"fed rms={rms(fed):.5f} raw={rms(quiet_in):.5f}")
+            check("prefilter on: stored audio and ASR input are the boosted samples",
+                  rms(stored) > 2.5 * rms(quiet_in)
+                  and engine.received
+                  and abs(rms(engine.received[0]) - rms(stored)) < 1e-6,
+                  f"stored={rms(stored):.4f} asr={rms(engine.received[0]) if engine.received else 0:.4f}")
+
+
+class _LevelRecorder(Listener):
+    def __init__(self):
+        self.levels: list[float] = []
+
+    def on_level(self, level, speech):
+        self.levels.append(level)
+
+
+# The meter and low_input read the RAW input in both regimes: a quiet
+# prefiltered note is still shown as quiet (and hinted) even though the
+# normalizer boosts it for the VAD/ASR internally.
+for prefilter in (True, False):
+    with tempfile.TemporaryDirectory() as tmp:
+        listener = _LevelRecorder()
+        session = make_session(NoteStore(base=Path(tmp)), LiveEngine(), listener,
+                               audio_prefilter=prefilter)
+        session.start()
+        quiet_block = tone(0.007, 0.1)                # rms ~0.005 (~-46 dBFS)
+        for _ in range(51):
+            session.feed(quiet_block)
+        label = "on" if prefilter else "off"
+        expected_level = (20 * np.log10(rms(quiet_block)) + 60.0) / 60.0
+        got = listener.levels[-1] if listener.levels else -1.0
+        check(f"meter reads raw dBFS with prefilter {label}",
+              abs(got - expected_level) < 0.01,
+              f"level={got:.3f} expected(raw)={expected_level:.3f}")
+        check(f"low_input still fires on quiet raw input with prefilter {label}",
+              session.low_input is True)
+        check(f"normalizer gain reflects the regime with prefilter {label}",
+              (session._normalizer.gain == 1.0) if not prefilter
+              else (session._normalizer.gain > 1.0),
+              f"gain={session._normalizer.gain:.2f}")
+        session.stop()
+        session.wait_idle(polish=False, timeout=10)
+
 print("session robustness test passed")

@@ -745,6 +745,36 @@ async def scenario_settings() -> None:
               app.settings.final_pass is False and app.session is not None
               and app.session.final_pass is False, str(app.settings.final_pass))
         check("and that is written too", Settings(base=data).final_pass is False)
+        # The prefilter toggle (`r` in the modal, since `p` is pin in the main view).
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        row = str(app.screen.query_one("#prefilter Label", Label).content)
+        check("the prefilter row starts on",
+              "Prefilter" in row and "[green]on[/]" in row, row)
+        check("prefilter starts on in settings", app.settings.audio_prefilter is True)
+        await pilot.press("r")
+        await pilot.pause(0.3)
+        check("r turns the prefilter off",
+              app.settings.audio_prefilter is False and app.session is not None
+              and app.session.audio_prefilter is False
+              and app.session.vad_threshold == 0.5,
+              str(app.settings.audio_prefilter))
+        check("and the prefilter off is written",
+              Settings(base=data).audio_prefilter is False)
+        await pilot.press("S")
+        await pilot.pause(0.3)
+        row = str(app.screen.query_one("#prefilter Label", Label).content)
+        check("the prefilter row now reads off", "[dim]off[/]" in row, row)
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        check("the prefilter row toggles it back on",
+              app.settings.audio_prefilter is True and app.session is not None
+              and app.session.audio_prefilter is True
+              and app.session.vad_threshold == 0.65,
+              str(app.settings.audio_prefilter))
+        check("and that is written too", Settings(base=data).audio_prefilter is True)
 
 
 async def scenario_search_and_help() -> None:

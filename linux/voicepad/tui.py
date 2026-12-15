@@ -178,21 +178,25 @@ class _SaveWordsScreen(ModalScreen[list[str] | None]):
 
 
 class _SettingsScreen(ModalScreen[str | None]):
-    """The terminal app's settings: what it keeps, and the two model options.
+    """The terminal app's settings: what it keeps, and the model options.
 
-    The rows are selectable (enter or a click) and `f` / `d` are shortcuts;
-    `d` — the download row — is the only place that download ever starts."""
+    The rows are selectable (enter or a click) and `f` / `r` / `d` are shortcuts;
+    `d` — the download row — is the only place that download ever starts.
+    (`p` is pin in the main view, so the prefilter shortcut is `r`.)
+    """
 
     BINDINGS = [
         Binding("f", "final_pass", "Final pass", show=True),
+        Binding("r", "prefilter", "Prefilter", show=True),
         Binding("d", "download", "Download model", show=True),
         Binding("escape", "close", "Close", show=False),
     ]
 
-    def __init__(self, final_pass: bool, installed: bool):
+    def __init__(self, final_pass: bool, installed: bool, prefilter: bool = True):
         super().__init__()
         self.final_pass = final_pass
         self.installed = installed
+        self.prefilter = prefilter
 
     def compose(self) -> ComposeResult:
         yield Vertical(
@@ -204,11 +208,12 @@ class _SettingsScreen(ModalScreen[str | None]):
                    "recording on disk (legacy notes and imports).[/dim]", id="memory-note"),
             ListView(
                 ListItem(Label(self._final_row(), markup=True), id="final-pass"),
+                ListItem(Label(self._prefilter_row(), markup=True), id="prefilter"),
                 ListItem(Label(self._download_row(), markup=True), id="download"),
                 ListItem(Label("[b]Close[/b]"), id="close"),
                 id="settings-rows",
             ),
-            Static("[b]f[/b] final pass on/off · [b]d[/b] download · [b]escape[/b] closes"),
+            Static("[b]f[/b] final pass · [b]r[/b] prefilter · [b]d[/b] download · [b]escape[/b] closes"),
             id="settings",
         )
 
@@ -216,6 +221,11 @@ class _SettingsScreen(ModalScreen[str | None]):
         state = "[green]on[/] · each finished note is transcribed again" if self.final_pass \
             else "[dim]off[/]"
         return f"[b]Final pass[/] (Qwen3-ASR 0.6B): {state}"
+
+    def _prefilter_row(self) -> str:
+        state = "[green]on[/] · quiet input is boosted before the VAD and the model" if self.prefilter \
+            else "[dim]off[/] · raw audio goes straight to the VAD and the model"
+        return f"[b]Prefilter (normalize quiet input)[/]: {state}"
 
     def _download_row(self) -> str:
         if self.installed:
@@ -226,6 +236,8 @@ class _SettingsScreen(ModalScreen[str | None]):
         row = event.item.id
         if row == "final-pass":
             self.action_final_pass()
+        elif row == "prefilter":
+            self.action_prefilter()
         elif row == "download":
             self.action_download()
         else:
@@ -233,6 +245,9 @@ class _SettingsScreen(ModalScreen[str | None]):
 
     def action_final_pass(self) -> None:
         self.dismiss("final_pass")
+
+    def action_prefilter(self) -> None:
+        self.dismiss("prefilter")
 
     def action_download(self) -> None:
         self.dismiss("download")
@@ -483,7 +498,8 @@ class VoicepadApp(App):
         self.session = Session(self.store, self.settings.engine, str(models.ensure_vad()),
                                self.listener, language=self.settings.language,
                                final_pass=self.settings.final_pass,
-                               dictionary_enabled=self.settings.dictionary_enabled)
+                               dictionary_enabled=self.settings.dictionary_enabled,
+                               audio_prefilter=self.settings.audio_prefilter)
         self.session.auto_split = self.settings.auto_split
         if self.settings.separate_speakers:
             self.session.set_separate_speakers(True)
@@ -1060,9 +1076,11 @@ class VoicepadApp(App):
         self.say("Speakers: on for the next note" if on else "Speakers: off")
 
     def action_settings(self):
-        """`S`: what is kept, the final pass, and its model download."""
+        """`S`: what is kept, the final pass, the prefilter, and the final
+        pass's model download."""
         self.push_screen(
-            _SettingsScreen(self.settings.final_pass, models.final_pass_installed()),
+            _SettingsScreen(self.settings.final_pass, models.final_pass_installed(),
+                            self.settings.audio_prefilter),
             self._settings_chosen)
 
     def _settings_chosen(self, choice: str | None):
@@ -1075,6 +1093,13 @@ class VoicepadApp(App):
                 self.say("Final pass on · download its model first (S, then d)")
             else:
                 self.say("Final pass: on for the next note" if on else "Final pass: off")
+        elif choice == "prefilter":
+            on = not self.settings.audio_prefilter
+            self.settings.audio_prefilter = on
+            if self.session is not None:
+                self.session.audio_prefilter = on
+            self.say("Prefilter: on for the next note" if on
+                     else "Prefilter: off · raw audio to the model")
         elif choice == "download":
             self.say("Downloading the final pass model…")
             self.run_worker(self._download_final_pass, thread=True, exit_on_error=False)

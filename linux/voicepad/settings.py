@@ -73,6 +73,18 @@ class Settings:
         self._set("finalPass", value)
 
     @property
+    def audio_prefilter(self) -> bool:
+        """Normalise the microphone input before VAD/ASR (boost-only toward
+        RMS 0.08, the 0.3.4 behavior). On by default; false feeds the raw
+        audio straight to the detector and the model, as 0.3.3 did, and drops
+        the VAD gate back to 0.5."""
+        return self._data.get("audioPrefilter", True)
+
+    @audio_prefilter.setter
+    def audio_prefilter(self, value: bool):
+        self._set("audioPrefilter", value)
+
+    @property
     def dictionary_enabled(self) -> bool:
         """Apply dictionary.txt to transcripts and offer edit words for it.
         Off by default: the dictionary stays in the code but unused until

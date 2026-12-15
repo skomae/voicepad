@@ -32,7 +32,10 @@ Flathub automatically.
   than 0.25 s is dropped, and speech running past 20 s is cut. Input is
   normalised to a consistent level before detection — quiet input is boosted
   up to 30×, silence is not — and each committed utterance keeps a 1 s
-  pre-roll, so a short leading word survives. Each utterance is transcribed as
+  pre-roll, so a short leading word survives. `"audioPrefilter": false` in
+  `settings.json` (or `S`, then `r` in the terminal app) turns that off and
+  feeds raw audio straight to the VAD and the model, with the original 0.5 VAD
+  threshold instead of 0.65. Each utterance is transcribed as
   soon as its pause is detected.
 - **Live preview.** Every 1.2 s the sentence in progress is transcribed again
   and shown in italics, as the Android app does.
@@ -128,6 +131,11 @@ Flathub automatically.
   transcript, and `E` offers the new words an edit brought in. Both are off
   until you put `"dictionaryEnabled": true` in `settings.json`; with the flag
   off a dictionary file is ignored.
+- **Prefilter** (on by default): set `"audioPrefilter": false` in
+  `settings.json` (or `S`, then `r` in the terminal app) to feed raw audio
+  straight to the VAD and the model instead of normalising it first; the VAD
+  threshold follows (0.5 instead of 0.65). The window has no switch for it —
+  the setting works there too.
 - Closing the window stops recording and lets the last transcription
   finish before the app quits.
 
@@ -144,7 +152,7 @@ Everything is inside the Flatpak's own folder,
 | `notes/YYYYMMDD.json` (+ `.bak`) | notes, using the Android `Note` field names |
 | `recordings/*.wav`, `*.opus` | only for notes from an older version or an import; a note recorded now has no file |
 | `models/<archive>/` | downloaded speech models (and `sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/` for the final pass) |
-| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers*, *Final pass*, *Dictionary* (`dictionaryEnabled`, off by default) |
+| `settings.json` | model, auto-split (and its custom seconds), clean-up ages, *Copy when done*, *Paste when done* (and its portal restore token), *Record when opened*, *Separate speakers*, *Final pass*, *Prefilter* (`audioPrefilter`, on by default), *Dictionary* (`dictionaryEnabled`, off by default) |
 
 `flatpak uninstall --delete-data cc.x0t.VoicePad` removes all of it.
 
@@ -226,7 +234,7 @@ A Homebrew or pip install has no window, so plain `voicepad` opens this.
 | `A` | auto-copy finished notes on / off (the same *Copy when done* setting as the window) |
 | `V` | paste each finished note into the focused app (the same *Paste when done* setting) |
 | `s` | separate speakers from the next note |
-| `S` | settings: the final pass, and its model download |
+| `S` | settings: the final pass, the prefilter, and the model download |
 | `enter` | open the highlighted note |
 | `escape` | close the search / back to the feed |
 | `/` | search (`escape` closes it) |

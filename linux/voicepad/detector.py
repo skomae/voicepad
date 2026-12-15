@@ -7,6 +7,23 @@ from . import SAMPLE_RATE
 from .chunks import Span
 
 WINDOW = 512
+#: Silero gate with the pre-VAD normalizer ON (the default): the normalizer
+#: brings quiet room noise up near the speech level, and Silero's 0.5 boundary
+#: then reads the boosted noise between utterances as continuous speech. At
+#: normal and rescued input levels 0.65 keeps a clean utterance's boundaries
+#: unchanged while still finding the pause. For sub-floor quiet speech the
+#: normalizer leaves at gain 1.0 this threshold clips the onset later than 0.5
+#: did (measured: clean -40 dB amplitude scaling onset 0.33 s -> 1.54 s;
+#: -50 dB 1.09 s -> 1.80 s). Kept as the better trade-off for normalized room
+#: noise.
+NORMALIZED_THRESHOLD = 0.65
+#: Silero gate with the normalizer OFF (`audioPrefilter` false): raw audio is
+#: fed to the VAD exactly as 0.3.3 did, and the original 0.5 boundary is part
+#: of that behaviour. The choice is coupled to the prefilter setting on
+#: purpose — Session picks this threshold when prefiltering is off and
+#: NORMALIZED_THRESHOLD when it is on; 0.65 on raw audio would clip quiet
+#: speech onsets for no reason, and 0.5 on boosted noise merges utterances.
+RAW_THRESHOLD = 0.5
 
 
 class SpeechDetector:
@@ -16,19 +33,13 @@ class SpeechDetector:
     Not thread-safe: one instance per stream.
     """
 
-    def __init__(self, model_path: str):
+    def __init__(self, model_path: str, threshold: float | None = None):
+        # The threshold is set per instance by Session (audioPrefilter on ->
+        # NORMALIZED_THRESHOLD, off -> RAW_THRESHOLD); see the constants above.
+        self.threshold = NORMALIZED_THRESHOLD if threshold is None else float(threshold)
         config = sherpa_onnx.VadModelConfig()
         config.silero_vad.model = model_path
-        # 0.65 rather than 0.5: the pre-VAD normalizer brings quiet room noise
-        # up near the speech level, and Silero's 0.5 boundary then reads the
-        # boosted noise between utterances as continuous speech. At normal and
-        # rescued input levels 0.65 keeps a clean utterance's boundaries
-        # unchanged while still finding the pause. For sub-floor quiet speech
-        # the normalizer leaves at gain 1.0 this threshold clips the onset
-        # later than 0.5 did (measured: clean -40 dB amplitude scaling onset
-        # 0.33 s -> 1.54 s; -50 dB 1.09 s -> 1.80 s). Kept as the better
-        # trade-off for normalized room noise.
-        config.silero_vad.threshold = 0.65
+        config.silero_vad.threshold = self.threshold
         # A quarter-second gap ends an utterance: short enough to keep a switch
         # between languages out of one model call, long enough not to cut
         # between words.

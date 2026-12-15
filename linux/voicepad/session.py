@@ -27,7 +27,7 @@ from . import engine as engines
 from . import spectrum
 from .chunks import LONGEST_PAUSES, UTTERANCES, plan
 from .cleanup import load_audio
-from .detector import SpeechDetector
+from .detector import NORMALIZED_THRESHOLD, RAW_THRESHOLD, SpeechDetector
 from .notes import DONE, FAILED, IN_PROGRESS, PENDING, MemoryAudio, NoteStore, current_text, new_note
 from .text import join_text, polished_text_or_none  # noqa: F401 — re-exported for the window and the tests
 
@@ -167,9 +167,13 @@ class _Buffer:
 
 
 class _Recording:
-    def __init__(self, note_id: str, audio: MemoryAudio):
+    def __init__(self, note_id: str, audio: MemoryAudio, prefilter: bool = True):
         self.note_id = note_id
         self.audio = audio
+        # Whether this note's audio is normalised before the VAD and the ASR;
+        # fixed at the note's start, so a toggle never changes the regime
+        # under a detector already running.
+        self.prefilter = prefilter
         self.buffer = _Buffer()
         self.last_span_end: int | None = None
         # End of the audio already handed to a commit, so consecutive commits
@@ -182,7 +186,8 @@ class _Recording:
 class Session:
     def __init__(self, store: NoteStore, choice: models.EngineChoice, vad_path: str,
                  listener: Listener | None = None, language: str = "",
-                 final_pass: bool = False, dictionary_enabled: bool = False):
+                 final_pass: bool = False, dictionary_enabled: bool = False,
+                 audio_prefilter: bool = True):
         self.store = store
         self.listener = listener or Listener()
         self.choice = choice
@@ -197,8 +202,13 @@ class Session:
         self.separate_speakers = False
         # The final pass (Qwen3-ASR on finished notes), off by default.
         self.final_pass = final_pass
+        # Pre-VAD normalization, on by default (the 0.3.4 behavior). Off feeds
+        # raw audio to the VAD and the ASR (0.3.3); like the speaker setting,
+        # it takes effect from the next note.
+        self._audio_prefilter = bool(audio_prefilter)
         self._vad_path = vad_path
-        self._detector = SpeechDetector(vad_path)
+        self._detector_threshold = self.vad_threshold
+        self._detector = SpeechDetector(vad_path, self._detector_threshold)
         self._spectrum = spectrum.Spectrum()
         self._lock = threading.Lock()
         self._current: _Recording | None = None
@@ -260,6 +270,26 @@ class Session:
         return rec.note_id if rec else None
 
     @property
+    def audio_prefilter(self) -> bool:
+        """Normalise input before VAD/ASR (True, the 0.3.4 default) or feed the
+        raw samples through (False, the 0.3.3 path)."""
+        return self._audio_prefilter
+
+    @audio_prefilter.setter
+    def audio_prefilter(self, value: bool):
+        # Takes effect from the next note's start (_begin snapshots it and
+        # rebuilds the detector if the threshold regime changed).
+        self._audio_prefilter = bool(value)
+
+    @property
+    def vad_threshold(self) -> float:
+        """The Silero gate that matches the audio regime: 0.65 with the
+        prefilter on (the normalizer lifts room noise between utterances),
+        0.5 with it off (raw audio, the 0.3.3 gate). Coupled on purpose —
+        see detector.py."""
+        return NORMALIZED_THRESHOLD if self._audio_prefilter else RAW_THRESHOLD
+
+    @property
     def low_input(self) -> bool:
         """True while recording if the mean input stayed below -45 dBFS for
         5+ consecutive seconds (read by the UI paint path; thread-safe)."""
@@ -309,13 +339,21 @@ class Session:
         # keeps how it started.
         if self.separate_speakers:
             self._transcripts[note["id"]] = speakers.SpeakerTranscript()
+        # The prefilter setting and its VAD threshold are fixed per note: the
+        # detector is rebuilt only when the threshold regime changed, so a
+        # running note keeps its detector and its threshold together.
+        prefilter = self._audio_prefilter
+        threshold = NORMALIZED_THRESHOLD if prefilter else RAW_THRESHOLD
+        if threshold != self._detector_threshold:
+            self._detector = SpeechDetector(self._vad_path, threshold)
+            self._detector_threshold = threshold
         self._detector.reset()
         self._spectrum.reset()
         self._normalizer.reset()
         with self._low_lock:
             self._low_samples = 0
         # Nothing is opened for writing: the note's audio lives in this object.
-        self._current = _Recording(note["id"], MemoryAudio())
+        self._current = _Recording(note["id"], MemoryAudio(), prefilter)
         self.listener.on_note_started(note["id"])
 
     def split(self) -> str | None:
@@ -395,8 +433,10 @@ class Session:
                         self._low_samples = 0
             # Normalise once, before anything sees the audio: the VAD, the live
             # buffer, the in-memory note and the ASR all get the same samples,
-            # so timestamps and committed audio stay aligned.
-            norm = self._normalizer.process(samples)
+            # so timestamps and committed audio stay aligned. With the prefilter
+            # off (audioPrefilter false) the raw frames take the same path, as
+            # 0.3.3 did — the normalizer is bypassed entirely.
+            norm = self._normalizer.process(samples) if rec.prefilter else samples
             rec.audio.write(norm)
             rec.buffer.append(norm)
             for span in self._detector.feed(norm):
@@ -846,7 +886,7 @@ class Session:
         self.store.update(note_id, status=IN_PROGRESS, attempts=note.get("attempts", 0) + 1)
         self.listener.on_note_changed(note_id)
         try:
-            det = SpeechDetector(self._vad_path)
+            det = SpeechDetector(self._vad_path, self.vad_threshold)
             spans = []
             for at in range(0, samples.size, SAMPLE_RATE):
                 spans += det.feed(samples[at : at + SAMPLE_RATE])

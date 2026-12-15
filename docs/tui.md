@@ -78,7 +78,7 @@ The Flatpak ships it too: `flatpak run cc.x0t.VoicePad --tui`.
 | `E` | edit the shown note in `$EDITOR`, then offer the new words for the dictionary (only when the dictionary is on) |
 | `p` | pin / unpin the selected note |
 | `s` | separate speakers from the next note |
-| `S` | settings: the final pass on / off, and its model download |
+| `S` | settings: the final pass, the prefilter, and the model download |
 | `enter` | open the highlighted note (detail view) |
 | `escape` | close the search, or go back to the feed |
 | `/` | search notes; `escape` closes the search |
@@ -166,9 +166,19 @@ input is boosted up to 30×, and silence is not boosted, so a quiet microphone
 still reaches the detector. Each committed utterance keeps a 1 s pre-roll, so a
 short word right before the pause that committed it survives.
 
+That prefilter can be turned off (`S`, then `r`): the raw audio goes straight to
+the VAD and the model, the 0.3.3 behaviour. The Silero gate is coupled to it on
+purpose — 0.65 while normalising (it exists only so the boost of room noise
+between utterances does not merge them) and the original 0.5 on raw audio. The
+toggle applies from the next note and persists as `audioPrefilter` in
+`settings.json`; the level meter and the quiet-input hint read the raw input in
+both modes. The GTK window has no switch for it (the flag works there too via
+`settings.json`).
+
 ## Final pass
 
-`S` opens the settings. `f` turns the final pass on and `d` downloads its model
+`S` opens the settings. `f` turns the final pass on, `r` toggles the prefilter,
+and `d` downloads the final pass model
 (Qwen3-ASR 0.6B, ~937 MB — the only place a download is ever started). With it
 on, each finished note is transcribed again on its own thread; when the new
 text is a plausible correction (not empty, not less than half the live words,

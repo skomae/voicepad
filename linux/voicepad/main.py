@@ -14,7 +14,8 @@ from . import APP_NAME, SAMPLE_RATE, VERSION, autosplit, models
 
 def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
          separate: bool = False, auto_split_seconds: int | None = None,
-         language: str = "", dictionary_enabled: bool = False) -> int:
+         language: str = "", dictionary_enabled: bool = False,
+         audio_prefilter: bool = True) -> int:
     import numpy as np
 
     from .notes import NoteStore, read_wav
@@ -39,7 +40,8 @@ def feed(path: str, model_key: str, split_at: list[float], auto_split: str,
     choice = models.BY_KEY[model_key]
     store = NoteStore()
     session = Session(store, choice, str(models.ensure_vad()), Printer(), language=language,
-                      dictionary_enabled=dictionary_enabled)
+                      dictionary_enabled=dictionary_enabled,
+                      audio_prefilter=audio_prefilter)
     if separate:
         session.set_separate_speakers(True)
     session.wait_idle()  # models ready before the clock starts
@@ -130,7 +132,7 @@ def main(argv=None) -> int:
         return feed(args.feed, args.model or settings.engine.key, args.split_at, rule,
                     args.speakers, args.auto_split_seconds,
                     args.language if args.language is not None else settings.language,
-                    settings.dictionary_enabled)
+                    settings.dictionary_enabled, settings.audio_prefilter)
     try:
         from .window import run
     except (ImportError, ValueError):
