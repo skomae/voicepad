@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.ToggleOff
+import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.outlined.HearingDisabled
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +59,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import com.voicepad.app.data.Note
+import com.voicepad.app.data.NoteMerge
 import com.voicepad.app.data.NoteSearch
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +90,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -115,6 +118,7 @@ import com.voicepad.app.data.NoteWindow
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.lazy.itemsIndexed
 import com.voicepad.app.RecordingController
+import com.voicepad.app.RecordingController.LlmStatus
 import com.voicepad.app.llm.LlmPrompt
 import com.voicepad.app.RecordingController.EngineStatus
 import com.voicepad.app.conversation.ConversationController
@@ -129,6 +133,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     val notes by controller.store.notes.collectAsStateWithLifecycle()
     val finalPassState by controller.finalPass.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val pinUndo = rememberPinUndo(controller.store)
 
     var editingId by remember { mutableStateOf<String?>(null) }
     /** Words an edit just introduced, offered for a dictionary. */
@@ -138,6 +143,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var showArchive by remember { mutableStateOf(false) }
     var showPinned by remember { mutableStateOf(false) }
+    var showUnderTheHood by remember { mutableStateOf(false) }
+    // The note model is hot only while this page is open: opening it loads the model and frees
+    // the speech models, closing it puts them back before the next recording (see Residency).
+    DisposableEffect(showPinned) {
+        controller.setPinnedPageVisible(showPinned)
+        onDispose { if (showPinned) controller.setPinnedPageVisible(false) }
+    }
     var showCleanup by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -263,7 +275,14 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     }
 
     @Composable
-    fun Bubble(note: Note, highlight: List<String> = emptyList(), matchedEarlier: Boolean = false) {
+    fun Bubble(
+        note: Note,
+        highlight: List<String> = emptyList(),
+        matchedEarlier: Boolean = false,
+        /** The pinned screen pins and unpins with its own undo. */
+        onTogglePin: (() -> Unit)? = null,
+    ) {
+        val hasPrevious = remember(visibleNotes, note.id) { NoteMerge.previousOf(visibleNotes, note.id) != null }
         NoteBubble(
             compact = compact,
             tapAction = state.noteTapAction,
@@ -278,7 +297,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             onEdit = { editingId = note.id },
             onHistory = { historyId = note.id },
             onRetranscribe = { controller.retranscribe(note.id) },
-            onTogglePin = { controller.store.setPinned(note.id, !note.pinned) },
+            onTogglePin = onTogglePin ?: { pinUndo.toggle(notes, note) },
             onPlay = { player.toggle(context, note.id, controller.store.audioFile(note)) },
             onShare = { shareRecording(context, controller.store.audioFile(note), note.currentText) },
             onDelete = { confirmDeleteId = note.id },
@@ -297,6 +316,16 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             typePrompts = if (state.rewriteEnabled) typePrompts else emptyList(),
             onTypeWith = { prompt -> controller.typeNoteWith(note.id, prompt) },
             onKeyboardTap = { controller.retypeNote(note.id) },
+            onMergeWithPrevious = if (hasPrevious) {
+                { controller.mergeWithPrevious(note.id) }
+            } else {
+                null
+            },
+            onUndoMerge = if (controller.canUndoMerge(note)) {
+                { controller.undoMerge(note.id) }
+            } else {
+                null
+            },
         )
     }
 
@@ -401,13 +430,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("Copy when done") },
                                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.copyWhenDone, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.copyWhenDone) },
                                     onClick = { controller.setCopyWhenDone(!state.copyWhenDone) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Caption view") },
                                     leadingIcon = { Icon(Icons.Default.ClosedCaption, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.captionView, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.captionView) },
                                     onClick = { controller.setCaptionView(!state.captionView) },
                                 )
                                 if (state.captionView) {
@@ -422,7 +451,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("Separate speakers") },
                                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.separateSpeakers, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.separateSpeakers) },
                                     onClick = { controller.setSeparateSpeakers(!state.separateSpeakers) },
                                 )
                                 DropdownMenuItem(
@@ -455,6 +484,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
           }
         },
         bottomBar = { if (!immersiveCaptions) RecordBar(controller, state, compact, pinnedNotes.size) { showPinned = true } },
+        snackbarHost = { SnackbarHost(pinUndo.host) },
     ) { padding ->
         if (immersiveCaptions) {
             CaptionStage(
@@ -626,8 +656,32 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             store = controller.store,
             onCopy = ::copy,
             onDismiss = { showPinned = false },
-            noteContent = { Bubble(it) },
+            noteContent = { note, togglePin -> Bubble(note, onTogglePin = togglePin) },
             scanAllNotes = state.scanAllNotes,
+            scan = TaskScanUi(
+                state = state.taskScan,
+                modelOn = state.llmEnabled,
+                modelLine = state.llmChoice.displayName + " · " + when (val l = state.llmStatus) {
+                    is LlmStatus.Ready -> "loaded"
+                    is LlmStatus.Loading -> if (l.downloading) "downloading %.0f%%".format(l.progress * 100) else "loading %.0f%%".format(l.progress * 100)
+                    is LlmStatus.Failed -> "couldn't load: ${l.message}"
+                    LlmStatus.Idle -> "not loaded yet (loads when there's a note to read)"
+                },
+                readsAllNotes = state.scanAllNotes,
+                threads = com.voicepad.app.ThreadBudget.perModel(),
+                cores = com.voicepad.app.ThreadBudget.cores,
+                alsoBusy = buildList {
+                    if (state.isRecording) add("Recording: ${state.activeEngine.shortName} is transcribing live, and task reading waits.")
+                    val polishing = finalPassState.polishing.size
+                    if (polishing > 0) add("The final pass is polishing $polishing ${if (polishing == 1) "note" else "notes"}.")
+                    val waiting = notes.count { it.needsTranscription && !it.archived }
+                    if (waiting > 0) add("$waiting ${if (waiting == 1) "recording is" else "recordings are"} waiting to be transcribed.")
+                    if (state.llmStatus is LlmStatus.Loading) add("Loading the on-device model into memory.")
+                },
+                scanAll = controller::scanAllNow,
+                stop = controller::stopScan,
+                openUnderTheHood = { showUnderTheHood = true },
+            ),
             tasks = TaskActions(
                 find = controller::findTasks,
                 setDone = controller::setTaskDone,
@@ -636,6 +690,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
             ),
         )
     }
+    if (showUnderTheHood) UnderTheHoodScreen(controller, state) { showUnderTheHood = false }
     if (showArchive) {
         ModalBottomSheet(onDismissRequest = { showArchive = false }) {
             Text(
@@ -854,6 +909,22 @@ private fun ModelSwitcher(
             )
         }
     }
+}
+
+/**
+ * State glyph for menu rows that used to carry a Switch. NEVER put a Switch — or any
+ * widget that queries intrinsics during measure, which material3 Switch's ThumbNode
+ * does — inside a DropdownMenu: the menu content is measured under
+ * width(IntrinsicSize.Max), and the nested intrinsic query livelocks the remeasure
+ * loop (~30 s main-thread ANR on v419, 2026-12-13 20:02). The upstream fix
+ * (compose-multiplatform-core #3735) is not in any stable release yet, and the pinned
+ * compose-bom:2025.12.01 does not contain it. A fixed-size wrapper does NOT help:
+ * SizeNode's intrinsic functions delegate to the child. Revisit when a compose-bom
+ * ships the livelock fix. The row's onClick still toggles the state.
+ */
+@Composable
+private fun MenuToggleState(on: Boolean) {
+    Icon(if (on) Icons.Default.ToggleOn else Icons.Default.ToggleOff, contentDescription = null)
 }
 
 /** Top bar title while recording: pulsing dot, REC, elapsed time, part number. */

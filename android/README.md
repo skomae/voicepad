@@ -223,6 +223,19 @@ copied, edited, re-transcribed and rolled back through its revision history.
   it in a loop. The WAV header is checkpointed every ~5 s, so even a recording
   interrupted by a crash or a killed app is repaired and transcribed on the
   next launch.
+- **A model that can't keep up asks before stepping down.** Every transcription is
+  timed against the speech it covered: three finished turns averaging over 1.5×
+  real time put a question on the record bar — *"Can't keep up — switch to
+  SenseVoice?"* — naming the lighter model that still understands every language you
+  speak, and the switch happens only when you tap **Switch**. The question says what
+  saying yes costs: when that model isn't on the phone yet it says so, size included
+  (*"It downloads ~165 MB first"*), and the mobile-data question still gates the
+  download, so nothing is ever fetched without your OK. Waiting is a real answer —
+  the close button puts the question away, it is not asked again for that model, and
+  the live text's **N s behind** marker is what shows the lag. When nothing lighter
+  still understands what you speak — Parakeet v3 → the English-only v2 for a French
+  speaker — there is no question at all: the model is kept rather than quietly
+  transcribing the wrong language.
 - **Play or share** any recording (share sends the WAV plus its transcript,
   e.g. to Drive or email). Deleting asks for confirmation.
 - **Auto-translation to English** (Settings, on by default): the spoken
@@ -314,17 +327,28 @@ shell command (`adb shell "am start … --es voicepad.demoCaption 'Two. Sentence
 or only the first word reaches the app; the seed is dropped the moment real words
 arrive, and the caption view headlines only the newest sentence of it.
 
+The sherpa-onnx library (`app/libs/sherpa-onnx-2.0.3.aar`) is downloaded
+automatically from GitHub Releases on the first build, and so are voicepad-core's
+`voicepad-engine`, `voicepad-models` (model downloads that resume),
+`voicepad-recorder` (the microphone: capture, pause and resume, a stalled stream
+rebuilt, file splitting, and a notice when another app takes the microphone) and
+`voicepad-capability` (which speech model reads which languages, the step down to
+a lighter one that never drops a language, the RAM/core tier, and how far behind
+the recogniser is) and `voicepad-speechoutput` (the read-aloud player: request
+queue, MediaPlayer, WAV clip cache, phone-TTS fallback and voice-download state,
+with VoicePad's Kitten/MeloTTS voices and wording plugged in behind its
+interfaces). Each is pinned by SHA-256 in `app/build.gradle.kts`.
+
 ### Keeping the models
 
-Almost everything the build fetches is too big for git, so each artifact is fetched
-once and then kept in `models/` at the repository root — a gitignored directory
-shared by every worktree of this repo:
+Almost everything the build fetches is too big for git, so each downloaded artifact
+is kept in `models/` at the repository root — a gitignored directory shared by
+every worktree of this repo:
 
 | path | what it is | size | comes from |
 | --- | --- | --- | --- |
 | `models/build/sherpa-onnx-2.0.3.aar` | the sherpa-onnx library | 50 MB | GitHub Releases, `k2-fsa/sherpa-onnx` |
 | `models/build/silero_vad.onnx` | Silero voice-activity model | 630 KB | same |
-| `models/build/llama.cpp-1.0.0/` | the llama.cpp source tree | 185 MB | GitHub, `ggml-org/llama.cpp` v1.0.0 |
 | `models/build/zh_dict.dat` | the built Chinese dictionary | 4 MB | built from CC-CEDICT + jieba |
 | `models/packs/models/<archive>/` | one speech model, as installed on a phone | 120–640 MB | GitHub Releases, `asr-models` |
 | `models/packs/llm/<file>.gguf` | the note LLM, read by llama.cpp | 0.3–2 GB | Hugging Face |
@@ -333,7 +357,7 @@ shared by every worktree of this repo:
 **Keep a copy between builds.** The provisioning tasks in `app/build.gradle.kts`
 copy a cached artifact when it is there, download it when it is not, and save
 whatever they downloaded back into `models/`, so the next clean build, wiped
-`android/app/libs` or extra worktree reuses it instead of pulling ~250 MB from
+`android/app/libs` or extra worktree reuses it instead of pulling the same file from
 github.com again. On a China network some of those endpoints are unreachable,
 which makes the local copy the only way to build at all. (`git clean -xdf`
 deletes it along with every other ignored file; `git clean -df` leaves it

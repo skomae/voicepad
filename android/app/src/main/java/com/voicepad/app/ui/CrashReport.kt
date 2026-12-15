@@ -83,6 +83,12 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, offer: String? = null, onAnswer: (
                         CrashGuard.Risky.HEAVY_ASR, CrashGuard.Risky.LOCAL_LLM ->
                             "That most likely made the app crash, or ran this phone out of memory. " +
                                 "A lighter model is less likely to. You can change models in Settings."
+                        CrashGuard.Risky.NPU_ASR ->
+                            "That most likely made the app crash. The final pass can run on the CPU instead: " +
+                                "slower, and for shorter notes. You can switch back in Settings."
+                        CrashGuard.Risky.NPU_LLM ->
+                            "That most likely made the app crash. The note model can run on the CPU instead: " +
+                                "slower, but the NPU won't be tried again for it."
                         else -> "That most likely made the app crash. Turn it off? You can turn it back on in " +
                             "conversation settings."
                     },
@@ -115,7 +121,7 @@ fun CrashGuardDialog(risky: CrashGuard.Risky, offer: String? = null, onAnswer: (
 
 /** A model download about to start on mobile data: go ahead, or wait for Wi-Fi. */
 @Composable
-fun CellularDownloadDialog(request: com.voicepad.app.transcription.DownloadGate.Request, onAnswer: (downloadNow: Boolean) -> Unit) {
+fun CellularDownloadDialog(request: com.voicepad.models.MobileDataGate.Request, onAnswer: (downloadNow: Boolean) -> Unit) {
     AlertDialog(
         onDismissRequest = { onAnswer(false) },
         title = { Text("Download on mobile data?") },

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.edit
 import androidx.documentfile.provider.DocumentFile
+import com.voicepad.models.FileCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -95,6 +96,8 @@ class ModelFolder private constructor(private val context: Context) {
             instance ?: synchronized(this) { instance ?: ModelFolder(context.applicationContext).also { instance = it } }
 
         private const val MARKER = ".complete"
+        /** Ends a half-restored file's name; a plain `.part` is the start of a download. */
+        private const val RESTORING = ".restore.part"
         /** The folder's own record of what's in it, at its root (listing can't be trusted). */
         private const val INDEX = ".voicepad-index.txt"
     }
@@ -260,7 +263,7 @@ class ModelFolder private constructor(private val context: Context) {
             true
         } catch (e: Throwable) {
             // A damaged copy in the folder: fall back to downloading.
-            if (target.isDirectory) target.deleteRecursively() else { target.delete(); File(target.path + ".part").delete() }
+            if (target.isDirectory) target.deleteRecursively() else { target.delete(); File(target.path + RESTORING).delete() }
             _state.update { it.copy(error = "Couldn't restore ${target.name} from the folder: ${e.message}") }
             false
         } finally {
@@ -277,7 +280,7 @@ class ModelFolder private constructor(private val context: Context) {
         } catch (e: Throwable) {
             // A damaged copy in the folder: the caller falls back to downloading.
             target.delete()
-            File(target.path + ".part").delete()
+            File(target.path + RESTORING).delete()
             _state.update { it.copy(error = "Couldn't restore ${target.name} from the folder: ${e.message}") }
             return false
         } finally {
@@ -285,12 +288,14 @@ class ModelFolder private constructor(private val context: Context) {
         }
     }
 
-    /** Copies one file in as `<target>.part`, then renames it, so a half copy never looks whole. */
+    /** Copies one file in as `<target>.restore.part`, then renames it, so a half copy never looks whole. */
     private fun copyIn(relPath: String, target: File) {
-        copyDown(relPath, File(target.path + ".part"))
-        val part = File(target.path + ".part")
+        copyDown(relPath, File(target.path + RESTORING))
+        val part = File(target.path + RESTORING)
         check(part.length() > 0) { "Incomplete copy." }
         check(part.renameTo(target)) { "Couldn't save ${target.name}." }
+        // The start of a download isn't needed any more, and may be gigabytes.
+        listOf(".part", ".part.from").forEach { File(target.path + it).delete() }
     }
 
     /** Restores a directory the index doesn't know about, by listing the folder (works where listing does). */
@@ -445,7 +450,7 @@ class ModelFolder private constructor(private val context: Context) {
             File(files, top).listFiles()?.forEach { entry ->
                 when {
                     entry.isDirectory && File(entry, MARKER).exists() -> { changed = save("$top/${entry.name}", entry, index) || changed }
-                    entry.isDirectory && entry.name == "speaker" -> entry.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }
+                    entry.isDirectory && entry.name == "speaker" -> entry.listFiles()?.filter { it.isFile && !ModelDownloads.isNote(it.name) }
                         ?.forEach { changed = save("$top/${entry.name}/${it.name}", it, index) || changed } // e.g. models/speaker/*.onnx
                 }
             }
@@ -475,6 +480,7 @@ class ModelFolder private constructor(private val context: Context) {
                 }
                 return false
             }
+            if (!isWhole(relPath, source)) return false
             val parent = if (parentPath.isEmpty()) root else mkdirs(parentPath)
             val name = relPath.substringAfterLast('/')
             if (source.isDirectory) {
@@ -501,13 +507,19 @@ class ModelFolder private constructor(private val context: Context) {
         }
     }
 
+    /** Reads the files with a published hash, unless they were checked before: a damaged model is never copied. */
+    private fun isWhole(relPath: String, source: File): Boolean = source.walkTopDown().filter { it.isFile }.all { file ->
+        val path = if (file == source) relPath else "$relPath/${file.relativeTo(source).path}"
+        ModelDownloads.sha256(path)?.let { FileCheck.check(file, it) } ?: true
+    }
+
     /** Notes the files [source] has (recursively), so a restore knows what to copy back. */
     private fun recordFiles(relPath: String, source: File, index: Index) {
         if (!source.isDirectory) {
             index.files[relPath] = source.length()
             return
         }
-        source.walkTopDown().filter { it.isFile && it.name != MARKER && !it.name.endsWith(".part") }.forEach {
+        source.walkTopDown().filter { it.isFile && it.name != MARKER && !ModelDownloads.isNote(it.name) }.forEach {
             index.files["$relPath/${it.relativeTo(source).path}"] = it.length()
         }
     }
@@ -579,7 +591,7 @@ class ModelFolder private constructor(private val context: Context) {
 
     private fun copyUp(source: File, dir: DocumentFile) {
         source.listFiles()?.forEach { f ->
-            if (f.name == MARKER || f.name.endsWith(".part")) return@forEach
+            if (f.name == MARKER || ModelDownloads.isNote(f.name)) return@forEach
             if (f.isDirectory) copyUp(f, createDirectory(dir.uri, f.name) ?: error("Couldn't create ${f.name}."))
             else writeFile(dir, f.name) { out -> f.inputStream().use { it.copyTo(out, 1 shl 16) } }
         }

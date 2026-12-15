@@ -9,7 +9,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.voicepad.app.CrashGuard
 import com.voicepad.app.RecordingController
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.NoteTranslation
@@ -22,7 +21,10 @@ import com.voicepad.app.glasses.GlassesScope
 import com.voicepad.app.transcription.ChunkPlanner.Span
 import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.SpeechDetector
-import com.voicepad.app.speech.SpeechOutput
+import com.voicepad.app.speech.LocalVoice
+import com.voicepad.speechoutput.SpeechOutput
+import com.voicepad.models.DamagedModelException
+import com.voicepad.recorder.AudioRecorder
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
@@ -68,7 +70,7 @@ import kotlin.coroutines.cancellation.CancellationException
 class ConversationController(
     private val context: Context,
     private val notes: RecordingController,
-    val speech: SpeechOutput,
+    val speech: SpeechOutput<LocalVoice>,
     val glasses: GlassesController,
 ) {
     data class Settings(
@@ -186,6 +188,13 @@ class ConversationController(
         /** Identifies a turn read out in one language, for the speaker icons. */
         fun speechId(turnId: Long, language: String) = "$turnId:$language"
 
+        /**
+         * Whether a read-aloud that didn't play should be tried again: a genuine failure does
+         * (up to MAX_SPEAK_ATTEMPTS), but a line dropped by stop() or a replacing say() is
+         * cancelled by the shared player and must not come back.
+         */
+        fun shouldRetrySpeech(cause: Throwable?): Boolean = cause != null && cause !is CancellationException
+
         /** Who said [turn], for labels and the saved transcript. */
         fun speakerLabel(turn: Turn): String = speakerLabel(turn.speaker, turn.language)
 
@@ -199,7 +208,7 @@ class ConversationController(
 
     private val prefs = context.getSharedPreferences("conversation", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val recorder = AudioRecorder()
+    private val recorder = AudioRecorder(context)
     private val translator by lazy { EnglishTranslator(context) }
     private val store: NoteStore get() = notes.store
 
@@ -487,6 +496,12 @@ class ConversationController(
     private var mutedFrom: Int? = null
 
     init {
+        // Another app has the microphone (a call, another recorder) or the system muted it:
+        // conversation mode's own status line is where a capture problem belongs, so the
+        // reason goes there. Listening simply goes quiet otherwise, with no error at all.
+        recorder.onMicBusyChanged = { busy, reason ->
+            if (busy && reason != null && _state.value.listening) showMessage(reason)
+        }
         scope.launch {
             speech.state.map { it.playing }.distinctUntilChanged().collect { playing ->
                 if (session == null) return@collect
@@ -523,6 +538,8 @@ class ConversationController(
             CrashGuard.Risky.OUTER_SCREEN -> changeSettings { it.copy(coverScreen = false) }
             CrashGuard.Risky.LOCAL_VOICE -> speech.setUseLocalVoices(false)
             CrashGuard.Risky.LOCAL_LLM -> Unit // the LLM lives in RecordingController; MainActivity turns it off
+            CrashGuard.Risky.NPU_ASR -> Unit // the final pass has its own switch; MainActivity turns it off
+            CrashGuard.Risky.NPU_LLM -> Unit // the note model lives in RecordingController; MainActivity switches it to the CPU
             CrashGuard.Risky.HEAVY_ASR -> Unit // the speech model lives in RecordingController; MainActivity switches it
         }
         if (!_state.value.visible) return
@@ -935,7 +952,11 @@ class ConversationController(
         val model = embedder
         if (!settings.identifyVoices || model == null) return byLanguage
         val embedding = runCatching {
-            embedMutex.withLock { withContext(Dispatchers.Default) { CrashGuard.during(CrashGuard.Risky.VOICE_ID) { model.embed(audio) } } }
+            embedMutex.withLock {
+                // Released while waiting for the lock: its file was damaged.
+                if (embedder !== model) return@withLock null
+                withContext(Dispatchers.Default) { CrashGuard.during(CrashGuard.Risky.VOICE_ID) { model.embed(audio) } }
+            }
         }.getOrNull()
         if (embedding == null) return lastVoiceFor[language] ?: byLanguage
         return SpeakerRef(SpeakerSource.VOICE, voices.assign(embedding, language)).also { lastVoiceFor[language] = it }
@@ -962,7 +983,7 @@ class ConversationController(
             val attempt = (speakAttempts[turn.id] ?: 0) + 1
             speakAttempts[turn.id] = attempt
             if (attempt <= MAX_SPEAK_ATTEMPTS) {
-                scope.launch { done.invokeOnCompletion { cause -> if (cause != null) spokenTurns -= turn.id } }
+                scope.launch { done.invokeOnCompletion { cause -> if (shouldRetrySpeech(cause)) spokenTurns -= turn.id } }
             }
         }
     }
@@ -1140,7 +1161,7 @@ class ConversationController(
             _state.update { it.copy(voiceModel = Readiness.Preparing(if (downloading) 0.0 else null)) }
             try {
                 var lastPercent = -1
-                embedder = SpeakerEmbedder.load(context) { p ->
+                embedder = SpeakerEmbedder.load(context, ::voiceModelDamaged) { p ->
                     val percent = (p * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
@@ -1150,8 +1171,30 @@ class ConversationController(
                 _state.update { it.copy(voiceModel = Readiness.Ready) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DamagedModelException) {
+                voiceModelDamaged()
             } catch (e: Throwable) {
                 _state.update { it.copy(voiceModel = Readiness.Failed(e.message ?: "Couldn't load the voice model.")) }
+            }
+        }
+    }
+
+    private var voiceModelWasDamaged = false
+
+    /** Its file is damaged and already deleted: stop using it and download it again, once. */
+    private fun voiceModelDamaged() {
+        scope.launch {
+            embedderJob?.join()
+            val old = embedder
+            embedder = null
+            if (old != null) launch { embedMutex.withLock { old.release() } }
+            if (voiceModelWasDamaged) {
+                voiceModelWasDamaged = false
+                _state.update { it.copy(voiceModel = Readiness.Failed("The voice model's file was damaged again. Try again later.")) }
+            } else {
+                voiceModelWasDamaged = true
+                showMessage("The voice model's file was damaged. Downloading it again.")
+                if (settings.identifyVoices) ensureVoiceModel()
             }
         }
     }

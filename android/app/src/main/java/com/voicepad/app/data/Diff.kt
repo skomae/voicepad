@@ -53,17 +53,60 @@ object TextDiff {
     }
 
     /**
+     * Past this many table cells (after the shared start and end are set aside)
+     * the middle is shown as one removal and one addition: an LCS table that size
+     * takes long enough, and enough memory, to freeze the phone.
+     */
+    const val MAX_CELLS = 4_000_000
+
+    /** Below this many table cells a diff takes a few milliseconds and can run on the main thread. */
+    const val QUICK_CELLS = 150_000
+
+    /**
+     * Roughly how much work [diff] does for these two texts: table cells once the
+     * shared start and end are set aside.
+     */
+    fun cost(original: String, rewritten: String): Long {
+        val a = tokens(original)
+        val b = tokens(rewritten)
+        val (start, end) = sharedEnds(a, b)
+        return (a.size - start - end).toLong() * (b.size - start - end)
+    }
+
+    /** Whether [diff] is cheap enough for the main thread. */
+    fun isQuick(original: String, rewritten: String): Boolean = cost(original, rewritten) <= QUICK_CELLS
+
+    /** Tokens [a] and [b] share at the start, and then at the end (never overlapping). */
+    private fun sharedEnds(a: List<String>, b: List<String>): Pair<Int, Int> {
+        val limit = minOf(a.size, b.size)
+        var start = 0
+        while (start < limit && a[start] == b[start]) start++
+        var end = 0
+        while (end < limit - start && a[a.size - 1 - end] == b[b.size - 1 - end]) end++
+        return start to end
+    }
+
+    /**
      * Minimal-edit diff of [original] against [rewritten], using an LCS table
-     * over the token lists (notes are short, so a full DP table is cheap).
+     * over the token lists. The shared start and end are set aside first, so
+     * a rewrite that touches a few words of a long note stays cheap.
      * A replaced region reads as the removed tokens followed by the added
      * tokens, and adjacent spans of the same kind are collapsed.
      */
     fun diff(original: String, rewritten: String): List<DiffSpan> {
-        val a = tokens(original)
-        val b = tokens(rewritten)
-        if (a == b) return listOf(DiffSpan.Unchanged(original))
+        val all = tokens(original)
+        val allB = tokens(rewritten)
+        if (all == allB) return listOf(DiffSpan.Unchanged(original))
+        val (start, end) = sharedEnds(all, allB)
+        val head = all.subList(0, start).map { DiffSpan.Unchanged(it) }
+        val tail = all.subList(all.size - end, all.size).map { DiffSpan.Unchanged(it) }
+        val a = all.subList(start, all.size - end)
+        val b = allB.subList(start, allB.size - end)
         val n = a.size
         val m = b.size
+        if (n.toLong() * m > MAX_CELLS) {
+            return merge(head + DiffSpan.Removed(a.joinToString("")) + DiffSpan.Added(b.joinToString("")) + tail)
+        }
         val dp = Array(n + 1) { IntArray(m + 1) }
         for (i in 1..n) {
             for (j in 1..m) {
@@ -105,7 +148,7 @@ object TextDiff {
             j--
         }
         ops.reverse()
-        return merge(ops)
+        return merge(head + ops + tail)
     }
 
     /** Collapses adjacent spans of the same kind into one. */

@@ -4,8 +4,8 @@ import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.transcription.ChunkPlanner.Span
+import com.voicepad.recorder.AudioRecorder
 
 /**
  * Finds speech in a stream of 16 kHz audio with the Silero voice-activity

@@ -8,7 +8,9 @@ import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.voicepad.app.CrashGuard
-import com.voicepad.app.audio.AudioRecorder
+import com.voicepad.app.ModelPriority
+import com.voicepad.app.ThreadBudget
+import com.voicepad.recorder.AudioRecorder
 import java.io.File
 
 /**
@@ -53,7 +55,7 @@ class SherpaEngine(
         }
         val tokens = modelDir.listFiles()?.firstOrNull { it.name.endsWith("tokens.txt") }?.absolutePath
             ?: error("tokens.txt missing in ${modelDir.name}")
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val threads = ThreadBudget.perModel()
 
         val modelConfig = when (choice.kind) {
             EngineChoice.Kind.TRANSDUCER -> OfflineModelConfig(
@@ -91,13 +93,16 @@ class SherpaEngine(
                 numThreads = threads,
             )
         }
-        recognizer = OfflineRecognizer(
-            assetManager = null,
-            config = OfflineRecognizerConfig(
-                featConfig = FeatureConfig(sampleRate = AudioRecorder.SAMPLE_RATE, featureDim = 80),
-                modelConfig = modelConfig,
-            ),
-        )
+        // Its thread pool starts here and keeps this priority.
+        recognizer = ModelPriority.run {
+            OfflineRecognizer(
+                assetManager = null,
+                config = OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = AudioRecorder.SAMPLE_RATE, featureDim = 80),
+                    modelConfig = modelConfig,
+                ),
+            )
+        }
     }
 
     override fun transcribe(samples: FloatArray, languageHint: String?, preview: Boolean): Transcript {
@@ -105,14 +110,16 @@ class SherpaEngine(
         if (samples.size < AudioRecorder.SAMPLE_RATE / 2) return Transcript("", null)
         // A native crash (or a low-memory kill) in a large model leaves this mark, so the
         // next launch can offer a lighter one.
-        return if (CapabilityDetector.lighterEngine(choice) != null) {
+        return if (CapabilityDetector.hasLighterRung(choice)) {
             CrashGuard.during(CrashGuard.Risky.HEAVY_ASR) { run(samples) }
         } else {
             run(samples)
         }
     }
 
-    private fun run(samples: FloatArray): Transcript {
+    private fun run(samples: FloatArray): Transcript = ModelPriority.run { decode(samples) }
+
+    private fun decode(samples: FloatArray): Transcript {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, AudioRecorder.SAMPLE_RATE)

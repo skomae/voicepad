@@ -96,6 +96,12 @@ class NoteStore(baseDir: File) {
         }
     }
 
+    /** Undoes an unpin: the notes go back with their pin time and place in your order. */
+    fun restorePins(snapshots: List<PinBoard.PinSnapshot>) {
+        val byId = snapshots.associateBy { it.id }
+        mutate { list -> list.map { n -> byId[n.id]?.let { PinBoard.restore(n, it) } ?: n } }
+    }
+
     /** Sets or clears (blank) a note's own title. */
     fun setTitle(id: String, title: String?) = update(id) {
         it.copy(title = title?.trim()?.takeIf(String::isNotEmpty))
@@ -130,6 +136,19 @@ class NoteStore(baseDir: File) {
     fun setPinOrder(orderedIds: List<String>) {
         val order = orderedIds.withIndex().associate { (i, id) -> id to i.toLong() }
         mutate { list -> list.map { n -> order[n.id]?.let { n.copy(pinOrder = it) } ?: n } }
+    }
+
+    /**
+     * Swaps the notes in [ids] for [replacements] in one save, at the place of
+     * the first of them (merge and its undo). Audio files are the caller's.
+     */
+    fun replace(ids: Collection<String>, replacements: List<Note>) {
+        val set = ids.toSet()
+        mutate { list ->
+            val at = list.indexOfFirst { it.id in set }
+            if (at < 0) list
+            else list.take(at).filterNot { it.id in set } + replacements + list.drop(at).filterNot { it.id in set }
+        }
     }
 
     /** Deletes several notes and their audio in one save. */

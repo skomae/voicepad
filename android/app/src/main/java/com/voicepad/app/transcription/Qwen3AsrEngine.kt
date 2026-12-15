@@ -5,8 +5,12 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
-import com.voicepad.app.audio.AudioRecorder
+import com.voicepad.app.ModelPriority
+import com.voicepad.app.ThreadBudget
+import com.voicepad.models.ModelSource
+import com.voicepad.recorder.AudioRecorder
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Qwen3-ASR 0.6B (Alibaba's Qwen team: English, Mandarin and 50 more
@@ -17,7 +21,9 @@ import java.io.File
  *
  * Not thread-safe; [FinalPass] serialises access.
  */
-class Qwen3AsrEngine(modelDir: File) {
+class Qwen3AsrEngine(modelDir: File) : FinalPassEngine {
+    override val maxSeconds get() = FinalPassCheck.MAX_SECONDS
+
     private val recognizer: OfflineRecognizer
 
     init {
@@ -30,7 +36,8 @@ class Qwen3AsrEngine(modelDir: File) {
         // in the model folder itself (ModelManager flattens the archive).
         file("vocab.json")
         file("merges.txt")
-        recognizer = OfflineRecognizer(
+        // Its thread pool starts here and keeps this priority.
+        recognizer = ModelPriority.run { OfflineRecognizer(
             assetManager = null,
             config = OfflineRecognizerConfig(
                 // Qwen3-ASR takes 128 mel bins (the others here take 80).
@@ -52,13 +59,18 @@ class Qwen3AsrEngine(modelDir: File) {
                         seed = 42,
                         hotwords = "",
                     ),
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                    numThreads = ThreadBudget.perModel(),
                 ),
             ),
-        )
+        ) }
     }
 
-    fun transcribe(samples: FloatArray): Transcript {
+    /** sherpa-onnx has no way to stop a call, and the CPU is busy with the live text. */
+    override val stoppable get() = false
+
+    override fun transcribe(samples: FloatArray, stop: AtomicBoolean?): Transcript = ModelPriority.run { decode(samples) }
+
+    private fun decode(samples: FloatArray): Transcript {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, AudioRecorder.SAMPLE_RATE)
@@ -71,13 +83,15 @@ class Qwen3AsrEngine(modelDir: File) {
         }
     }
 
-    fun release() = recognizer.release()
+    override fun release() = recognizer.release()
 
     companion object {
         const val DISPLAY_NAME = "Qwen3-ASR 0.6B"
         const val ARCHIVE = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
         const val DOWNLOAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$ARCHIVE.tar.bz2"
+        val SOURCE = ModelSource(DOWNLOAD_URL, 878_702_423, "393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96")
         /** The archive is ~880 MB; the files kept are about the same. */
+        const val SIZE_MB = 880
         const val APPROXIMATE_SIZE = "~880 MB download"
 
         /** Files it can't load without (tokenizer_config.json is optional). */

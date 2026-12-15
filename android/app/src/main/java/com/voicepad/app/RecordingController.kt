@@ -13,7 +13,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.voicepad.app.audio.AudioArchive
 import com.voicepad.app.audio.AudioInputs
-import com.voicepad.app.audio.AudioRecorder
 import com.voicepad.app.audio.HumDetector
 import com.voicepad.app.audio.InputDevice
 import com.voicepad.app.audio.RecordingService
@@ -26,6 +25,7 @@ import com.voicepad.app.data.DictionaryStore
 import com.voicepad.app.data.LiveRewrite
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteCleanup
+import com.voicepad.app.data.NoteMerge
 import com.voicepad.app.data.ExtractionStatus
 import com.voicepad.app.data.NoteExtraction
 import com.voicepad.app.data.NoteTask
@@ -48,7 +48,6 @@ import com.voicepad.app.data.VocabularyCorrector
 import com.voicepad.app.data.withTranscription
 import com.voicepad.app.glasses.GlassesController
 import com.voicepad.app.llm.DeviceSpecs
-import com.voicepad.app.llm.LlamaEngine
 import com.voicepad.app.llm.LlmAdvice
 import com.voicepad.app.llm.LlmChoice
 import com.voicepad.app.llm.LlmEngine
@@ -57,13 +56,13 @@ import com.voicepad.app.shizuku.ShizukuStatus
 import com.voicepad.app.llm.Guidance
 import com.voicepad.app.llm.LlmGuidance
 import com.voicepad.app.llm.LlmModelManager
+import com.voicepad.app.llm.LlmNpu
 import com.voicepad.app.llm.LlmPrompt
+import com.voicepad.app.llm.Residency
 import com.voicepad.app.llm.createLlmEngine
 import com.voicepad.app.transcription.AudioLevel
 import com.voicepad.app.transcription.CapabilityDetector
 import com.voicepad.app.transcription.CapabilityTier
-import com.voicepad.app.transcription.CellularDownloads
-import com.voicepad.app.transcription.DownloadGate
 import com.voicepad.app.transcription.AutoEngine
 import com.voicepad.app.transcription.ChunkPlanner
 import com.voicepad.app.transcription.ChunkPlanner.Span
@@ -71,12 +70,19 @@ import com.voicepad.app.transcription.EngineChoice
 import com.voicepad.app.transcription.EnglishTranslator
 import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.LanguageTags
+import com.voicepad.app.transcription.ModelDownloads
 import com.voicepad.app.transcription.ModelManager
+import com.voicepad.app.transcription.NpuGate
+import com.voicepad.app.transcription.RtfWindow
 import com.voicepad.app.transcription.SherpaEngine
 import com.voicepad.app.transcription.SpeechDetector
 import com.voicepad.app.transcription.SpeechEngine
 import com.voicepad.app.transcription.SpokenLanguage
+import com.voicepad.app.transcription.StepDownOffer
+import com.voicepad.app.transcription.StepDownPrompt
 import com.voicepad.app.transcription.Transcript
+import com.voicepad.engine.LlamaModel
+import com.voicepad.engine.Npu
 import com.voicepad.app.transmit.AutoSend
 import com.voicepad.app.transmit.KeyboardHost
 import com.voicepad.app.transmit.KeyboardSend
@@ -93,10 +99,17 @@ import com.voicepad.app.transmit.createKeyboardSink
 import com.voicepad.app.ui.NoteTapAction
 import com.voicepad.app.ui.SwipeLeftAction
 import com.voicepad.app.ui.ThemeMode
+import com.voicepad.capability.Speed
+import com.voicepad.models.DamagedModelException
+import com.voicepad.models.MobileData
+import com.voicepad.models.MobileDataGate
+import com.voicepad.recorder.AudioRecorder
+import com.voicepad.recorder.AudioSources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -150,6 +163,15 @@ enum class WidgetMode(val label: String) {
 }
 
 /**
+ * How big the floating widget draws: Standard is the small capsule; Large is
+ * wider, with bigger text and more lines, for reading at arm's length.
+ */
+enum class WidgetSize(val label: String) {
+    STANDARD("Standard"),
+    LARGE("Large"),
+}
+
+/**
  * How the microphone captures sound, from close speech to a distant loudspeaker.
  * Room modes record the whole room, even out loudness, and use Whisper turbo.
  */
@@ -157,6 +179,17 @@ enum class CaptureTuning(val label: String, val badge: String, val roomCapture: 
     NEAR_FIELD("Near field", "", false),
     BACKGROUND("Background", "background voices", true),
     SPEAKER_ANNOUNCEMENTS("Speaker announcements", "announcements", true),
+}
+
+/**
+ * The audio source the recorder should open for this tuning: the shared
+ * recorder's [AudioSources] speak the same language, so the choice stays here
+ * with the rest of the policy.
+ */
+fun CaptureTuning.sourceFor(context: Context): Int = when (this) {
+    CaptureTuning.NEAR_FIELD -> AudioSources.NEAR_FIELD
+    CaptureTuning.BACKGROUND -> AudioSources.roomSound(context)
+    CaptureTuning.SPEAKER_ANNOUNCEMENTS -> AudioSources.SPEAKER
 }
 
 class RecordingController(
@@ -232,6 +265,19 @@ class RecordingController(
         val liveEditIsNew: Boolean = false,
         /** The microphone is closed for now (from the live editor); the recording carries on when it reopens. */
         val micPaused: Boolean = false,
+        /**
+         * Something else has the microphone — a call, another recorder, the system mute — with the
+         * reason in words fit for the screen. Null while the microphone is ours. The recorder never
+         * stops or pauses over it; the app only says so (see [RecordingController]'s onMicBusyChanged).
+         */
+        val micBusyReason: String? = null,
+        /**
+         * The step-down question on the bar while the model can't keep up: *"Can't keep up — switch
+         * to X?"*, with the download it would cost in the same sentence. The app changes nothing
+         * until the user taps Switch (see [RecordingController.acceptStepDown]); a decline takes
+         * the question away and keeps the model.
+         */
+        val stepDownOffer: StepDownOffer? = null,
         val engineStatus: EngineStatus = EngineStatus.Idle,
         val engineChoice: EngineChoice = EngineChoice.PARAKEET_V3,
         /** Background voices (announcements, TV): room microphone, louder speech, Whisper turbo. */
@@ -276,6 +322,8 @@ class RecordingController(
         val widgetMode: WidgetMode = WidgetMode.OFF,
         /** The widget annotates Chinese characters with inline pinyin, e.g. 汉hàn. */
         val widgetPinyin: Boolean = true,
+        /** How big the floating widget draws (see [WidgetSize]). */
+        val widgetSize: WidgetSize = WidgetSize.STANDARD,
         /** Hold the detected language for the whole sentence (Auto models). */
         val stableLanguage: Boolean = true,
         /**
@@ -331,7 +379,7 @@ class RecordingController(
         val keyboardSupport: KeyboardSupport = KeyboardSupport.UNKNOWN,
         val transmitError: String? = null,
         /** What to do about model downloads on mobile data. */
-        val cellularDownloads: CellularDownloads = CellularDownloads.ASK,
+        val cellularDownloads: MobileData = MobileData.ASK,
         /** What this phone can carry (see [CapabilityDetector]); the user may override it. */
         val capabilityTier: CapabilityTier = CapabilityTier.FULL,
         /** What the hardware check said, shown next to an override. */
@@ -343,6 +391,8 @@ class RecordingController(
         val rewriteEnabled: Boolean = false,
         /** Whether task extraction reads every finished note, not just pinned ones. */
         val scanAllNotes: Boolean = false,
+        /** What the task reader is doing right now, for the pinned screen's activity view. */
+        val taskScan: com.voicepad.app.tasks.TaskScanState = com.voicepad.app.tasks.TaskScanState(),
         val llmStatus: LlmStatus = LlmStatus.Idle,
         val llmChoice: LlmChoice = LlmChoice.LFM2_5_1_2B,
         /** Instruction the LLM follows before typing (a preset or the user's own). */
@@ -420,6 +470,11 @@ class RecordingController(
         private const val TICK_MS = 1200L
         /** How often the "behind" notice is refreshed; independent of model calls. */
         private const val BACKLOG_TICK_MS = 500L
+        /**
+         * Shortest call that gets timed for the speed verdict. Below about a second the call's
+         * fixed cost dominates its audio, so a two-word utterance would read as a slow phone.
+         */
+        private const val MIN_TIMED_AUDIO_MS = 1_000L
         /** No new audio for this long while recording means capture has stalled. */
         private const val NO_AUDIO_RESTART_MS = 15_000L
         const val MAX_AUTO_ATTEMPTS = 3
@@ -436,6 +491,12 @@ class RecordingController(
         /** A note longer than this is not rewritten: a small model would lose its thread. */
         private const val MAX_NOTE_REWRITE_CHARS = 4000
         /**
+         * How long a model loaded for a rewrite the user asked for stays: long enough to ask
+         * again without loading it twice, short enough that it is gone while they do something
+         * else. The pinned page keeps it regardless (see [Residency]).
+         */
+        private const val LLM_IDLE_MS = 60_000L
+        /**
          * Most robust to distant, noisy speech: in testing with echo and
          * background noise it made 10% word errors where Parakeet made 41%.
          */
@@ -445,22 +506,49 @@ class RecordingController(
         private const val CONFIRM_TIMEOUT_MS = 5_000L
         /** How often the gate re-checks the mic and the transcript. */
         private const val CONFIRM_POLL_MS = 200L
+
+        /** Whether the note model may use the NPU; off only if the user said so after a crash. */
+        private const val LLM_NPU_KEY = "llmNpu"
+
+        /** How long the note model waits for the NPU slot before settling for the CPU. */
+        private const val SLOT_WAIT_MS = 3_000L
+
+        /** The LLM the user picked, or the default. */
+        fun savedLlmChoice(context: Context): LlmChoice =
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("llmChoice", null)
+                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B
     }
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val detectedTier = CapabilityDetector.detect(context)
 
     /** Holds big downloads back on mobile data; MainActivity shows its question. */
-    val downloads = DownloadGate(context) { _state.value.cellularDownloads }
+    val downloads = MobileDataGate(context) { _state.value.cellularDownloads }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val recorder = AudioRecorder()
+    private val recorder = AudioRecorder(context)
+    private val modelDownloads = ModelDownloads.get(context)
     private val models = ModelManager(context)
     /** Qwen3-ASR re-transcribing each finished note before it's copied (Settings > Final pass). */
-    val finalPass = FinalPass(context, models, scope).also { pass ->
+    val finalPass = FinalPass(context, models, scope, downloads::clear).also { pass ->
         // Which model the user's corrections side with, for the final-pass log.
         store.onUserRevision = { note -> scope.launch(Dispatchers.IO) { pass.log.userCorrected(note) } }
     }
     private val engineMutex = Mutex()
+    /**
+     * The speed verdict for the model in use: three finished turns averaging over 1.5× real
+     * time is a phone that can't keep up (see [noteSpeechSpeed]). Cleared whenever the model
+     * changes, so one model's slowness never steps down another.
+     */
+    private val rtfWindow = RtfWindow()
+
+    /**
+     * The step-down question the user has not answered yet (see [offerStepDown]).
+     *
+     * A slow phone is asked about, not acted on: this holds the question in front of the user and
+     * changes nothing by itself. [acceptStepDown] is the only path that switches models — and the
+     * only one that can start the lighter model's download.
+     */
+    private val stepDownPrompt = StepDownPrompt()
     private val inputs = AudioInputs(context)
     private val keyboard = createKeyboardSink(context)
     private val llmModels = LlmModelManager(context)
@@ -487,6 +575,8 @@ class RecordingController(
                 ?.let { runCatching { WidgetMode.valueOf(it) }.getOrNull() }
                 ?: if (prefs.getBoolean("shizukuTyping", false)) WidgetMode.ALWAYS else WidgetMode.OFF,
             widgetPinyin = prefs.getBoolean("widgetPinyin", true),
+            widgetSize = prefs.getString("widgetSize", null)
+                ?.let { runCatching { WidgetSize.valueOf(it) }.getOrNull() } ?: WidgetSize.STANDARD,
             spokenLanguage = runCatching {
                 SpokenLanguage.valueOf(prefs.getString("spokenLanguage", null) ?: SpokenLanguage.AUTO.name)
             }.getOrDefault(SpokenLanguage.AUTO),
@@ -522,14 +612,13 @@ class RecordingController(
             selectedInputKey = prefs.getString("inputDevice", null),
             detectedTier = detectedTier,
             cellularDownloads = prefs.getString("cellularDownloads", null)
-                ?.let { runCatching { CellularDownloads.valueOf(it) }.getOrNull() } ?: CellularDownloads.ASK,
+                ?.let { runCatching { MobileData.valueOf(it) }.getOrNull() } ?: MobileData.ASK,
             capabilityTier = prefs.getString("capabilityTier", null)
                 ?.let { runCatching { CapabilityTier.valueOf(it) }.getOrNull() } ?: detectedTier,
             llmEnabled = prefs.getBoolean("llmEnabled", false),
             rewriteEnabled = prefs.getBoolean("rewriteEnabled", false),
             scanAllNotes = prefs.getBoolean("scanAllNotes", false),
-            llmChoice = prefs.getString("llmChoice", null)
-                ?.let { runCatching { LlmChoice.valueOf(it) }.getOrNull() } ?: LlmChoice.LFM2_5_1_2B,
+            llmChoice = savedLlmChoice(context),
             typePrompt = prefs.getString("typePrompt", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
                 ?: LlmPrompt.DICTATION.instruction,
             typePrompt2 = prefs.getString("typePrompt2", null)?.takeIf { it.isNotBlank() }?.let(LlmPrompt::migrate)
@@ -613,6 +702,15 @@ class RecordingController(
     @Volatile private var commitSendTyping = false
     private val llmMutex = Mutex()
 
+    /**
+     * Where the note model may be hot: the pinned page, with the app in front of the user.
+     * Both are set from the UI and the activity, and [reconcileResidency] does the rest.
+     */
+    @Volatile private var pinnedPageVisible = false
+    @Volatile private var appInFront = true
+    /** Lets an on-demand load go once the rewrite the user asked for has been idle a while. */
+    private var llmIdleJob: Job? = null
+
     // Vocal confirmation gate (see armConfirmation): hum → send, silence → nothing.
     private var confirmJob: Job? = null
     private val humDetector = HumDetector()
@@ -622,6 +720,8 @@ class RecordingController(
     private var humFeedUpTo = 0
     /** Recording position when the confirm gate armed; its audio is discarded on resolve. */
     private var confirmArmPos = 0
+    /** The note the confirm gate is holding, so a tap can send it (see [confirmByTap]). */
+    private var confirmNoteId: String? = null
     /** Hears a hum while recording, to snip the note early (see [maybeSnipOnHum]). */
     private val liveHumDetector = HumDetector()
     private var liveHumCarry = ShortArray(0)
@@ -725,6 +825,12 @@ class RecordingController(
         recorder.onRoutingChanged = {
             _state.update { it.copy(activeInputName = recorder.routedDeviceName) }
         }
+        // Another app has taken the microphone, or the system muted it. The recorder keeps
+        // recording (our audio just goes quiet); saying why is all this app does about it.
+        recorder.onMicBusyChanged = { busy, reason ->
+            DebugLog.w(TAG, "mic busy=$busy: ${reason ?: "clear"}")
+            _state.update { it.copy(micBusyReason = if (busy) reason else null) }
+        }
 
         // Only offer "type as keyboard" where the Bluetooth stack has the keyboard role.
         _state.update { it.copy(keyboardSupport = quickKeyboardSupport(context)) }
@@ -783,7 +889,12 @@ class RecordingController(
     // region Engine
 
     fun setEngineChoice(choice: EngineChoice) {
+        // A model the user picked by hand gets measured from scratch: the speed verdict that
+        // stepped the last one down says nothing about this one.
+        rtfWindow.reset()
         if (choice == _state.value.engineChoice) return
+        // A question about the model we are leaving is moot.
+        forgetStepDown()
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         // While background voices is on, Whisper turbo stays in use.
@@ -808,10 +919,12 @@ class RecordingController(
      */
     fun setCaptureTuning(tuning: CaptureTuning) {
         if (tuning == _state.value.captureTuning) return
+        // Room modes force another model: a question about the near-field one is moot.
+        forgetStepDown()
         prefs.edit { putString("captureTuning", tuning.name) }
         _state.update { it.copy(captureTuning = tuning) }
         if (_state.value.isRecording) {
-            recorder.switchSource(AudioRecorder.sourceFor(context, tuning))
+            recorder.switchSource(tuning.sourceFor(context))
             session?.let { s -> if (tuning.roomCapture) store.update(s.noteId) { it.copy(backgroundVoices = true) } }
         }
         loadEngine()
@@ -822,6 +935,8 @@ class RecordingController(
      * tuning; room modes force Whisper turbo.
      */
     fun selectModel(choice: EngineChoice) {
+        rtfWindow.reset()
+        forgetStepDown()
         prefs.edit { putString("engine", choice.name) }
         _state.update { it.copy(engineChoice = choice) }
         loadEngine()
@@ -947,18 +1062,20 @@ class RecordingController(
         preloadJob = scope.launch {
             val failures = mutableListOf<String>()
             var done = 0
-            for (choice in targets) {
-                _state.update { it.copy(preload = PreloadStatus.Running(done.toDouble() / targets.size, choice.displayName)) }
-                try {
-                    models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
-                        _state.update { it.copy(preload = PreloadStatus.Running((done + p) / targets.size, choice.displayName)) }
+            modelDownloads.together("Speech models") { together ->
+                for (choice in targets) {
+                    _state.update { it.copy(preload = PreloadStatus.Running(done.toDouble() / targets.size, choice.displayName)) }
+                    try {
+                        models.install(choice, { together.clear { downloads.clear(it.displayName, it.sizeMb) } }) { p ->
+                            _state.update { it.copy(preload = PreloadStatus.Running((done + p) / targets.size, choice.displayName)) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        failures += "${choice.displayName}: ${e.message ?: e}"
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failures += "${choice.displayName}: ${e.message ?: e}"
+                    done++
                 }
-                done++
             }
             refreshInstalled()
             prefs.edit { putBoolean("setupOffered", true) }
@@ -977,31 +1094,36 @@ class RecordingController(
         if (_state.value.showSetup) return
         val choice = _state.value.activeEngine
         // A large model closed the app last time and the user hasn't answered yet: don't load it unasked.
-        if (CrashGuard.Risky.HEAVY_ASR in CrashGuard.crashedDuring && CapabilityDetector.lighterEngine(choice) != null) {
+        if (CrashGuard.Risky.HEAVY_ASR in CrashGuard.crashedDuring && CapabilityDetector.hasLighterRung(choice)) {
             setStatus(EngineStatus.Failed("Held back: the app closed while transcribing with this model last time."))
             return
         }
         loadJob?.cancel()
         loadJob = scope.launch {
             val old = engineMutex.withLock { engine.also { engine = null } }
-            old?.release()
+            // Freeing a model can take a while; never on the main thread.
+            if (old != null) releaseOffMain(old::release)
             val downloading = !models.isInstalled(choice)
             setStatus(EngineStatus.Loading(0.0, downloading))
+            var installed = false
             try {
                 models.install(choice, { downloads.clear(it.displayName, it.sizeMb) }) { p ->
                     scope.launch { if (_state.value.activeEngine == choice) setStatus(EngineStatus.Loading(p, true)) }
                 }
+                installed = true
                 setStatus(EngineStatus.Loading(1.0, false))
                 val loaded = withContext(Dispatchers.Default) { createEngine(choice) }
                 engineMutex.withLock { engine = loaded }
                 setStatus(EngineStatus.Ready)
                 refreshInstalled()
                 processQueue()
+                // The page may have changed while this loaded: the models follow the user.
+                reconcileResidency()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // A broken download should not stick around.
-                models.discard(choice)
+                // A model that won't load should not stick around; a broken-off download continues next time.
+                if (installed) models.discard(choice)
                 setStatus(EngineStatus.Failed(e.message ?: e.toString()))
             }
         }
@@ -1050,31 +1172,129 @@ class RecordingController(
         languageHint: String? = null,
         preview: Boolean = false,
         normalize: Boolean = _state.value.captureTuning.roomCapture,
-    ): Transcript = engineMutex.withLock {
-        val current = engine ?: throw IllegalStateException("The model isn't loaded.")
-        withContext(Dispatchers.Default) {
-            val started = android.os.SystemClock.elapsedRealtime()
-            val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
-            lastModelCall = ModelCall(
-                engine = result.engine,
-                language = result.language,
-                audioSeconds = samples.size.toDouble() / AudioRecorder.SAMPLE_RATE,
-                millis = android.os.SystemClock.elapsedRealtime() - started,
-                preview = preview,
-                at = System.currentTimeMillis(),
-            )
-            // A decoder loop is cut here, before it reaches a note, a translation or
-            // a typed-out word; the audio is measured, not guessed, from the samples
-            // this call actually saw.
-            val text = TranscriptGuard.clean(result.text, samples.size.toDouble() / AudioRecorder.SAMPLE_RATE)
-            if (text != result.text) {
-                val seconds = samples.size / AudioRecorder.SAMPLE_RATE
-                DebugLog.i(TAG, "transcript guard: ${result.text.length} chars -> ${text.length} for ${seconds}s of audio")
+    ): Transcript {
+        var tooSlow: EngineChoice? = null
+        val transcript = engineMutex.withLock {
+            val current = engine ?: throw IllegalStateException("The model isn't loaded.")
+            withContext(Dispatchers.Default) {
+                val started = android.os.SystemClock.elapsedRealtime()
+                val result = current.transcribe(if (normalize) AudioLevel.normalize(samples) else samples, languageHint, preview)
+                val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                lastModelCall = ModelCall(
+                    engine = result.engine,
+                    language = result.language,
+                    audioSeconds = samples.size.toDouble() / AudioRecorder.SAMPLE_RATE,
+                    millis = elapsed,
+                    preview = preview,
+                    at = System.currentTimeMillis(),
+                )
+                // Is this model keeping up? (A preview pass is not a finished turn, so it isn't timed.)
+                if (!preview) tooSlow = noteSpeechSpeed(samples.size, elapsed)
+                // A decoder loop is cut here, before it reaches a note, a translation or
+                // a typed-out word; the audio is measured, not guessed, from the samples
+                // this call actually saw.
+                val text = TranscriptGuard.clean(result.text, samples.size.toDouble() / AudioRecorder.SAMPLE_RATE)
+                if (text != result.text) {
+                    val seconds = samples.size / AudioRecorder.SAMPLE_RATE
+                    DebugLog.i(TAG, "transcript guard: ${result.text.length} chars -> ${text.length} for ${seconds}s of audio")
+                }
+                // The user's dictionary words, spelled their way.
+                result.copy(text = vocabulary.correct(text))
             }
-            // The user's dictionary words, spelled their way.
-            result.copy(text = vocabulary.correct(text))
         }
+        // Outside the model lock: the question the UI shows is state, and answering it reloads
+        // the engine, which wants that lock.
+        tooSlow?.let(::offerStepDown)
+        return transcript
     }
+
+    /**
+     * Feeds one finished call's real-time factor to the running model's window (the rule is the
+     * shared [Speed.tooSlow]: the last three turns averaging over 1.5× real time). Returns the
+     * model to ask the user about when the phone is too slow for it, else null.
+     *
+     * Only calls that took at least [MIN_TIMED_AUDIO_MS] of audio count: below that, the call's
+     * fixed overhead dominates and a three-word utterance would look slow on any phone.
+     */
+    private fun noteSpeechSpeed(sampleCount: Int, elapsedMs: Long): EngineChoice? {
+        val audioMs = sampleCount * 1000L / AudioRecorder.SAMPLE_RATE
+        if (audioMs < MIN_TIMED_AUDIO_MS) return null
+        val s = _state.value
+        // Background voices and conversation mode load a model for the situation, not for the
+        // setting: stepping the setting down would not change what is running, so don't pretend.
+        val engine = s.activeEngine
+        if (engine != s.engineChoice) return null
+        val rtf = Speed.realTimeFactor(audioMs, elapsedMs)
+        if (!rtfWindow.record(engine, rtf)) return null
+        DebugLog.i(TAG, "$engine took ${elapsedMs}ms for ${audioMs}ms of audio (${"%.2f".format(rtf)}× real time)")
+        return engine
+    }
+
+    /**
+     * Asks whether to step [from] down a rung because it can't keep up — and says what saying yes
+     * costs, download included.
+     *
+     * Nothing switches here: the question goes on the bar and waits for the user, and
+     * [acceptStepDown] is the only path that changes the model (and the only one that can start the
+     * lighter model's download, still behind the mobile-data question). Asking costs the user
+     * nothing, so the app never spends their data or their model choice on its own guess.
+     *
+     * When nothing lighter still understands what the user speaks, there is no question to ask: the
+     * backlog notice ("N s behind") is already saying the phone is behind, and a step down that
+     * transcribes French as English would be a worse answer than being slow.
+     */
+    private fun offerStepDown(from: EngineChoice) {
+        val languages = spokenLanguages()
+        val offer = CapabilityDetector.stepDownOffer(from, languages, models::isInstalled)
+        if (offer == null) {
+            DebugLog.i(TAG, "$from is too slow, but nothing lighter keeps $languages — keeping it")
+            return
+        }
+        // Asked once per model: the answer, or a question still on screen, is not repeated.
+        if (!stepDownPrompt.ask(offer)) return
+        // State is safe to update from this coroutine: the bar collects it on the main thread.
+        _state.update { it.copy(stepDownOffer = offer) }
+        DebugLog.i(TAG, "$from can't keep up — asking to switch to ${offer.to} (downloads=${offer.downloads})")
+    }
+
+    /** The user said yes: step down now, with the same Lite lock the crash downgrade leaves behind. */
+    fun acceptStepDown() {
+        val offer = stepDownPrompt.accept() ?: return
+        _state.update { it.copy(stepDownOffer = null) }
+        // A question about a model that is no longer running: nothing to do.
+        if (offer.from != _state.value.engineChoice) return
+        // The model change persists on its own; Lite mode keeps the heavy ones from being
+        // suggested again, which is the same lock the crash downgrade leaves behind. Loading the
+        // lighter model downloads it if it isn't here yet, which the prompt already said.
+        setCapabilityTier(CapabilityTier.LITE)
+        setEngineChoice(offer.to)
+        toast(CapabilityDetector.switchNotice(offer.from, offer.to), long = true)
+    }
+
+    /** The user said no: the model stays, the question goes away, and it is not asked again. */
+    fun declineStepDown() {
+        val offer = stepDownPrompt.offer ?: return
+        stepDownPrompt.decline()
+        _state.update { it.copy(stepDownOffer = null) }
+        DebugLog.i(TAG, "step down declined — keeping $offer.from")
+    }
+
+    /** Whatever was being asked is about a model that is no longer the one in use. */
+    private fun forgetStepDown() {
+        stepDownPrompt.reset()
+        hideStepDown()
+    }
+
+    /** Takes the question off the bar, keeping the answer it got (the user is not asked again). */
+    private fun hideStepDown() {
+        if (_state.value.stepDownOffer != null) _state.update { it.copy(stepDownOffer = null) }
+    }
+
+    /** The languages a step down has to keep: the pinned one, plus what this note has heard. */
+    private fun spokenLanguages(): Set<String> = CapabilityDetector.spokenLanguages(
+        pinned = _state.value.spokenLanguage.code,
+        heard = session?.languages.orEmpty() + listOfNotNull(lastModelCall?.language),
+    )
 
     // endregion
 
@@ -1096,7 +1316,10 @@ class RecordingController(
         processTranslations()
         extractionTried.clear()
         processExtractions()
-        if (engine == null && loadJob?.isActive != true) loadEngine() else processQueue()
+        // The models follow where the user is: the speech model in the app, the note model on
+        // the pinned page (see [Residency]). Notes waiting for transcription go when it's ready.
+        reconcileResidency()
+        if (engine != null) processQueue()
         finalPass.prepare()
     }
 
@@ -1112,11 +1335,15 @@ class RecordingController(
             return
         }
         cancelConfirmation()
+        // The speech model steps aside while the pinned page is open (see [Residency]); capture
+        // gets it back before the first words are read, so a recording started there still
+        // has live text.
+        if (engine == null && loadJob?.isActive != true) loadEngine()
         val fileName = "${UUID.randomUUID()}.wav"
         try {
             // A chosen mic that isn't connected falls back to the phone's default.
             val preferred = inputs.beginRecording(s.selectedInputKey)
-            recorder.start(File(store.recordingsDir, fileName), preferred, AudioRecorder.sourceFor(context, s.captureTuning))
+            recorder.start(File(store.recordingsDir, fileName), preferred, s.captureTuning.sourceFor(context))
         } catch (e: Throwable) {
             inputs.endRecording()
             showError(e.message ?: "Could not start recording.")
@@ -1161,13 +1388,17 @@ class RecordingController(
                 delay(TICK_MS)
                 val current = session ?: continue
                 when {
-                    // Live text was given up for this note: keep its memory bounded.
-                    current.recordOnly -> freeCommittedAudio()
+                    // Live text was given up for this note; its audio goes to disk only.
+                    current.recordOnly -> Unit
                     engineReady -> processLive(current)
                     else -> feedDetector(current, recorder.sampleCount, final = false)
                 }
+                // Again after [processLive]: a short note may only now have its first words.
+                considerEarlyPass(current)
                 maybeAutoSplit(current)
                 maybeSnipOnHum()
+                // Not only after a commit: in a long silence there is none, and memory would grow.
+                freeCommittedAudio()
             }
         }
     }
@@ -1383,6 +1614,12 @@ class RecordingController(
             showError(e.message ?: "The microphone couldn't start again.")
             return
         }
+        // The recorder stays paused when the microphone can't be reopened (the library reports
+        // it rather than throwing), so don't show a live microphone that isn't one.
+        if (!paused && recorder.isPaused) {
+            showError(recorder.captureError ?: "The microphone couldn't start again.")
+            return
+        }
         _state.update { it.copy(micPaused = paused) }
         DebugLog.i(TAG, if (paused) "mic paused for editing" else "mic resumed")
     }
@@ -1421,6 +1658,13 @@ class RecordingController(
             recorder.switchFile(File(store.recordingsDir, fileName))
         } catch (e: Throwable) {
             showError("Couldn't split: ${e.message}")
+            return
+        }
+        // The recorder reports a file it couldn't open instead of throwing (capture carries on in
+        // memory then). A note pointing at a file that doesn't exist loses the rest of the audio,
+        // so stop the split here and say why.
+        recorder.writeError?.let { error ->
+            showError("Couldn't split: $error")
             return
         }
         old.end = at
@@ -1494,6 +1738,7 @@ class RecordingController(
         }
         heldNotes -= noteId
         deferredSends -= noteId
+        finalPass.dropEarly(noteId)
         store.delete(noteId)
         DebugLog.i(TAG, "discarded the note the New note action began")
     }
@@ -1545,7 +1790,7 @@ class RecordingController(
                 }
             }
             // The final pass's text, when it's better, replaces the live one before it's copied.
-            if (error == null && s.speakers == null) applyFinalPass(noteId, text, duration)
+            if (error == null && s.speakers == null) applyFinalPass(noteId, text, duration, s.lastVoiceAt)
             // Every finished part is copied: after Stop, a manual split or an auto-split.
             if (error == null) finishOrConfirm(noteId, sendNow = s.snipConfirmed)
             // The words that just left the live view keep their rewrite on the note.
@@ -1553,6 +1798,7 @@ class RecordingController(
             dropAudioIfImmediate(noteId)
         } finally {
             s.detector?.release()
+            finalPass.dropEarly(noteId)
             unmarkFinishing(s)
             processQueue()
         }
@@ -1565,11 +1811,11 @@ class RecordingController(
      * text when the final pass is off, paused, not ready, too slow, or its
      * text looks wrong. Skipped with speaker labels, which it can't produce.
      */
-    private suspend fun applyFinalPass(noteId: String, live: String, seconds: Double) {
+    private suspend fun applyFinalPass(noteId: String, live: String, seconds: Double, heardUpTo: Int?) {
         if (!finalPass.isActive) return
         val note = store.note(noteId) ?: return
         val file = store.audioFile(note)?.takeIf { it.exists() && it.extension == "wav" } ?: return
-        val outcome = finalPass.polish(noteId, seconds, live, note.revisions.lastOrNull()?.engine) {
+        val outcome = finalPass.polish(noteId, seconds, live, note.revisions.lastOrNull()?.engine, heardUpTo) {
             withContext(Dispatchers.IO) {
                 val samples = WavFile.read(file)
                 if (note.backgroundVoices) AudioLevel.normalize(samples) else samples
@@ -1595,10 +1841,13 @@ class RecordingController(
      * Gives a finished note the model's version of its text, in the background: the
      * note is saved and shown straight away, and the rewrite appears under it when
      * it is ready. Skipped when the note already has one, when rewriting is off,
-     * and for notes too long for a small model to hold.
+     * for notes too long for a small model to hold — and anywhere but the pinned
+     * page, since this is automatic work and the model is hot only there (see
+     * [Residency]). A rewrite the live transcript already made stays on the note.
      */
     private fun rewriteNote(noteId: String) {
         if (!_state.value.llmEnabled || !_state.value.rewriteEnabled) return
+        if (!Residency.allowsAutomaticWork(residencyWhere())) return
         scope.launch {
             val note = store.notes.value.firstOrNull { it.id == noteId } ?: return@launch
             val revision = note.revisions.lastOrNull() ?: return@launch
@@ -1653,6 +1902,8 @@ class RecordingController(
             }
             val vad = s.detector
             feedDetector(s, now, final)
+            // Before the commit, not after: that can take the CPU a second, and the pass runs on the NPU.
+            if (!final) considerEarlyPass(s)
 
             val batchReady = when {
                 final -> true
@@ -1729,6 +1980,9 @@ class RecordingController(
                 found.lastOrNull()?.let { s.lastVoiceAt = maxOf(s.lastVoiceAt ?: 0, it.end) }
                 s.detectedUpTo = now
                 if (vad.inSpeech) s.lastVoiceAt = now else s.quietAt = now
+                s.committedUpTo = Backlog.settledUpTo(
+                    s.committedUpTo, now, idle = !vad.inSpeech && s.pending.isEmpty(), AudioRecorder.SAMPLE_RATE,
+                )
             }
             if (final) s.pending += vad.flush().map { Span(it.start + s.origin, minOf(it.end + s.origin, now)) }
         } else {
@@ -1811,6 +2065,12 @@ class RecordingController(
         _state.update { it.copy(widgetPinyin = enabled) }
     }
 
+    /** Standard or large: the widget redraws at the new size on its next tick. */
+    fun setWidgetSize(size: WidgetSize) {
+        prefs.edit { putString("widgetSize", size.name) }
+        _state.update { it.copy(widgetSize = size) }
+    }
+
     private fun widgetWanted(): Boolean = when (_state.value.widgetMode) {
         WidgetMode.OFF -> false
         WidgetMode.ALWAYS -> true
@@ -1838,6 +2098,7 @@ class RecordingController(
             onStart = ::start,
             onSetSeconds = ::setCustomSilence,
             onToggleBluetooth = ::toggleTypingDestination,
+            onConfirm = ::confirmByTap,
         )
         if (bubbleLevelJob?.isActive == true) return
         var lastTransmit = _state.value.transmitStatus
@@ -1868,6 +2129,7 @@ class RecordingController(
                     text = if (conversing) s.conversationLiveText else s.liveText,
                     translation = if (conversing) s.conversationLiveTranslation else noteTranslation,
                     pinyin = s.widgetPinyin,
+                    large = s.widgetSize == WidgetSize.LARGE,
                     splitWait = autoSplitWait,
                     level = level,
                     splitSeconds = _state.value.customSilenceSeconds ?: _state.value.autoSplit.silenceSeconds ?: 3,
@@ -2015,6 +2277,24 @@ class RecordingController(
         _state.update { it.copy(customSilenceSeconds = clamped, autoSplit = AutoSplit.CUSTOM) }
     }
 
+    /**
+     * At a pause, starts the final pass on the note so far, so its text is ready if
+     * the note ends here; once more is said, stops it. See [FinalPass.early].
+     */
+    private fun considerEarlyPass(s: LiveSession) {
+        if (s !== session || s.recordOnly || s.speakers != null || !_state.value.isRecording) return
+        val heardUpTo = s.lastVoiceAt ?: return // nothing said yet
+        // While it's open in the live editor the note can't end by itself.
+        if (s.detector?.inSpeech != false || s.noteId == _state.value.liveEditNoteId) return finalPass.dropEarly(s.noteId)
+        val end = recorder.sampleCount
+        val live = join(s.committedText, s.tail.text)
+        finalPass.early(s.noteId, heardUpTo, (end - s.origin).toDouble() / AudioRecorder.SAMPLE_RATE, live) {
+            // Only whole notes: some of it may already have left memory (see freeCommittedAudio).
+            recorder.samples(s.origin, end).takeIf { it.size == end - s.origin }
+                ?.let { if (store.note(s.noteId)?.backgroundVoices == true) AudioLevel.normalize(it) else it }
+        }
+    }
+
     /** Splits the note being recorded when the auto-split rule says so. */
     private fun maybeAutoSplit(s: LiveSession) {
         if (s !== session || !_state.value.isRecording) return
@@ -2023,10 +2303,13 @@ class RecordingController(
         if (s.recordOnly) return
         // Never splits a note that's open in the live editor.
         if (s.noteId == _state.value.liveEditNoteId) return
+        // A model call may have just taken seconds: hear what was said meanwhile first, or
+        // that time counts as silence and the note splits mid-sentence.
+        feedDetector(s, recorder.sampleCount, final = false)
         val speaking = s.detector?.inSpeech ?: true
         if (_state.value.autoSplit.shouldSplit(
                 s.origin,
-                recorder.sampleCount,
+                s.detectedUpTo,
                 speaking,
                 s.lastVoiceAt,
                 AudioRecorder.SAMPLE_RATE,
@@ -2044,7 +2327,7 @@ class RecordingController(
      */
     private fun publishBacklog(s: LiveSession) {
         val now = s.end ?: recorder.sampleCount
-        val behind = Backlog.behindSeconds(now, s.pending.firstOrNull()?.start, AudioRecorder.SAMPLE_RATE)
+        val behind = Backlog.behindSeconds(now, s.pending.firstOrNull()?.end, AudioRecorder.SAMPLE_RATE)
         if (behind != _state.value.behindSeconds) _state.update { it.copy(behindSeconds = behind) }
     }
 
@@ -2104,7 +2387,15 @@ class RecordingController(
         // A record-only session keeps no text, so everything captured up to now
         // is free; the others still need what they haven't committed yet.
         val need = (finishing + listOfNotNull(session))
-            .minOfOrNull { if (it.recordOnly) recorder.sampleCount else it.committedUpTo } ?: return
+            .minOfOrNull {
+                when {
+                    it.recordOnly -> recorder.sampleCount
+                    // An early final pass hears the note from its start.
+                    it === session && it.speakers == null &&
+                        finalPass.wantsAudio((recorder.sampleCount - it.origin).toDouble() / AudioRecorder.SAMPLE_RATE) -> it.origin
+                    else -> it.committedUpTo
+                }
+            } ?: return
         recorder.discardBefore(need - PAD)
     }
 
@@ -2231,6 +2522,8 @@ class RecordingController(
         }
         resumeAfterConversation = _state.value.isRecording
         if (_state.value.isRecording) stop()
+        // Conversation mode loads its own model: a step-down question about the note model waits.
+        hideStepDown()
         conversationActive = true
         if (myLanguage != null && theirLanguage != null) fitConversationEngine(myLanguage, theirLanguage)
         // The widget stays up while conversation mode runs (no note is recording).
@@ -2553,7 +2846,7 @@ class RecordingController(
             _state.update { it.copy(speakerModelStatus = if (downloading) "Downloading the voice model…" else "Loading the voice model…") }
             try {
                 var lastPercent = -1
-                val loaded = SpeakerEmbedder.load(context) { p ->
+                val loaded = SpeakerEmbedder.load(context, ::speakerModelDamaged) { p ->
                     val percent = (p * 100).toInt()
                     if (percent != lastPercent) {
                         lastPercent = percent
@@ -2568,8 +2861,31 @@ class RecordingController(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: DamagedModelException) {
+                speakerModelDamaged()
             } catch (e: Throwable) {
                 _state.update { it.copy(speakerModelStatus = "Couldn't load the voice model: ${e.message ?: e}") }
+            }
+        }
+    }
+
+    private var speakerModelWasDamaged = false
+
+    /** Its file is damaged and already deleted: stop using it and download it again, once. */
+    private fun speakerModelDamaged() {
+        scope.launch {
+            speakerJob?.join()
+            val old = speakerEmbedder
+            speakerEmbedder = null
+            if (old != null) launch { speakerMutex.withLock { old.release() } }
+            if (!_state.value.separateSpeakers) return@launch
+            if (speakerModelWasDamaged) {
+                speakerModelWasDamaged = false
+                _state.update { it.copy(speakerModelStatus = "The voice model's file was damaged again. Try again later.") }
+            } else {
+                speakerModelWasDamaged = true
+                toast("The voice model's file was damaged. Downloading it again.", long = true)
+                ensureSpeakerModel()
             }
         }
     }
@@ -2682,6 +2998,133 @@ class RecordingController(
             false
         }
     }
+
+    // region Merge with previous note
+
+    private val mergeMutex = Mutex()
+
+    /** Notes that can't be merged right now: recording, finishing, or being polished. */
+    private fun mergeBusy(): Set<String> = busyIds() + finalPass.state.value.polishing
+
+    /**
+     * "Merge with previous note": joins [noteId] onto the note above it, for when
+     * auto-split cut one thought in two. The text becomes one revision (the old
+     * texts stay in the history), the recordings are joined into one WAV, and the
+     * two notes are kept on the merged one so [undoMerge] can split them back.
+     */
+    fun mergeWithPrevious(noteId: String) {
+        scope.launch {
+            mergeMutex.withLock {
+                val notes = store.notes.value
+                val second = notes.firstOrNull { it.id == noteId } ?: return@withLock
+                val busy = mergeBusy()
+                val first = NoteMerge.previousOf(notes, noteId, skip = listOfNotNull(session?.noteId).toSet())
+                    ?: return@withLock toast("There's no earlier note to merge with.")
+                if (first.id in busy || second.id in busy) {
+                    return@withLock toast("Wait until both notes have their text.")
+                }
+                NoteMerge.blocker(first, second)?.let { return@withLock toast(it) }
+
+                val a = store.audioFile(first)?.takeIf { it.exists() }
+                val b = store.audioFile(second)?.takeIf { it.exists() }
+                val joinedName = "merged-${first.id.take(8)}-${System.currentTimeMillis()}.wav"
+                val joined = if (a != null && b != null) {
+                    try {
+                        withContext(Dispatchers.IO) { joinRecordings(a, b, File(store.recordingsDir, joinedName)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        DebugLog.e(TAG, "mergeWithPrevious: couldn't join audio", e)
+                        File(store.recordingsDir, joinedName).delete()
+                        return@withLock toast("Couldn't join the recordings, so the notes were left as they were.")
+                    }
+                } else null
+                val merged = NoteMerge.merged(
+                    first, second,
+                    audioFileName = if (joined != null) joinedName else (a ?: b)?.name,
+                    joinedAudio = joined != null,
+                    splitAtSample = joined,
+                )
+                // Notes before audio: if saving fails the originals are untouched.
+                store.replace(listOf(first.id, second.id), listOf(merged))
+                if (joined != null) {
+                    a?.delete()
+                    b?.delete()
+                }
+                toast("Merged. Hold the note and choose Undo merge to split it again.")
+            }
+        }
+    }
+
+    /**
+     * Joins two recordings into [out]; returns where the second one starts, in
+     * samples. Compressed (.m4a) recordings are decoded first.
+     */
+    private fun joinRecordings(a: File, b: File, out: File): Int {
+        val temps = mutableListOf<File>()
+        fun asWav(f: File): File =
+            if (f.extension == "wav") f
+            else File(context.cacheDir, "${f.nameWithoutExtension}.merge.wav").also {
+                temps += it
+                AudioArchive.decodeToWav(f, it)
+            }
+        try {
+            return WavFile.concat(listOf(asWav(a), asWav(b)), out).first()
+        } finally {
+            temps.forEach { it.delete() }
+        }
+    }
+
+    fun canUndoMerge(note: Note): Boolean = NoteMerge.canUndo(note)
+
+    /** Splits a merged note back into the two notes it was made from, audio included. */
+    fun undoMerge(noteId: String) {
+        scope.launch {
+            mergeMutex.withLock {
+                val note = store.note(noteId) ?: return@withLock
+                if (!NoteMerge.canUndo(note) || noteId in mergeBusy()) {
+                    return@withLock toast("This merge can't be undone any more.")
+                }
+                val record = note.merge ?: return@withLock
+                var (first, second) = NoteMerge.undone(note)
+                val joined = record.audioFileName?.let { File(store.recordingsDir, it) }?.takeIf {
+                    it.exists() && note.audioFileName == record.audioFileName
+                }
+                val written = mutableListOf<File>()
+                if (joined != null && record.splitAtSample != null) {
+                    // Each half goes back under its old name, as WAV (an .m4a original is re-saved uncompressed).
+                    fun wavName(n: Note) = (n.audioFileName?.substringBeforeLast('.') ?: "split-${n.id.take(8)}") + ".wav"
+                    val nameA = wavName(first)
+                    val nameB = wavName(second)
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val at = record.splitAtSample
+                            WavFile.copyRange(joined, 0, at, File(store.recordingsDir, nameA).also { written += it })
+                            WavFile.copyRange(joined, at, Int.MAX_VALUE, File(store.recordingsDir, nameB).also { written += it })
+                        }
+                    } catch (e: CancellationException) {
+                        written.forEach { it.delete() }
+                        throw e
+                    } catch (e: Throwable) {
+                        DebugLog.e(TAG, "undoMerge: couldn't split audio", e)
+                        written.forEach { it.delete() }
+                        return@withLock toast("Couldn't split the recording, so the note was left merged.")
+                    }
+                    first = first.copy(audioFileName = nameA)
+                    second = second.copy(audioFileName = nameB)
+                } else if (record.audioFileName != null || note.audioFileName == null) {
+                    // The joined recording was deleted since: the notes come back without audio.
+                    first = first.copy(audioFileName = null)
+                    second = second.copy(audioFileName = null)
+                }
+                store.replace(listOf(note.id), listOf(first, second))
+                if (written.isNotEmpty()) joined?.delete()
+                toast("Split back into two notes.")
+            }
+        }
+    }
+
+    // endregion
 
     /** Back to the main list (the audio stays compressed). */
     fun unarchive(id: String) = store.update(id) { it.copy(archived = false, archivedAt = null) }
@@ -3155,6 +3598,7 @@ class RecordingController(
         humCarry = ShortArray(0)
         humFeedUpTo = recorder.sampleCount
         confirmArmPos = recorder.sampleCount
+        confirmNoteId = noteId
         _state.update {
             it.copy(
                 confirmingText = store.note(noteId)?.currentText?.takeIf { t -> t.isNotBlank() },
@@ -3162,11 +3606,12 @@ class RecordingController(
             )
         }
         DebugLog.i(TAG, "vocalConfirm: armed for $noteId")
-        toast("Say \u201cmm hmm\u201d to send")
+        toast("Say \u201cmm hmm\u201d or tap to send")
         confirmJob = scope.launch {
             val deadline = System.currentTimeMillis() + CONFIRM_TIMEOUT_MS
             while (isActive && System.currentTimeMillis() < deadline) {
                                 if (feedHumFromRecorder()) {
+                    confirmNoteId = null
                     clearConfirmingState()
                     discardGateAudio(confirmArmPos)
                     DebugLog.i(TAG, "vocalConfirm: hum heard -> send $noteId")
@@ -3175,16 +3620,34 @@ class RecordingController(
                 }
                 delay(CONFIRM_POLL_MS)
             }
+            confirmNoteId = null
             clearConfirmingState()
             discardGateAudio(confirmArmPos)
             DebugLog.i(TAG, "vocalConfirm: timed out for $noteId (no hum)")
         }
     }
 
+    /**
+     * A tap on the waiting bubble: sends the held note exactly as a hum would.
+     * Does nothing once the gate has resolved (sent, timed out or cancelled).
+     */
+    fun confirmByTap() {
+        val noteId = confirmNoteId ?: return
+        if (confirmJob?.isActive != true) return
+        confirmJob?.cancel()
+        confirmJob = null
+        confirmNoteId = null
+        clearConfirmingState()
+        discardGateAudio(confirmArmPos)
+        DebugLog.i(TAG, "vocalConfirm: tapped -> send $noteId")
+        copyWhenDone(noteId)
+    }
+
     /** Stops the gate without sending or editing. */
     private fun cancelConfirmation() {
         confirmJob?.cancel()
         confirmJob = null
+        confirmNoteId = null
         clearConfirmingState()
     }
 
@@ -3439,12 +3902,112 @@ class RecordingController(
 
     // endregion
 
+    // region Residency: which models sit in memory
+
+    /**
+     * The pinned-notes page opened or closed. It is the one place the note model stays hot:
+     * there it loads and the speech models step aside; leaving releases it and loads them
+     * back, so the next recording starts on a warm model (see [Residency]).
+     */
+    fun setPinnedPageVisible(visible: Boolean) {
+        if (visible == pinnedPageVisible) return
+        pinnedPageVisible = visible
+        // The page being open is itself the reason to stay loaded: an idle release would undo it.
+        if (visible) llmIdleJob?.cancel()
+        reconcileResidency()
+        // Going hot is also when the notes that were waiting for the model get read.
+        if (visible && Residency.allowsAutomaticWork(residencyWhere())) processExtractions()
+    }
+
+    /** The app came to the front, or left it: nothing stays hot behind another app. */
+    fun setAppInFront(front: Boolean) {
+        if (front == appInFront) return
+        appInFront = front
+        reconcileResidency()
+    }
+
+    /** Where the user is, as far as the models are concerned. */
+    private fun residencyWhere() = Residency.Where(
+        pinnedPage = pinnedPageVisible,
+        appInFront = appInFront,
+        llmEnabled = _state.value.llmEnabled,
+        micBusy = _state.value.isRecording || conversationActive,
+    )
+
+    /**
+     * Loads and releases models to match where the user is, and does nothing when they already
+     * match. Idempotent: safe to call from every place that changes what is on screen.
+     */
+    private fun reconcileResidency() {
+        val where = residencyWhere()
+        val loaded = Residency.Loaded(
+            llm = llm != null,
+            llmLoading = llmLoadJob?.isActive == true,
+            speech = engine != null,
+            speechLoading = loadJob?.isActive == true,
+            finalPass = finalPass.state.value.status is FinalPass.Status.Ready,
+            finalPassBusy = finalPass.state.value.polishing.isNotEmpty(),
+        )
+        val move = Residency.move(where, loaded)
+        if (move.nothing) return
+        DebugLog.i(TAG, "residency: pinned=${where.pinnedPage} enabled=${where.llmEnabled} busy=${where.micBusy} $move")
+        if (move.releaseLlm) releaseLlm()
+        if (move.loadLlm) loadLlm()
+        if (move.unloadFinalPass) finalPass.stepAside()
+        if (move.unloadSpeech) unloadSpeechForLlm()
+        if (move.loadSpeech) loadEngine()
+        if (move.loadFinalPass) finalPass.resume()
+    }
+
+    /**
+     * Frees the live speech models while the note model has the memory. Never while the
+     * microphone is busy: a recording keeps its model until it is done with it.
+     *
+     * Notes still waiting for transcription keep waiting: the queue runs only while a model is
+     * ready, so it steps out at its next turn and starts again when the model is back.
+     */
+    private fun unloadSpeechForLlm() {
+        if (_state.value.isRecording || conversationActive) return
+        val job = loadJob
+        loadJob?.cancel()
+        loadJob = null
+        scope.launch {
+            // A load in flight finishes (or gives up) first: whatever it leaves behind is
+            // released below rather than stranded.
+            job?.join()
+            // And a call in flight is waited for: freeing a model under a running decode
+            // crashes natively.
+            val old = engineMutex.withLock { engine.also { engine = null } }
+            setStatus(EngineStatus.Idle)
+            if (old != null) releaseOffMain(old::release)
+        }
+    }
+
+    /**
+     * Nothing keeps an on-demand load: once the rewrite the user asked for has been idle for
+     * [LLM_IDLE_MS], the model goes again — unless the pinned page is open, which asks for it.
+     */
+    private fun llmMayGoIdle() {
+        llmIdleJob?.cancel()
+        llmIdleJob = scope.launch {
+            // A model still loading (a download can take minutes) is not idle: the ask is
+            // answered first, and the model goes a full window after that.
+            while (llmLoadJob?.isActive == true) delay(LLM_IDLE_MS)
+            delay(LLM_IDLE_MS)
+            llmIdleJob = null
+            reconcileResidency()
+        }
+    }
+
+    // endregion
+
     // region LLM transformer
 
     fun setLlmEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("llmEnabled", enabled) }
         _state.update { it.copy(llmEnabled = enabled) }
-        if (enabled) loadLlm() else releaseLlm()
+        // Loads only where it may be hot; off, it goes wherever the user is.
+        reconcileResidency()
         if (enabled) processExtractions()
     }
 
@@ -3479,7 +4042,21 @@ class RecordingController(
         if (choice == _state.value.llmChoice) return
         prefs.edit { putString("llmChoice", choice.name) }
         _state.update { it.copy(llmChoice = choice) }
-        if (_state.value.llmEnabled) loadLlm()
+        // A model in memory is the old one: hot where it may be, gone otherwise.
+        if (Residency.wantsLlm(residencyWhere())) loadLlm()
+        else if (llm != null || llmLoadJob?.isActive == true) releaseLlm()
+    }
+
+    /**
+     * Allows or forbids the phone's NPU for the note model — the crash prompt's answer when the
+     * app closed while it ran there. The backend is chosen at load, so a loaded model is
+     * replaced; the model itself is untouched.
+     */
+    fun setLlmNpu(allowed: Boolean) {
+        if (prefs.getBoolean(LLM_NPU_KEY, true) == allowed) return
+        prefs.edit { putBoolean(LLM_NPU_KEY, allowed) }
+        if (Residency.wantsLlm(residencyWhere())) loadLlm()
+        else if (llm != null || llmLoadJob?.isActive == true) releaseLlm()
     }
 
     /** Uses [instruction] for the LLM rewrite and remembers it if it's the user's own. */
@@ -3513,13 +4090,16 @@ class RecordingController(
         }
     }
 
-    fun setCellularDownloads(policy: CellularDownloads) {
+    fun setCellularDownloads(policy: MobileData) {
         prefs.edit { putString("cellularDownloads", policy.name) }
         _state.update { it.copy(cellularDownloads = policy) }
     }
 
     /** Sets Lite or Full by hand; setting it to what the hardware check found clears the override. */
     fun setCapabilityTier(tier: CapabilityTier) {
+        // Choosing a tier by hand is the way out of a speed step down: the next model gets
+        // measured on its own turns, not on the ones that pushed the last one down.
+        rtfWindow.reset()
         prefs.edit { if (tier == detectedTier) remove("capabilityTier") else putString("capabilityTier", tier.name) }
         _state.update { it.copy(capabilityTier = tier) }
     }
@@ -3527,6 +4107,10 @@ class RecordingController(
     /**
      * After the app died running a large speech model: switch to a lighter one
      * (and to Lite mode, so the heavy ones stop being suggested).
+     *
+     * A lighter model only counts if it still understands what the user speaks; when there is
+     * none, the model stays and Lite mode is the whole change — better a model that might
+     * crash again than one that transcribes in the wrong language.
      */
     fun downgradeSpeechModel() {
         setCapabilityTier(CapabilityTier.LITE)
@@ -3534,15 +4118,22 @@ class RecordingController(
             // Background voices is what forces Whisper Turbo: turning it off is the lighter model.
             setCaptureTuning(CaptureTuning.NEAR_FIELD)
         } else {
-            CapabilityDetector.lighterEngine(_state.value.engineChoice)?.let(::setEngineChoice)
+            CapabilityDetector.lighterEngine(_state.value.engineChoice, spokenLanguages())?.let(::setEngineChoice)
         }
     }
 
-    /** What the crash dialog offers for [downgradeSpeechModel], or null when nothing is lighter. */
+    /**
+     * What the crash dialog offers for [downgradeSpeechModel], or null when nothing is lighter.
+     *
+     * The model named is the one the step down will really pick, languages included; when no
+     * lighter model keeps the language, the offer is Lite mode rather than a switch that would
+     * stop transcribing it.
+     */
     fun lighterSpeechOffer(): String? {
         val s = _state.value
         if (s.captureTuning.roomCapture) return "Turn off background voices"
-        return CapabilityDetector.lighterEngine(s.engineChoice)?.let { "Use ${it.shortName} instead" }
+        CapabilityDetector.lighterEngine(s.engineChoice, spokenLanguages())?.let { return "Use ${it.shortName} instead" }
+        return if (CapabilityDetector.hasLighterRung(s.engineChoice)) "Use Lite mode" else null
     }
 
     /**
@@ -3564,50 +4155,155 @@ class RecordingController(
             // A cancelled load may still be inside native code; let it finish
             // so two models are never loading (and resident) at once.
             previous?.join()
-            llmMutex.withLock { llm?.release(); llm = null }
+            llmMutex.withLock { llm?.let { releaseOffMain(it::release) }; llm = null }
             setLlmStatus(LlmStatus.Loading(0.0, !llmModels.isInstalled(choice)))
             try {
                 llmModels.install(choice, { downloads.clear(choice.displayName, choice.downloadSizeMb) }) { p ->
                     setLlmStatus(LlmStatus.Loading(p, true))
                 }
                 setLlmStatus(LlmStatus.Loading(1.0, false))
-                val engine = withContext(Dispatchers.Default) { createLlmEngine(
-                        llmModels.file(choice),
-                        context.applicationInfo.nativeLibraryDir,
-                        noThinking = choice.noThinking,
-                    ) }
+                // Which backend can take it is decided before the load: the NPU is a different
+                // session and a different set of library calls, and it never falls back on its own.
+                val phone = npuPhone(choice)
+                val onNpu = LlmNpu.plan(choice, phone).onNpu
+                val engine = withContext(Dispatchers.Default) {
+                    modelDownloads.load(choice.model, onDamaged = { llmDamaged(choice) }) {
+                        // An NPU that won't take the model still leaves the note model working:
+                        // the same file loads on the CPU straight after.
+                        if (onNpu) loadLlmOnNpu(choice) ?: run {
+                            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU — loading it on the CPU instead")
+                            cpuLlmEngine(choice)
+                        } else cpuLlmEngine(choice)
+                    }
+                }
                 llmMutex.withLock {
                     if (isActive) {
                         llm = engine
                     } else {
-                        engine.release()
+                        releaseOffMain(engine::release)
                     }
                 }
                 ensureActive()
                 setLlmStatus(LlmStatus.Ready)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: LlamaEngine.ModelLoadException) {
-                // Only throw the download away if it isn't a GGUF file at all;
-                // otherwise Retry would re-download hundreds of MB for nothing.
-                if (!llmModels.looksValid(choice)) llmModels.discard(choice)
-                setLlmStatus(LlmStatus.Failed(e.message ?: e.toString()))
+            } catch (_: DamagedModelException) {
+                llmDamaged(choice)
             } catch (e: Throwable) {
                 setLlmStatus(LlmStatus.Failed(e.message ?: e.toString()))
             }
         }
     }
 
+    /** Models whose file was damaged once since the app started, so a bad server isn't asked forever. */
+    private val llmsDamaged = mutableSetOf<LlmChoice>()
+
+    /**
+     * The note model on the CPU: the portable path, and what an NPU failure falls back to.
+     * Call from a background thread.
+     */
+    private fun cpuLlmEngine(choice: LlmChoice): LlmEngine =
+        createLlmEngine(llmModels.file(choice), context.applicationInfo.nativeLibraryDir, noThinking = choice.noThinking)
+
+    /**
+     * The note model on the Hexagon NPU, or null with everything put back.
+     *
+     * The engine keeps the process-wide [NpuSession] slot for as long as it is loaded (the HTP
+     * holds one session, and the memory is the thing that's exclusive), so the slot is taken
+     * here and every way out of this method that doesn't return an engine frees it first — the
+     * CPU load that follows must not queue behind a leak. Call from a background thread.
+     */
+    private suspend fun loadLlmOnNpu(choice: LlmChoice): LlmEngine? {
+        // Opening the pinned page frees the final pass's model in the same breath, so a slot
+        // that is busy this instant is often free a moment later: wait, don't give up on it.
+        if (!NpuSession.acquire(SLOT_WAIT_MS)) {
+            DebugLog.i(TAG, "the NPU is still in use — ${choice.shortName} loads on the CPU")
+            return null
+        }
+        // The kernel comes out of the engine's assets; it can fail on a phone whose NPU the
+        // probe liked, and that failure is exactly as fatal as a failed load.
+        val kernel = runCatching {
+            CrashGuard.during(CrashGuard.Risky.NPU_LLM) { Npu.unpackKernel(context) }
+        }.getOrElse { e ->
+            DebugLog.w(TAG, "couldn't unpack the NPU kernel for ${choice.shortName}", e)
+            NpuSession.release()
+            return null
+        }
+        return try {
+            createLlmEngine(
+                llmModels.file(choice),
+                context.applicationInfo.nativeLibraryDir,
+                noThinking = choice.noThinking,
+                npuKernelDir = kernel.absolutePath,
+            ).also {
+                DebugLog.i(TAG, "${choice.shortName} loaded on the NPU from ${kernel.absolutePath} (onNpu=${it.onNpu})")
+            }
+        } catch (e: CancellationException) {
+            NpuSession.release()
+            throw e
+        } catch (e: Throwable) {
+            DebugLog.w(TAG, "${choice.shortName} wouldn't load on the NPU (${LlamaModel.lastError().ifBlank { "no reason" }}): ${e.message}")
+            NpuSession.release()
+            null
+        }
+    }
+
+    /**
+     * What the phone can do with the NPU for this model, logged as it is decided. Only looked
+     * at here: [loadLlmOnNpu] taking the slot is what really decides.
+     */
+    private suspend fun npuPhone(choice: LlmChoice): LlmNpu.Phone {
+        // The chip gate is the final pass's, unchanged: the tested list first, so a phone nobody
+        // measured never loads the NPU library, and the arch probe inside the crash mark.
+        val gate = if (choice.runsOnNpu) {
+            withContext(Dispatchers.Default) { runCatching { NpuGate.isSupported(context) }.getOrNull() }
+        } else null
+        val phone = LlmNpu.Phone(
+            npuSupported = gate,
+            allowed = prefs.getBoolean(LLM_NPU_KEY, true),
+            free = NpuSession.isFree,
+        )
+        DebugLog.i(TAG, "note model backend: ${LlmNpu.describe(choice, phone, LlmNpu.plan(choice, phone))}")
+        return phone
+    }
+
+    /** [choice]'s file is damaged and already deleted: stop using the model and download it again, once. */
+    private fun llmDamaged(choice: LlmChoice) {
+        scope.launch {
+            llmLoadJob?.join()
+            // Turned off or switched meanwhile: it downloads again when it's next wanted.
+            if (_state.value.llmChoice != choice || _state.value.llmStatus == LlmStatus.Idle) return@launch
+            interpretationCache.clear()
+            if (llmsDamaged.add(choice)) {
+                toast("${choice.shortName}'s file was damaged. Downloading it again.", long = true)
+                loadLlm(force = true)
+            } else {
+                llmsDamaged -= choice
+                releaseLlm()
+                setLlmStatus(LlmStatus.Failed("The model's file was damaged again. Try again later."))
+            }
+        }
+    }
+
     private fun releaseLlm() {
+        llmIdleJob?.cancel()
+        llmIdleJob = null
         val job = llmLoadJob
         job?.cancel()
         llmLoadJob = null
         setLlmStatus(LlmStatus.Idle)
         scope.launch {
             job?.join()
-            llmMutex.withLock { llm?.release(); llm = null }
+            llmMutex.withLock { llm?.let { releaseOffMain(it::release) }; llm = null }
         }
     }
+
+    /**
+     * Frees a model on a worker thread: unmapping a large one can take long enough
+     * to freeze the screen. Finishes even if the caller is cancelled meanwhile.
+     */
+    private suspend fun releaseOffMain(release: () -> Unit) =
+        withContext(NonCancellable + Dispatchers.Default) { release() }
 
     private fun setLlmStatus(status: LlmStatus) = _state.update { it.copy(llmStatus = status) }
 
@@ -3622,38 +4318,46 @@ class RecordingController(
     /** Starts loading the model if it isn't loaded or loading (for one-off rewrites). */
     fun ensureLlm() {
         if (llm == null && _state.value.llmStatus !is LlmStatus.Loading) loadLlm(force = true)
+        // Loaded for a one-off, not to stay: it is let go once the asking stops.
+        llmMayGoIdle()
     }
 
     /**
-     * The model's rewrite of [text] with [prompt], or null if no model is
-     * loaded or it failed. Cached. Holds [llmMutex] for the whole call so
-     * the engine can't be released underneath it.
+     * The model's rewrite of [text] with [prompt], or null if it failed. Cached. Loads the
+     * model when it isn't loaded — a rewrite the user asked for works wherever they are, and
+     * the model is let go again once they stop asking (see [llmMayGoIdle]). Holds [llmMutex]
+     * for the whole call so the engine can't be released underneath it.
      */
     suspend fun interpret(text: String, prompt: String): String? {
         if (text.isBlank()) return null
         interpretationCache[prompt to text]?.let { return it }
-        val result = llmMutex.withLock {
-            val engine = llm ?: return null
-            try {
-                // The user's dictionary words, so the rewrite spells them their way.
-                val instruction = LlmPrompt.withVocabulary(prompt, dictionaries.activeWords())
-                withContext(Dispatchers.Default) {
-                    val first = engine.transform(text, instruction)
-                    // The worked example came back instead of an edit: ask once more without it.
-                    if (LlmPrompt.isExampleEcho(first)) {
-                        engine.transformStream(text, instruction, withExample = false) { }
-                    } else {
-                        first
-                    }
-                }.takeIf { it.isNotBlank() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-        } ?: return null
-        interpretationCache[prompt to text] = result
-        return result
+        if (awaitLlm() == null) return null
+        try {
+            val result = llmMutex.withLock {
+                val engine = llm ?: return null
+                try {
+                    // The user's dictionary words, so the rewrite spells them their way.
+                    val instruction = LlmPrompt.withVocabulary(prompt, dictionaries.activeWords())
+                    withContext(Dispatchers.Default) {
+                        val first = engine.transform(text, instruction)
+                        // The worked example came back instead of an edit: ask once more without it.
+                        if (LlmPrompt.isExampleEcho(first)) {
+                            engine.transformStream(text, instruction, withExample = false) { }
+                        } else {
+                            first
+                        }
+                    }.takeIf { it.isNotBlank() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            } ?: return null
+            interpretationCache[prompt to text] = result
+            return result
+        } finally {
+            llmMayGoIdle()
+        }
     }
 
     /** The instruction the live rewrite follows. */
@@ -3675,79 +4379,89 @@ class RecordingController(
         // hand finishes, rather than cancelling it and starting over.
         if (rewriteJob?.isActive == true) return
         rewriteJob = scope.launch {
-            while (true) {
-                delay(LIVE_TRANSFORM_DEBOUNCE_MS)
-                // Rewriting was turned off mid-recording: stop where we are.
-                if (!_state.value.rewriteEnabled) return@launch
-                if (awaitLlm() == null) return@launch
-                val instruction = rewriteInstruction()
-                // One quiet pass for each finished utterance that doesn't have one yet.
-                for (segment in s.segments) {
-                    if (segment.rewritten != null || !NoSpeechText.isSubstantive(segment.text)) continue
-                    val made = try {
-                        rewrite(segment.text, instruction)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        DebugLog.w(TAG, "rewrite of a finished utterance failed", e)
-                        return@launch
-                    }
-                    segment.rewritten = made
-                    publishLiveRewrite(s, LiveTransform.Status.DONE)
-                }
-                if (s !== session) return@launch
-                publishLiveRewrite(s)
-                val tail = s.tail
-                if (tail.text.isBlank()) return@launch
-                var first = true
+            try {
+                liveRewrite(s)
+            } finally {
+                // A rewrite is not a reason to keep the model: it goes once the asking stops.
+                llmMayGoIdle()
+            }
+        }
+    }
+
+    /** The loop behind [rewriteLive]: finished utterances first, then the one being spoken. */
+    private suspend fun liveRewrite(s: LiveSession) {
+        while (true) {
+            delay(LIVE_TRANSFORM_DEBOUNCE_MS)
+            // Rewriting was turned off mid-recording: stop where we are.
+            if (!_state.value.rewriteEnabled) return
+            if (awaitLlm() == null) return
+            val instruction = rewriteInstruction()
+            // One quiet pass for each finished utterance that doesn't have one yet.
+            for (segment in s.segments) {
+                if (segment.rewritten != null || !NoSpeechText.isSubstantive(segment.text)) continue
                 val made = try {
-                    rewrite(
-                        tail.text,
-                        instruction,
-                        onChunk = { chunk ->
-                        _state.update { state ->
-                            val running = state.liveTransform
-                                ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
-                            state.copy(
-                                liveTransform = running.copy(
-                                    settled = settledRewrite(s),
-                                    tail = if (first) {
-                                        first = false
-                                        chunk
-                                    } else {
-                                        running.tail + chunk
-                                    },
-                                    status = LiveTransform.Status.WRITING,
-                                ),
-                            )
-                        }
-                        },
-                        onReset = {
-                            // The reply shown was the example, not an edit: start over.
-                            first = true
-                            _state.update { state ->
-                                state.copy(
-                                    liveTransform = (state.liveTransform ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel()))
-                                        .copy(tail = "", status = LiveTransform.Status.WAITING),
-                                )
-                            }
-                        },
-                    )
+                    rewrite(segment.text, instruction)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    DebugLog.w(TAG, "rewrite of the spoken tail failed", e)
-                    return@launch
+                    DebugLog.w(TAG, "rewrite of a finished utterance failed", e)
+                    return
                 }
-                // The words moved on while this was being written: leave it on screen
-                // (still writing) and go round again for the newer ones.
-                if (s.tail === tail) {
-                    tail.rewritten = made
-                    publishLiveRewrite(s, LiveTransform.Status.DONE)
-                    return@launch
-                }
-                if (s !== session) return@launch
+                segment.rewritten = made
+                publishLiveRewrite(s, LiveTransform.Status.DONE)
             }
+            if (s !== session) return
+            publishLiveRewrite(s)
+            val tail = s.tail
+            if (tail.text.isBlank()) return
+            var first = true
+            val made = try {
+                rewrite(
+                    tail.text,
+                    instruction,
+                    onChunk = { chunk ->
+                    _state.update { state ->
+                        val running = state.liveTransform
+                            ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel())
+                        state.copy(
+                            liveTransform = running.copy(
+                                settled = settledRewrite(s),
+                                tail = if (first) {
+                                    first = false
+                                    chunk
+                                } else {
+                                    running.tail + chunk
+                                },
+                                status = LiveTransform.Status.WRITING,
+                            ),
+                        )
+                    }
+                    },
+                    onReset = {
+                        // The reply shown was the example, not an edit: start over.
+                        first = true
+                        _state.update { state ->
+                            state.copy(
+                                liveTransform = (state.liveTransform ?: LiveTransform(settled = settledRewrite(s), label = rewriteLabel()))
+                                    .copy(tail = "", status = LiveTransform.Status.WAITING),
+                            )
+                        }
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DebugLog.w(TAG, "rewrite of the spoken tail failed", e)
+                return
+            }
+            // The words moved on while this was being written: leave it on screen
+            // (still writing) and go round again for the newer ones.
+            if (s.tail === tail) {
+                tail.rewritten = made
+                publishLiveRewrite(s, LiveTransform.Status.DONE)
+                return
+            }
+            if (s !== session) return
         }
     }
 
@@ -3797,30 +4511,111 @@ class RecordingController(
     // Tasks in notes
 
     /**
-     * Reads notes for to-dos, reminders and events, one at a time, when the
-     * on-device model is on: pinned notes always, and with [UiState.scanAllNotes]
-     * on, every finished note. Newest first, and notes that sound like commands
-     * ("remind me to", 提醒) go to the front of the queue (see [TaskSignals]).
-     * Never while recording or in a conversation: the
-     * model and the speech model share the phone's memory, and the microphone
-     * comes first. The next change to the notes (a recording saved) starts it
-     * again.
+     * Reads notes for to-dos, reminders and events, one at a time, and only while the pinned
+     * page is open: that page is where the model is hot and where tasks are shown, and the
+     * backlog scan anywhere else is what made the phone hang (see [Residency]). Pinned notes
+     * always, and with [UiState.scanAllNotes] on, every finished note. Newest first, and notes
+     * that sound like commands ("remind me to", 提醒) go to the front of the queue (see
+     * [TaskSignals]). Never while recording or in a conversation: the model and the speech
+     * model share the phone's memory, and the microphone comes first.
      */
     private fun processExtractions() {
-        if (!_state.value.llmEnabled || extractJob?.isActive == true) return
+        if (!_state.value.llmEnabled) {
+            if (_state.value.taskScan.manual) updateScan { it.copy(manual = false, paused = "The on-device model is off.") }
+            return
+        }
+        if (!Residency.allowsAutomaticWork(residencyWhere())) {
+            // Leaving the page mid-scan stops it; what was read stays read.
+            if (_state.value.taskScan.manual || _state.value.taskScan.running) {
+                updateScan { it.copy(paused = "Paused: reading happens on the pinned page.") }
+            }
+            return
+        }
+        if (extractJob?.isActive == true) return
         extractJob = scope.launch {
-            while (_state.value.llmEnabled && !_state.value.isRecording && !conversationActive) {
-                val next = TaskSignals.nextToScan(
-                    store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, _state.value.scanAllNotes,
-                ) ?: break
+            updateScan { it.copy(paused = null, readThisRun = 0) }
+            while (true) {
+                val s = _state.value
+                val held = when {
+                    !s.llmEnabled -> "The on-device model is off."
+                    !Residency.allowsAutomaticWork(residencyWhere()) -> "Paused: reading happens on the pinned page."
+                    s.isRecording -> "Paused while you record: the microphone comes first."
+                    conversationActive -> "Paused during a conversation: listening comes first."
+                    else -> null
+                }
+                if (held != null) {
+                    // Only worth saying when there's something left to read. Scoring the whole
+                    // corpus walks every cue phrase over every note; keep it off the main thread.
+                    val left = withContext(Dispatchers.Default) {
+                        TaskSignals.nextToScan(store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual) != null
+                    }
+                    updateScan { it.copy(paused = if (left) held else null) }
+                    break
+                }
+                // A manual "scan all" walks the same queue as the automatic reader,
+                // with unpinned notes in it too.
+                val next = withContext(Dispatchers.Default) {
+                    TaskSignals.nextToScan(
+                        store.notes.value, extractionTried, MAX_AUTO_ATTEMPTS, s.scanAllNotes || s.taskScan.manual,
+                    )
+                }
+                if (next == null) {
+                    updateScan { it.copy(manual = false, paused = null) }
+                    break
+                }
+                val reason = TaskSignals.reason(next.currentText)
                 if (TaskSignals.hasCommandPhrase(next.currentText)) {
                     DebugLog.i(TAG, "tasks: prioritized note ${next.id} (${TaskSignals.signalsIn(next.currentText).joinToString()})")
                 }
                 extractionTried += next.id + ":" + next.revisions.lastOrNull()?.id
-                extractTasks(next.id)
+                val title = com.voicepad.app.data.PinBoard.title(next, maxWords = 8)
+                val started = System.currentTimeMillis()
+                updateScan { it.copy(currentNoteId = next.id, currentTitle = title, currentReason = reason, startedAt = started) }
+                try {
+                    extractTasks(next.id)
+                } finally {
+                    val done = store.note(next.id)?.extraction
+                    updateScan {
+                        it.withRead(
+                            com.voicepad.app.tasks.TaskRead(
+                                noteId = next.id,
+                                title = title,
+                                reason = reason,
+                                millis = System.currentTimeMillis() - started,
+                                found = done?.items?.count { t -> !t.dismissed } ?: 0,
+                                failed = done?.status == ExtractionStatus.FAILED,
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
+
+    private fun updateScan(change: (com.voicepad.app.tasks.TaskScanState) -> com.voicepad.app.tasks.TaskScanState) =
+        _state.update { it.copy(taskScan = change(it.taskScan)) }
+
+    /**
+     * Reads every note for tasks once, pinned or not, in the same order the
+     * automatic reader uses: notes that sound like commands first, then ones
+     * with an action or a day in them, then newest first.
+     */
+    fun scanAllNow() {
+        if (!_state.value.llmEnabled) {
+            showError("Turn on the on-device model in Settings to find tasks in notes.")
+            return
+        }
+        // Notes skipped this session (the model failed once) get another go.
+        extractionTried.clear()
+        updateScan { it.copy(manual = true, paused = null) }
+        processExtractions()
+    }
+
+    /**
+     * Stops a manual scan after the note being read now; the automatic reader
+     * carries on with pinned notes (or every note, with the scan-all setting).
+     */
+    fun stopScan() = updateScan { it.copy(manual = false) }
 
     /**
      * Reads [noteId] for tasks now (a card's "Find tasks"), loading the model
@@ -3831,7 +4626,15 @@ class RecordingController(
             showError("Turn on the on-device model in Settings to find tasks in notes.")
             return
         }
-        scope.launch { extractTasks(noteId, force = true) }
+        // A tap is the user asking, wherever they are: the model loads for it, and is let go
+        // once it has been idle (see [llmMayGoIdle]).
+        scope.launch {
+            try {
+                extractTasks(noteId, force = true)
+            } finally {
+                llmMayGoIdle()
+            }
+        }
     }
 
     private suspend fun extractTasks(noteId: String, force: Boolean = false) {
@@ -3911,7 +4714,12 @@ class RecordingController(
         if (awaitLlm() == null) {
             throw IllegalStateException((_state.value.llmStatus as? LlmStatus.Failed)?.message ?: "The model couldn't load.")
         }
-        return rewrite(text, prompt, onChunk, onReset)
+        return try {
+            rewrite(text, prompt, onChunk, onReset)
+        } finally {
+            // Trying a prompt is not a reason to keep the model: it is let go once idle.
+            llmMayGoIdle()
+        }
     }
 
     /** The loaded engine, waiting for the chosen model to load first (null if it can't). */

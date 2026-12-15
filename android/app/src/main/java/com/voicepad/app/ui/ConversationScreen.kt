@@ -61,7 +61,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.voicepad.app.speech.LocalVoice
-import com.voicepad.app.speech.SpeechOutput
+import com.voicepad.speechoutput.SpeechState
+import com.voicepad.speechoutput.VoiceStatus
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -277,7 +278,7 @@ internal enum class Side { MINE, THEIRS }
 
 /** Speaking turns aloud; absent (e.g. in previews, or on the cover screen) the speaker icons are hidden. */
 internal class SpeakActions(
-    val state: SpeechOutput.State,
+    val state: SpeechState<LocalVoice>,
     val onSpeak: (Turn, String) -> Unit,
     val onDismissError: () -> Unit,
 )
@@ -751,7 +752,7 @@ private fun StatusLines(
         LocalSpeak.current?.let { speak ->
             speak.state.error?.let { add { StatusText(it, error = true, action = "OK", onAction = speak.onDismissError) } }
             speak.state.voices.forEach { (voice, status) ->
-                if (status is SpeechOutput.VoiceStatus.Downloading) {
+                if (status is VoiceStatus.Downloading) {
                     add { StatusText("Downloading ${voice.displayName} voice… ${(status.progress * 100).toInt()}% (the phone's voice speaks meanwhile)") }
                 }
             }
@@ -1158,10 +1159,10 @@ private fun SpeechSettings(conversation: ConversationController, settings: Conve
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 4.dp)) {
                 Text("${voice.displayName} · ${voice.sizeLabel}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 when (status) {
-                    SpeechOutput.VoiceStatus.Ready -> Text("Ready", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                    is SpeechOutput.VoiceStatus.Downloading -> Text("${(status.progress * 100).toInt()}%", color = muted, style = MaterialTheme.typography.bodySmall)
+                    VoiceStatus.Ready -> Text("Ready", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                    is VoiceStatus.Downloading -> Text("${(status.progress * 100).toInt()}%", color = muted, style = MaterialTheme.typography.bodySmall)
                     else -> TextButton(onClick = { conversation.speech.download(voice) }) {
-                        Text(if (status is SpeechOutput.VoiceStatus.Failed) "Retry download" else "Download")
+                        Text(if (status is VoiceStatus.Failed) "Retry download" else "Download")
                     }
                 }
             }

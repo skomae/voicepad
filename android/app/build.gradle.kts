@@ -1,4 +1,5 @@
 import java.net.URI
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipFile
@@ -14,17 +15,15 @@ plugins {
 // ---------------------------------------------------------------------------
 // Locally provisioned model cache
 // ---------------------------------------------------------------------------
-// The four artifacts fetched below are far too big for git (250 MB together),
-// and every fresh clone, wiped `app/libs`, or *additional worktree* re-downloads
-// all of them from github.com: minutes of waiting per tree, on endpoints that
-// are simply unreachable from some networks. So each one is kept in a
-// gitignored `models/` directory at the repository root instead — one copy,
-// shared by every worktree. (`git clean -xdf` deletes it too; `git clean -df`
-// spares ignored files.)
+// The artifacts fetched below are far too big for git, and every fresh clone,
+// wiped `app/libs`, or *additional worktree* re-downloads them from github.com:
+// minutes of waiting per tree, on endpoints that are simply unreachable from
+// some networks. So each one is kept in a gitignored `models/` directory at the
+// repository root instead — one copy, shared by every worktree. (`git clean
+// -xdf` deletes it too; `git clean -df` spares ignored files.)
 //
 //   models/build/sherpa-onnx-2.0.3.aar   the sherpa-onnx AAR (50 MB)
 //   models/build/silero_vad.onnx         the Silero VAD model (630 KB)
-//   models/build/llama.cpp-1.0.0/        the llama.cpp source tree (185 MB)
 //   models/build/zh_dict.dat             the built Chinese dictionary (4 MB)
 //
 // Nothing here is committed (see .gitignore) and nothing here is required:
@@ -116,35 +115,131 @@ val downloadSileroVad by tasks.registering {
         modelCache.keep(target, "build/silero_vad.onnx")
     }
 }
-// llama.cpp source for the on-device LLM engine; fetched once and kept out of
-// git (like the sherpa-onnx AAR and Silero VAD above).
-val llamaCppVersion = "1.0.0"
-val llamaCppDir = layout.projectDirectory.dir("cpp/llama.cpp")
+// llama.cpp and the Snapdragon NPU engine, from voicepad-core's releases
+// (https://github.com/skomae/voicepad-core, android/engine). To try a local build, run
+// ./gradlew :engine:assembleRelease there and put the AAR at this path.
+val engineVersion = "0.2.0"
+// The release's SHA-256, from the .sha256 file beside it. Change it together with the version.
+val engineSha256 = "661818d19224a88a4108833eff7d15f06309b29918a1131aede1eec5889623cb"
+val engineAar = layout.projectDirectory.file("libs/voicepad-engine-$engineVersion.aar")
 
-val downloadLlamaCpp by tasks.registering {
-    description = "Downloads the llama.cpp source used by the on-device LLM engine."
-    val marker = llamaCppDir.file(".complete")
-    outputs.file(marker)
-    onlyIf { !marker.asFile.exists() }
+val downloadEngine by tasks.registering {
+    description = "Downloads the shared on-device model library."
+    val target = engineAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
     doLast {
-        if (modelCache.take("build/llama.cpp-$llamaCppVersion", llamaCppDir.asFile)) {
-            if (!marker.asFile.exists()) marker.asFile.writeText(llamaCppVersion)
-            return@doLast
-        }
-        val url = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/v$llamaCppVersion.tar.gz"
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/engine-v$engineVersion/${target.name}"
         logger.lifecycle("Downloading $url")
-        llamaCppDir.asFile.mkdirs()
-        val tmp = File(llamaCppDir.asFile, "llama.cpp.tar.gz")
+        val tmp = File(target.path + ".part")
         URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
-        val tar = ProcessBuilder(
-            "tar", "-xzf", tmp.absolutePath, "-C", llamaCppDir.asFile.absolutePath, "--strip-components=1",
-        ).inheritIO().start()
-        check(tar.waitFor() == 0) { "Extracting llama.cpp failed." }
-        tmp.delete()
-        marker.asFile.writeText(llamaCppVersion)
-        modelCache.keep(llamaCppDir.asFile, "build/llama.cpp-$llamaCppVersion")
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == engineSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $engineSha256." }
+        tmp.renameTo(target)
     }
 }
+// The shared recorder, from voicepad-core's releases (android/recorder): capture,
+// pause/resume, a stalled stream rebuilt, file splitting and mic-contention
+// detection. To try a local build, run ./gradlew :recorder:assembleRelease there.
+val recorderVersion = "0.1.0"
+// The release's SHA-256 (the AAR asset's digest). Change it together with the version.
+val recorderSha256 = "49dafa457bd9484f17612ffa731c669fb7ad58cb57d2f13986d5796e70262660"
+val recorderAar = layout.projectDirectory.file("libs/voicepad-recorder-$recorderVersion.aar")
+
+val downloadRecorder by tasks.registering {
+    description = "Downloads the shared microphone recorder library."
+    val target = recorderAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/recorder-v$recorderVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == recorderSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $recorderSha256." }
+        tmp.renameTo(target)
+    }
+}
+
+// The shared capability library, from voicepad-core's releases (android/capability): the
+// speech-engine ladder (which model reads which languages, which rung is lighter without
+// losing one), the static tier gate, and the real-time-factor / backlog arithmetic.
+// Pure Kotlin, no native code and no manifest permissions. To try a local build, run
+// ./gradlew :capability:assembleRelease there.
+val capabilityVersion = "0.2.0"
+// The release's SHA-256 (the AAR asset's digest). Change it together with the version.
+val capabilitySha256 = "58b30419608a0e0d50d89fafac86eb1b28b3348a42804e4c430e5981b6857203"
+val capabilityAar = layout.projectDirectory.file("libs/voicepad-capability-$capabilityVersion.aar")
+
+val downloadCapability by tasks.registering {
+    description = "Downloads the shared device-capability library."
+    val target = capabilityAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/capability-v$capabilityVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == capabilitySha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $capabilitySha256." }
+        tmp.renameTo(target)
+    }
+}
+
+// The shared speech-output library, from voicepad-core's releases (android/speechoutput):
+// playback of spoken replies (request queue, MediaPlayer, WAV clip cache, phone-TTS fallback,
+// voice-download state machine) with the app's own voices/wording behind its interfaces.
+// To try a local build, run ./gradlew :speechoutput:assembleRelease there.
+val speechoutputVersion = "0.1.0"
+// The release's SHA-256 (the AAR asset's digest). Change it together with the version.
+val speechoutputSha256 = "97180e7e85bced231a75c8a0cbb454c01880b679cca27ca3dc75f162b056a960"
+val speechoutputAar = layout.projectDirectory.file("libs/voicepad-speechoutput-$speechoutputVersion.aar")
+
+val downloadSpeechoutput by tasks.registering {
+    description = "Downloads the shared speech-output library."
+    val target = speechoutputAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/speechoutput-v$speechoutputVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == speechoutputSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $speechoutputSha256." }
+        tmp.renameTo(target)
+    }
+}
+
+// Model downloads that resume, and the check behind a model already in use, from the same
+// releases (android/models there).
+val modelsVersion = "0.2.0"
+val modelsSha256 = "c4358aab20fa85f7d16542a6ed3c714dde37581d6e2c8ac531d31207584ab29b"
+val modelsAar = layout.projectDirectory.file("libs/voicepad-models-$modelsVersion.aar")
+
+val downloadModels by tasks.registering {
+    description = "Downloads the shared model download library."
+    val target = modelsAar.asFile
+    outputs.file(target)
+    onlyIf { !target.exists() }
+    doLast {
+        target.parentFile.mkdirs()
+        val url = "https://github.com/skomae/voicepad-core/releases/download/models-v$modelsVersion/${target.name}"
+        logger.lifecycle("Downloading $url")
+        val tmp = File(target.path + ".part")
+        URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+        val sha = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+        check(sha == modelsSha256) { "${target.name} isn't the expected file: SHA-256 $sha, not $modelsSha256." }
+        tmp.renameTo(target)
+    }
+}
+
 // Chinese–English dictionary for the word breakdown, bundled as an asset so
 // it works offline. Built once from two downloads and kept out of git (like
 // the sherpa-onnx AAR and the Silero VAD model):
@@ -213,7 +308,7 @@ val downloadChineseDictionary by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadLlamaCpp, downloadChineseDictionary) }
+tasks.named("preBuild") { dependsOn(downloadSherpaOnnx, downloadSileroVad, downloadEngine, downloadModels, downloadRecorder, downloadCapability, downloadSpeechoutput, downloadChineseDictionary) }
 
 // A missing or renamed asset silently disables the word breakdown (the sheet says
 // "the Chinese dictionary isn't included in this build"), so check the packaged APK
@@ -246,7 +341,6 @@ val keystorePath: String? = System.getenv("VOICEPAD_KEYSTORE_PATH")
 android {
     namespace = "com.voicepad.app"
     compileSdk = 36
-    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.voicepad.app"
@@ -254,23 +348,6 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("VOICEPAD_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VOICEPAD_VERSION_NAME") ?: "0.1.0"
-
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DBUILD_SHARED_LIBS=ON",
-                    "-DLLAMA_BUILD_APP=OFF",
-                    "-DLLAMA_BUILD_COMMON=ON",
-                    "-DLLAMA_OPENSSL=OFF",
-                    "-DGGML_NATIVE=OFF",
-                    "-DGGML_BACKEND_DL=ON",
-                    "-DGGML_CPU_ALL_VARIANTS=ON",
-                    "-DGGML_LLAMAFILE=OFF",
-                    "-DLLAMA_CPP_DIR=${llamaCppDir.asFile.absolutePath}",
-                )
-            }
-        }
     }
 
     signingConfigs {
@@ -297,6 +374,13 @@ android {
             applicationIdSuffix = ".next"
             resValue("string", "app_name", "VPNext")
         }
+        // Purely for NPU and Vulkan work: VoicePad plus NpuTestActivity (src/nputest), beside
+        // the other two. Keep it installed and update it; ColorOS is slow to accept new apps.
+        create("nputest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".nputest"
+            resValue("string", "app_name", "NPU test")
+        }
         release {
             // Every current phone is arm64; leaving out the emulator ABI halves the APK.
             ndk { abiFilters += listOf("arm64-v8a") }
@@ -317,13 +401,6 @@ android {
         buildConfig = true
     }
 
-    externalNativeBuild {
-        cmake {
-            path("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     packaging {
         // Extract native libraries to nativeLibraryDir: llama.cpp loads its CPU
         // backend variants from there at runtime (GGML_BACKEND_DL), the same
@@ -338,6 +415,11 @@ kotlin {
 
 dependencies {
     implementation(files(sherpaOnnxAar))
+    implementation(files(engineAar))
+    implementation(files(modelsAar))
+    implementation(files(recorderAar))
+    implementation(files(capabilityAar))
+    implementation(files(speechoutputAar))
 
     implementation(platform("androidx.compose:compose-bom:2025.12.01"))
     implementation("androidx.compose.ui:ui")

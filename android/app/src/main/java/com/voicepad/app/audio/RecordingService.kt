@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.voicepad.app.DebugLog
 import com.voicepad.app.MainActivity
 import com.voicepad.app.R
 import com.voicepad.app.CaptureTuning
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
  */
 class RecordingService : Service() {
     companion object {
+        private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "recording_live"
         private const val OLD_CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1
@@ -61,9 +63,14 @@ class RecordingService : Service() {
             ACTION_SPLIT -> controller.split()
         }
         if (!started) {
-            started = true
             createChannel()
-            goForeground(build(controller.state.value))
+            if (!goForeground(build(controller.state.value))) {
+                // Started with startForegroundService(), the service must call startForeground()
+                // or stop; stopping avoids the "did not then call Service.startForeground()" crash.
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            started = true
             watch()
         } else {
             goForeground(build(controller.state.value))
@@ -163,13 +170,28 @@ class RecordingService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun goForeground(notification: android.app.Notification) {
+    /** False when the platform refuses the foreground notification entirely. */
+    private fun goForeground(notification: android.app.Notification): Boolean {
         // The typed call and the MICROPHONE type both need API 30; on Android 10 the
         // untyped call is what the platform expects.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
+            try {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                return true
+            } catch (e: SecurityException) {
+                // Android can refuse a microphone-type FGS when the app is not eligible to
+                // hold the microphone right now (another app has it; our recording is muted).
+                // The recorder and its mic-busy notice live in the controller and keep going;
+                // try the untyped call, and if that is refused too, drop the notification only.
+                DebugLog.w(TAG, "microphone foreground service refused; trying untyped", e)
+            }
+        }
+        return try {
             startForeground(NOTIFICATION_ID, notification)
+            true
+        } catch (e: SecurityException) {
+            DebugLog.w(TAG, "foreground service refused; keeping recording without notification", e)
+            false
         }
     }
 

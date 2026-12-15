@@ -83,6 +83,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
 import com.voicepad.app.data.Note
 import com.voicepad.app.data.NoteStore
 import com.voicepad.app.data.PinBoard
@@ -92,6 +100,10 @@ import com.voicepad.app.data.PinBoard
  * in your own order, with several selected at once to file, copy or unpin.
  * Opening a card shows the full note with every action the main list has
  * ([noteContent] draws it, so the two never drift apart).
+ *
+ * Your pins come first. Below them, apart, are the model's suggestions:
+ * unpinned notes it found open tasks in (with the scan-all setting on). A pin
+ * marks every pinned card and is the one tap to unpin it, with an undo.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -100,12 +112,15 @@ fun PinnedScreen(
     store: NoteStore,
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
-    noteContent: @Composable (Note) -> Unit,
+    /** Draws a note in full; the lambda pins or unpins it with this screen's undo. */
+    noteContent: @Composable (Note, () -> Unit) -> Unit,
     /** To-dos, reminders and events found by the on-device model; null hides them. */
     tasks: TaskActions? = null,
     /** With the scan-all-notes setting on, unpinned notes the model found open
      *  tasks in join the board too. */
     scanAllNotes: Boolean = false,
+    /** The task reader's state and controls; null hides the activity strip. */
+    scan: TaskScanUi? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -122,19 +137,23 @@ fun PinnedScreen(
         var fileIds by remember { mutableStateOf<Set<String>?>(null) }
         var editCollection by remember { mutableStateOf<String?>(null) }
         var sortMenu by remember { mutableStateOf(false) }
+        var activityOpen by remember { mutableStateOf(false) }
 
         val collections = remember(notes) { PinBoard.collections(notes) }
         // A collection whose last note left it is gone: fall back to All.
         LaunchedEffect(collections, collection) {
             if (collection != null && collections.none { it.first == collection }) collection = null
         }
-        val shown = remember(notes, sort, collection, query, scanAllNotes) { PinBoard.pinned(notes, sort, collection, query, scanAllNotes) }
-        // The board's whole candidate list, in your own order: pinned notes,
-        // plus with the scan-all setting the unpinned ones the model found open
-        // tasks in. The "All" chip counts it, the empty state keys off it, and
-        // moving reorders against it — one list so the indices never mismatch.
-        val everyone = remember(notes, scanAllNotes) { PinBoard.pinned(notes, PinBoard.Sort.MINE, includeUnpinnedWithTasks = scanAllNotes) }
+        val pinUndo = rememberPinUndo(store)
+        val board = remember(notes, sort, collection, query, scanAllNotes) { PinBoard.board(notes, sort, collection, query, scanAllNotes) }
+        val shown = board.pinned
+        val suggested = board.suggested
+        // Every pinned note in your own order. The "All" chip counts it, and
+        // moving reorders against it, so the indices never mismatch.
+        // Suggestions are never part of the order: they aren't pinned.
+        val everyone = remember(notes) { PinBoard.pinned(notes, PinBoard.Sort.MINE) }
         val boardCount = everyone.size
+        val anySuggestions = remember(notes, scanAllNotes) { scanAllNotes && PinBoard.board(notes, PinBoard.Sort.MINE, scanAllNotes = true).suggested.isNotEmpty() }
         val selecting = selected.isNotEmpty()
         // Moving only makes sense in your own order, and on the whole list or one collection.
         val canMove = sort == PinBoard.Sort.MINE && query.isBlank()
@@ -158,7 +177,7 @@ fun PinnedScreen(
                         },
                         title = { Text("${selected.size} selected") },
                         actions = {
-                            IconButton(onClick = { selected = shown.map { it.id }.toSet() }) {
+                            IconButton(onClick = { selected = (shown + suggested).map { it.id }.toSet() }) {
                                 Icon(Icons.Default.SelectAll, "Select all")
                             }
                         },
@@ -221,20 +240,36 @@ fun PinnedScreen(
                             Icon(Icons.Default.Folder, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Collections")
                         }
                         TextButton(onClick = {
-                            onCopy(shown.filter { it.id in selected }.joinToString("\n\n") { it.currentText })
+                            onCopy((shown + suggested).filter { it.id in selected }.joinToString("\n\n") { it.currentText })
                             selected = emptySet()
                         }) {
                             Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Copy")
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { store.setPinned(selected, false); selected = emptySet() }) {
-                            Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Unpin")
+                        if (suggested.any { it.id in selected }) {
+                            TextButton(onClick = { pinUndo.pin(notes, selected); selected = emptySet() }) {
+                                Icon(Icons.Default.PushPin, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Pin")
+                            }
+                        }
+                        if (shown.any { it.id in selected }) {
+                            TextButton(onClick = { pinUndo.unpin(notes, selected); selected = emptySet() }) {
+                                Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Unpin")
+                            }
                         }
                     }
                 }
             },
+            snackbarHost = { SnackbarHost(pinUndo.host) },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
+                if (scan != null && !selecting) {
+                    TaskScanStrip(
+                        notes = notes,
+                        scan = scan,
+                        onOpen = { activityOpen = true },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    )
+                }
                 if (collections.isNotEmpty()) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -267,11 +302,11 @@ fun PinnedScreen(
                     }
                 }
                 when {
-                    boardCount == 0 -> EmptyPinned(
+                    boardCount == 0 && !anySuggestions -> EmptyPinned(
                         "Nothing pinned yet",
                         "Pin a note from its menu, or tap its pin, and it lands here. Pinned notes are never cleaned up or archived.",
                     )
-                    shown.isEmpty() -> EmptyPinned("No matches", if (query.isNotBlank()) "No pinned note matches “${query.trim()}”." else "This collection is empty.")
+                    board.isEmpty -> EmptyPinned("No matches", if (query.isNotBlank()) "No pinned note matches “${query.trim()}”." else "This collection is empty.")
                     else -> {
                         val card: @Composable (Note) -> Unit = { note ->
                             PinCard(
@@ -279,8 +314,8 @@ fun PinnedScreen(
                                 selected = note.id in selected,
                                 selecting = selecting,
                                 showCollections = collection == null,
-                                canMoveUp = canMove && note.id != shown.first().id,
-                                canMoveDown = canMove && note.id != shown.last().id,
+                                canMoveUp = canMove && note.pinned && note.id != shown.firstOrNull()?.id,
+                                canMoveDown = canMove && note.pinned && note.id != shown.lastOrNull()?.id,
                                 onClick = {
                                     if (selecting) selected = selected.toggled(note.id) else openId = note.id
                                 },
@@ -289,8 +324,29 @@ fun PinnedScreen(
                                 onFile = { fileIds = setOf(note.id) },
                                 onMove = { move(note.id, it) },
                                 onCopy = { onCopy(note.currentText) },
-                                onUnpin = { store.setPinned(note.id, false) },
+                                onTogglePin = { pinUndo.toggle(notes, note) },
                                 tasks = tasks,
+                            )
+                        }
+                        // Headers only earn their space when there is something to tell apart.
+                        val split = suggested.isNotEmpty()
+                        val pinnedHeader: @Composable () -> Unit = {
+                            SectionHeader(
+                                icon = Icons.Default.PushPin,
+                                title = "Pinned",
+                                count = shown.size,
+                                hint = if (shown.isEmpty()) "Nothing pinned here yet. Pin a suggestion below to keep it." else null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        val suggestedHeader: @Composable () -> Unit = {
+                            SectionHeader(
+                                icon = Icons.Default.AutoAwesome,
+                                title = "Suggested from your notes",
+                                count = suggested.size,
+                                hint = "Open tasks found on your phone in notes you haven't pinned. Tap the pin to keep one.",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                topPadding = if (shown.isEmpty()) 0.dp else 14.dp,
                             )
                         }
                         if (grid) {
@@ -300,19 +356,34 @@ fun PinnedScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalItemSpacing = 10.dp,
                                 modifier = Modifier.fillMaxSize(),
-                            ) { items(shown, key = { it.id }) { card(it) } }
+                            ) {
+                                if (split) item(key = "h-pinned", span = StaggeredGridItemSpan.FullLine) { pinnedHeader() }
+                                items(shown, key = { it.id }) { Box(Modifier.animateItem()) { card(it) } }
+                                if (split) {
+                                    item(key = "h-suggested", span = StaggeredGridItemSpan.FullLine) { Box(Modifier.animateItem()) { suggestedHeader() } }
+                                    items(suggested, key = { it.id }) { Box(Modifier.animateItem()) { card(it) } }
+                                }
+                            }
                         } else {
                             LazyColumn(
                                 contentPadding = PaddingValues(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize(),
-                            ) { items(shown, key = { it.id }) { card(it) } }
+                            ) {
+                                if (split) item(key = "h-pinned") { pinnedHeader() }
+                                items(shown, key = { it.id }) { Box(Modifier.animateItem()) { card(it) } }
+                                if (split) {
+                                    item(key = "h-suggested") { Box(Modifier.animateItem()) { suggestedHeader() } }
+                                    items(suggested, key = { it.id }) { Box(Modifier.animateItem()) { card(it) } }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
+        if (activityOpen && scan != null) TaskActivitySheet(notes, scan) { activityOpen = false }
         openId?.let { id ->
             val note = notes.firstOrNull { it.id == id }
             if (note == null) {
@@ -327,7 +398,7 @@ fun PinnedScreen(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                     )
-                    Box(Modifier.padding(16.dp)) { noteContent(note) }
+                    Box(Modifier.padding(16.dp)) { noteContent(note) { pinUndo.toggle(notes, note) } }
                     Spacer(Modifier.height(24.dp))
                 }
             }
@@ -381,14 +452,27 @@ private fun PinCard(
     onFile: () -> Unit,
     onMove: (Int) -> Unit,
     onCopy: () -> Unit,
-    onUnpin: () -> Unit,
+    onTogglePin: () -> Unit,
     tasks: TaskActions? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    // Pinned cards are solid; a suggestion is a lighter, outlined card, so the
+    // two read apart at a glance even without the section headers.
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainer),
-        border = if (selected) BorderStroke(2.dp, colors.primary) else null,
+        colors = CardDefaults.cardColors(
+            containerColor = when {
+                selected -> colors.secondaryContainer
+                note.pinned -> colors.surfaceContainerHigh
+                else -> colors.surface
+            },
+        ),
+        border = when {
+            selected -> BorderStroke(2.dp, colors.primary)
+            note.pinned -> null
+            else -> BorderStroke(1.dp, colors.outlineVariant)
+        },
         modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         Column(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 12.dp, end = 4.dp)) {
@@ -408,6 +492,19 @@ private fun PinCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(top = 6.dp),
                 )
+                if (!selecting) {
+                    IconButton(
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onTogglePin() },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            if (note.pinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                            if (note.pinned) "Unpin" else "Pin",
+                            tint = if (note.pinned) colors.primary else colors.outline,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 if (!selecting) Box {
                     IconButton(onClick = { menu = true }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.MoreVert, "Note options", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
@@ -423,12 +520,12 @@ private fun PinCard(
                             leadingIcon = { Icon(Icons.Default.Checklist, null) },
                             onClick = { menu = false; tasks.find(note.id) },
                         )
-                        // An unpinned note that joined the board through the
-                        // scan-all setting has nothing to unpin.
-                        if (note.pinned) {
-                            HorizontalDivider()
-                            DropdownMenuItem(text = { Text("Unpin") }, leadingIcon = { Icon(Icons.Default.PushPin, null) }, onClick = { menu = false; onUnpin() })
-                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (note.pinned) "Unpin" else "Pin") },
+                            leadingIcon = { Icon(if (note.pinned) Icons.Outlined.PushPin else Icons.Default.PushPin, null) },
+                            onClick = { menu = false; onTogglePin() },
+                        )
                     }
                 }
             }
@@ -461,6 +558,40 @@ private fun PinCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    icon: ImageVector,
+    title: String,
+    count: Int,
+    hint: String?,
+    tint: Color,
+    topPadding: Dp = 0.dp,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = topPadding, bottom = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+            if (count > 0) {
+                Text("  $count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        if (hint != null) {
+            Text(
+                hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
     }
 }

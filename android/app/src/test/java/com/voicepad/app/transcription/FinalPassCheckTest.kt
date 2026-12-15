@@ -23,6 +23,17 @@ class FinalPassCheckTest {
     }
 
     @Test
+    fun noticesALanguageThatWentMissing() {
+        val english = "I finished the first draft of the report this morning and will send it out tomorrow"
+        assertNotNull(FinalPassCheck.lostLanguage("$english. 我明天要去医院。", "$english."))
+        assertNotNull(FinalPassCheck.lostLanguage("我明天下午三点要去医院，麻烦你跟大家说一声。 See you on Friday then.", "我明天下午三点要去医院，麻烦你跟大家说一声。"))
+        assertNull(FinalPassCheck.lostLanguage("$english. 我明天要去医院。", "$english. 我明天要去医院。"))
+        assertNull(FinalPassCheck.lostLanguage(english, english))
+        // One stray character is the live model mishearing a noise.
+        assertNull(FinalPassCheck.lostLanguage("$english. 嗯。", "$english."))
+    }
+
+    @Test
     fun trustsComparableLengths() {
         assertNull(FinalPassCheck.problem(liveWords = 10, finalWords = 10))
         assertNull(FinalPassCheck.problem(liveWords = 10, finalWords = 5))

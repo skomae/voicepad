@@ -98,6 +98,7 @@ import com.voicepad.app.transcription.FinalPass
 import com.voicepad.app.transcription.FinalPassCheck
 import com.voicepad.app.transcription.FinalPassMode
 import com.voicepad.app.transcription.Qwen3AsrEngine
+import com.voicepad.app.transcription.Qwen3NpuEngine
 import java.util.Date
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.Check
@@ -312,8 +313,8 @@ private fun FinalPassSection(finalPass: FinalPass) {
             "accurate, and it understands Mandarin and English mixed in one sentence — and that text is " +
             "copied and typed instead of the live words. The live text stays in the note's history, and is " +
             "used if the final pass takes over ${FinalPass.TIMEOUT_MS / 1000} seconds or looks wrong. Notes " +
-            "over ${FinalPassCheck.MAX_SECONDS.toInt()} seconds keep their live text. Never runs in Battery " +
-            "Saver. The model is a one-time ${Qwen3AsrEngine.APPROXIMATE_SIZE} and needs about 1 GB of memory " +
+            "over ${finalPass.maxSeconds.toInt()} seconds keep their live text. Never runs in Battery " +
+            "Saver. The model is a one-time ${if (state.useNpu == true) Qwen3NpuEngine.APPROXIMATE_SIZE else Qwen3AsrEngine.APPROXIMATE_SIZE} and needs about 1 GB of memory " +
             "while turned on.",
     )
     SettingSummary("A more accurate model re-transcribes each note when it finishes.")
@@ -328,6 +329,15 @@ private fun FinalPassSection(finalPass: FinalPass) {
         }
     }
     if (state.mode != FinalPassMode.OFF) {
+        state.useNpu?.let { useNpu ->
+            SwitchSetting(
+                "Run on the NPU",
+                checked = useNpu,
+                onCheckedChange = finalPass::setUseNpu,
+                summary = "Faster, and covers notes up to ${Qwen3NpuEngine.MAX_SECONDS.toInt()} seconds instead of " +
+                    "${FinalPassCheck.MAX_SECONDS.toInt()}. Uses its own copy of the model (${Qwen3NpuEngine.APPROXIMATE_SIZE}).",
+            )
+        }
         when (val status = state.status) {
             FinalPass.Status.Idle -> Unit
             is FinalPass.Status.Loading -> Column {
@@ -895,6 +905,16 @@ fun SettingsSheet(
                         WidgetModeChooser(state.widgetMode, onSelect = controller::setWidgetMode)
                     }
                 }
+                if (shown(SettingsTab.SENDING, "Widget size", "widget", "bubble", "large", "bigger", "text size", "font")) {
+                    Column {
+                        SettingTitle(
+                            "Widget size",
+                            info = "Large draws the floating widget wider, with bigger text and more lines, " +
+                                "so more of the live text and its translation stay readable at a glance.",
+                        )
+                        WidgetSizeChooser(state.widgetSize, onSelect = controller::setWidgetSize)
+                    }
+                }
                 if (shown(SettingsTab.SENDING, "pinyin", "Pinyin with characters", "romanization", "hanyu")) {
                     SwitchSetting(
                         "Pinyin with characters", state.widgetPinyin, controller::setWidgetPinyin,
@@ -910,11 +930,11 @@ fun SettingsSheet(
                         AutoSendChooser(state.autoSend, onSelect = controller::setAutoSend)
                     }
                 }
-                if (shown(SettingsTab.SENDING, "Confirm sends by voice", "hum", "uh huh", "vocal", "confirm")) {
+                if (shown(SettingsTab.SENDING, "Confirm sends by voice", "hum", "uh huh", "vocal", "confirm", "tap")) {
                     SwitchSetting(
                         "Confirm sends by voice", state.confirmSendsByVoice, controller::setConfirmSendsByVoice,
-                        summary = "Say “uh huh” to send a finished note.",
-                        info = "After a recording finishes, wait a moment: say “uh huh” (a hum) to send it, " +
+                        summary = "Say “uh huh”, or tap the bubble, to send a finished note.",
+                        info = "After a recording finishes, wait a moment: say “uh huh” (a hum) or tap the floating bubble to send it, " +
                             "or nothing to leave it. Replaces auto send while on.",
                     )
                 }
@@ -1271,7 +1291,7 @@ private fun SwipeLeftSetting(current: SwipeLeftAction, onSelect: (SwipeLeftActio
 
 /** Model downloads on mobile data: ask, always, or wait for Wi-Fi. */
 @Composable
-private fun CellularDownloadsSetting(current: com.voicepad.app.transcription.CellularDownloads, onSelect: (com.voicepad.app.transcription.CellularDownloads) -> Unit) {
+private fun CellularDownloadsSetting(current: com.voicepad.models.MobileData, onSelect: (com.voicepad.models.MobileData) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -1289,7 +1309,7 @@ private fun CellularDownloadsSetting(current: com.voicepad.app.transcription.Cel
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                com.voicepad.app.transcription.CellularDownloads.entries.forEach { option ->
+                com.voicepad.models.MobileData.entries.forEach { option ->
                     DropdownMenuItem(
                         text = { Text(option.label) },
                         onClick = { open = false; onSelect(option) },

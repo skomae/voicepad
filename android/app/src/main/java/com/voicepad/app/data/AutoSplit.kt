@@ -18,6 +18,8 @@ enum class AutoSplit(val label: String, val badge: String?, val silenceSeconds: 
     /**
      * Whether to split now. Positions are in samples at [rate].
      *
+     * @param now how far the voice detector has listened, not how far the recording has got:
+     *   audio it hasn't heard yet may be speech.
      * @param speaking the voice detector hears speech right now.
      * @param lastVoiceAt last moment speech was heard in this note (null: none yet).
      * @param customSeconds the silence length for [CUSTOM], in seconds (null/<= 0: never split).

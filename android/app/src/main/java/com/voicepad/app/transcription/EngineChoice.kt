@@ -1,5 +1,9 @@
 package com.voicepad.app.transcription
 
+import com.voicepad.capability.Engine
+import com.voicepad.capability.SpeechEngines
+import com.voicepad.models.ModelSource
+
 /** The on-device speech models the user can pick from (all via sherpa-onnx). */
 enum class EngineChoice(
     /** Release asset name under k2-fsa/sherpa-onnx `asr-models`. */
@@ -13,12 +17,18 @@ enum class EngineChoice(
     val languages: String,
     /** What the model is for, in one line (shown when pre-downloading models). */
     val description: String,
+    /** The archive's exact size. */
+    private val archiveBytes: Long? = null,
+    /** The archive's SHA-256, where the release states one. */
+    private val archiveSha256: String? = null,
 ) {
     PARAKEET_V3(
         "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         "Auto: Western (Parakeet v3)", "Parakeet v3", 490, Kind.TRANSDUCER,
         "English, French, Spanish, German and 21 more European languages, switching per sentence — not Chinese",
         "Default. Chooses the right European language per sentence — English, French, Spanish, German and 21 more.",
+        487_211_443,
+        "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
     ),
     AUTO_ASIAN(
         "",
@@ -31,42 +41,51 @@ enum class EngineChoice(
         "Parakeet TDT v2 (English)", "Parakeet v2", 480, Kind.TRANSDUCER,
         "English only",
         "English only; an older Parakeet, a little smaller than v3.",
+        482_440_461,
+        "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
     ),
     SENSE_VOICE(
         "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
         "SenseVoice (Chinese & East Asian)", "SenseVoice", 165, Kind.SENSE_VOICE,
         "Mandarin, Cantonese, English, Japanese, Korean",
         "Mandarin, Cantonese, English, Japanese and Korean in one fast model.",
+        163_002_883,
+        "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
     ),
     WHISPER_TINY_EN(
         "sherpa-onnx-whisper-tiny.en",
         "Whisper Tiny (English)", "Whisper tiny", 120, Kind.WHISPER,
         "English only",
         "Smallest English Whisper — fastest, least accurate.",
+        118_071_777,
     ),
     WHISPER_BASE_EN(
         "sherpa-onnx-whisper-base.en",
         "Whisper Base (English)", "Whisper base", 210, Kind.WHISPER,
         "English only",
         "Small English Whisper — a step up in accuracy.",
+        208_576_005,
     ),
     WHISPER_SMALL_EN(
         "sherpa-onnx-whisper-small.en",
         "Whisper Small (English)", "Whisper small", 640, Kind.WHISPER,
         "English only",
         "English Whisper — more accurate, slower.",
+        635_693_775,
     ),
     WHISPER_SMALL(
         "sherpa-onnx-whisper-small",
         "Whisper Small (multilingual)", "Whisper small ML", 640, Kind.WHISPER,
         "~100 languages incl. Mandarin, French, Spanish",
         "Multilingual Whisper for ~100 languages — more accurate, slower.",
+        639_387_718,
     ),
     WHISPER_TURBO(
         "sherpa-onnx-whisper-turbo",
         "Whisper Large v3 Turbo", "Whisper turbo", 560, Kind.WHISPER,
         "~100 languages incl. Mandarin, French, Spanish (best accuracy, slowest)",
         "Most accurate multilingual model; used for background voices and conversation mode.",
+        563_790_207,
     );
 
     /** For Settings and download prompts, e.g. "~490 MB download". */
@@ -81,23 +100,45 @@ enum class EngineChoice(
     val downloadUrl: String
         get() = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$archive.tar.bz2"
 
+    val source: ModelSource get() = ModelSource(downloadUrl, archiveBytes, archiveSha256)
+
     /** Whether this model understands speech in [language] (a code like "zh"). */
-    fun understands(language: String): Boolean = when (this) {
-        PARAKEET_V3 -> language in PARAKEET_V3_LANGUAGES
-        SENSE_VOICE -> language in EAST_ASIAN_AND_ENGLISH
-        AUTO_ASIAN -> language in EAST_ASIAN_AND_ENGLISH || language in PARAKEET_V3_LANGUAGES
-        PARAKEET_V2, WHISPER_TINY_EN, WHISPER_BASE_EN, WHISPER_SMALL_EN -> language == "en"
-        // Whisper's ~100 languages cover everything the translator offers well enough.
-        WHISPER_SMALL, WHISPER_TURBO -> true
-    }
+    fun understands(language: String): Boolean = SpeechEngines.understands(capability, language)
+
+    /**
+     * This model as the shared ladder knows it. The enum here is the app's — the archive, the
+     * download size, what is installed, what the UI says; the ladder's copy is the same models
+     * by name. [of] maps back.
+     */
+    val capability: Engine
+        get() = when (this) {
+            PARAKEET_V3 -> Engine.PARAKEET_V3
+            AUTO_ASIAN -> Engine.AUTO_ASIAN
+            PARAKEET_V2 -> Engine.PARAKEET_V2
+            SENSE_VOICE -> Engine.SENSE_VOICE
+            WHISPER_TINY_EN -> Engine.WHISPER_TINY_EN
+            WHISPER_BASE_EN -> Engine.WHISPER_BASE_EN
+            WHISPER_SMALL_EN -> Engine.WHISPER_SMALL_EN
+            WHISPER_SMALL -> Engine.WHISPER_SMALL
+            WHISPER_TURBO -> Engine.WHISPER_TURBO
+        }
 
     companion object {
-        /** The 25 European languages Parakeet TDT v3 was trained on. */
-        val PARAKEET_V3_LANGUAGES = setOf(
-            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt",
-            "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
-        )
-        private val EAST_ASIAN_AND_ENGLISH = setOf("en", "zh", "yue", "ja", "ko")
+        /** The 25 European languages Parakeet TDT v3 was trained on (the shared ladder's table). */
+        val PARAKEET_V3_LANGUAGES: Set<String> = SpeechEngines.EUROPEAN_25
+
+        /** The app's model for a rung of the shared ladder. Every rung has one. */
+        fun of(engine: Engine): EngineChoice = when (engine) {
+            Engine.PARAKEET_V3 -> PARAKEET_V3
+            Engine.AUTO_ASIAN -> AUTO_ASIAN
+            Engine.PARAKEET_V2 -> PARAKEET_V2
+            Engine.SENSE_VOICE -> SENSE_VOICE
+            Engine.WHISPER_TINY_EN -> WHISPER_TINY_EN
+            Engine.WHISPER_BASE_EN -> WHISPER_BASE_EN
+            Engine.WHISPER_SMALL_EN -> WHISPER_SMALL_EN
+            Engine.WHISPER_SMALL -> WHISPER_SMALL
+            Engine.WHISPER_TURBO -> WHISPER_TURBO
+        }
 
         /** Languages SenseVoice reads far better than Whisper does. */
         val EAST_ASIAN = setOf("zh", "yue", "ja", "ko")

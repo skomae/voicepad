@@ -282,12 +282,13 @@ private fun UnderTheHood(controller: RecordingController, state: RecordingContro
                     )
                 }
                 if (state.autoTranslate || llmReady) {
-                    Flow(false, hot, Modifier.weight(1f))
+                    val reading = state.taskScan.running
+                    Flow(reading, hot, Modifier.weight(1f))
                     Stage(
                         if (llmReady) Icons.Default.Memory else Icons.Default.Translate,
                         if (llmReady && state.autoTranslate) "Extras" else if (llmReady) "LLM" else "Translate",
-                        if (llmReady) "ready" else "on",
-                        false, hot, 0f,
+                        if (reading) "reading notes" else if (llmReady) "ready" else "on",
+                        reading, hot, 0f,
                     )
                 }
             }

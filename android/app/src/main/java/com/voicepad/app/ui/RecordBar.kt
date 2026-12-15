@@ -27,12 +27,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.BadgedBox
@@ -110,6 +113,10 @@ fun RecordBar(
                 state.errorMessage?.let { message ->
                     ErrorLine(message) { controller.dismissError() }
                 }
+                if (state.isRecording) state.micBusyReason?.let { MicBusyLine(it) }
+                state.stepDownOffer?.let { offer ->
+                    StepDownLine(offer.prompt, onSwitch = controller::acceptStepDown, onDismiss = controller::declineStepDown)
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -142,6 +149,10 @@ fun RecordBar(
             ) {
                 state.errorMessage?.let { message ->
                     ErrorLine(message) { controller.dismissError() }
+                }
+                if (state.isRecording) state.micBusyReason?.let { MicBusyLine(it) }
+                state.stepDownOffer?.let { offer ->
+                    StepDownLine(offer.prompt, onSwitch = controller::acceptStepDown, onDismiss = controller::declineStepDown)
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -253,6 +264,74 @@ private fun ErrorLine(message: String, onDismiss: () -> Unit) {
     )
 }
 
+/**
+ * Something else has the microphone — a call, another recorder, the system mute — with the
+ * recorder's own explanation. Amber, not error red: the recording is still running and the
+ * app doesn't act on it (no stop, no pause); the line goes away when the microphone comes back.
+ */
+@Composable
+private fun MicBusyLine(message: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Icon(
+            Icons.Default.Mic,
+            contentDescription = "Microphone in use elsewhere",
+            tint = MicBusyAmber,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            message,
+            color = MicBusyAmber,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * The step-down question: *"Can't keep up — switch to X?"*, with a Switch button that is the only
+ * way the model changes, and a close that keeps the model.
+ *
+ * Amber like the mic-busy line, because nothing is broken and nothing has happened yet: the app is
+ * asking. The download, when the lighter model isn't on the phone, is in the same sentence, so
+ * tapping Switch is never a surprise fetch — and the mobile-data question still gates it.
+ */
+@Composable
+private fun StepDownLine(message: String, onSwitch: () -> Unit, onDismiss: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+    ) {
+        Icon(
+            Icons.Default.Speed,
+            contentDescription = "The speech model can't keep up",
+            tint = MicBusyAmber,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            message,
+            color = MicBusyAmber,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+        )
+        TextButton(onClick = onSwitch) { Text("Switch") }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Keep the current model",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
 /** The round record/stop button, with the ring that moves with the voice while recording. */
 @Composable
 private fun RecordButtonWithMarker(
@@ -360,6 +439,9 @@ private fun RecordButton(
         }
     }
 }
+
+/** "Another app has the microphone": the app's warning amber, as on the paused bar. */
+val MicBusyAmber = Color(0xFFFFB300)
 
 val RecordingRed = Color(0xFFD32F2F)
 

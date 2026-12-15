@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- adb shell am start -n com.voicepad.app.nputest/com.voicepad.app.NpuTestActivity; results: logcat -s NPUTEST -->
+        <activity android:name=".NpuTestActivity" android:exported="true" android:label="NPU bench" />
+    </application>
+</manifest>
