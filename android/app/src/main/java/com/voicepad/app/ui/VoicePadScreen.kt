@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.ToggleOff
+import androidx.compose.material.icons.filled.ToggleOn
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.outlined.HearingDisabled
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -429,13 +430,13 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("Copy when done") },
                                     leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.copyWhenDone, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.copyWhenDone) },
                                     onClick = { controller.setCopyWhenDone(!state.copyWhenDone) },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Caption view") },
                                     leadingIcon = { Icon(Icons.Default.ClosedCaption, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.captionView, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.captionView) },
                                     onClick = { controller.setCaptionView(!state.captionView) },
                                 )
                                 if (state.captionView) {
@@ -450,7 +451,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                 DropdownMenuItem(
                                     text = { Text("Separate speakers") },
                                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                                    trailingIcon = { Switch(checked = state.separateSpeakers, onCheckedChange = null) },
+                                    trailingIcon = { MenuToggleState(state.separateSpeakers) },
                                     onClick = { controller.setSeparateSpeakers(!state.separateSpeakers) },
                                 )
                                 DropdownMenuItem(
@@ -908,6 +909,22 @@ private fun ModelSwitcher(
             )
         }
     }
+}
+
+/**
+ * State glyph for menu rows that used to carry a Switch. NEVER put a Switch — or any
+ * widget that queries intrinsics during measure, which material3 Switch's ThumbNode
+ * does — inside a DropdownMenu: the menu content is measured under
+ * width(IntrinsicSize.Max), and the nested intrinsic query livelocks the remeasure
+ * loop (~30 s main-thread ANR on v419, 2026-12-13 20:02). The upstream fix
+ * (compose-multiplatform-core #3735) is not in any stable release yet, and the pinned
+ * compose-bom:2025.12.01 does not contain it. A fixed-size wrapper does NOT help:
+ * SizeNode's intrinsic functions delegate to the child. Revisit when a compose-bom
+ * ships the livelock fix. The row's onClick still toggles the state.
+ */
+@Composable
+private fun MenuToggleState(on: Boolean) {
+    Icon(if (on) Icons.Default.ToggleOn else Icons.Default.ToggleOff, contentDescription = null)
 }
 
 /** Top bar title while recording: pulsing dot, REC, elapsed time, part number. */
