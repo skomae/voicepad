@@ -34,10 +34,17 @@ object PinBoard {
     }
 
     /**
+     * Whether the suggestions section should be filled at all: the scan-all-notes
+     * setting is on, or the user cued a manual scan ([manualScan]), which reads
+     * every note — pinned or not — just like the setting does.
+     */
+    fun suggestionsShown(scanAllNotes: Boolean, manualScan: Boolean): Boolean = scanAllNotes || manualScan
+
+    /**
      * The board split in two: notes you pinned, in [sort] order, and notes the
      * on-device model suggests (unpinned, with open tasks, newest first). The
-     * suggestions only show with [scanAllNotes] on and no collection chosen,
-     * since an unpinned note isn't filed anywhere on the board.
+     * suggestions only show with [scanAllNotes] on (see [suggestionsShown]) and
+     * no collection chosen, since an unpinned note isn't filed anywhere on the board.
      */
     data class Board(val pinned: List<Note>, val suggested: List<Note>) {
         val isEmpty get() = pinned.isEmpty() && suggested.isEmpty()

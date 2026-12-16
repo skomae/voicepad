@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -152,6 +153,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     }
     var showCleanup by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     val player = remember { AudioPlayer() }
     DisposableEffect(Unit) { onDispose { player.stop() } }
@@ -474,6 +476,11 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                                     leadingIcon = { Icon(Icons.Default.FileDownload, contentDescription = null) },
                                     onClick = { overflowOpen = false; showExport = true },
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Import notes…") },
+                                    leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                    onClick = { overflowOpen = false; showImport = true },
+                                )
 
                             }
                         }
@@ -668,7 +675,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                     LlmStatus.Idle -> "not loaded yet (loads when there's a note to read)"
                 },
                 readsAllNotes = state.scanAllNotes,
-                threads = com.voicepad.app.ThreadBudget.perModel(),
+                threads = com.voicepad.app.ThreadBudget.threadsFor(recordingActive = state.isRecording && !state.micPaused),
                 cores = com.voicepad.app.ThreadBudget.cores,
                 alsoBusy = buildList {
                     if (state.isRecording) add("Recording: ${state.activeEngine.shortName} is transcribing live, and task reading waits.")
@@ -681,6 +688,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 scanAll = controller::scanAllNow,
                 stop = controller::stopScan,
                 openUnderTheHood = { showUnderTheHood = true },
+                recording = state.isRecording,
+                recordingPaused = state.micPaused,
+                toggleRecordingPause = { controller.setMicPaused(!controller.state.value.micPaused) },
             ),
             tasks = TaskActions(
                 find = controller::findTasks,
@@ -720,6 +730,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
     }
     if (showExport) {
         ExportDialog(controller, onDismiss = { showExport = false })
+    }
+    if (showImport) {
+        ImportDialog(controller, onDismiss = { showImport = false })
     }
     if (state.pendingSend != null) {
         KeyboardSendSheet(controller, state)
