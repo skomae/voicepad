@@ -2,6 +2,8 @@ package com.voicepad.app.data
 
 import com.voicepad.app.data.PinBoard.Sort
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -114,6 +116,14 @@ class PinBoardTest {
         // Off, or inside a collection, there are no suggestions.
         assertEquals(emptyList<String>(), ids(PinBoard.board(notes, Sort.MINE, scanAllNotes = false).suggested))
         assertEquals(emptyList<String>(), ids(PinBoard.board(notes, Sort.MINE, collection = "Work", scanAllNotes = true).suggested))
+    }
+
+    @Test
+    fun `suggestions show with the scan setting on or a manual scan cued`() {
+        assertTrue(PinBoard.suggestionsShown(scanAllNotes = true, manualScan = false))
+        assertTrue(PinBoard.suggestionsShown(scanAllNotes = false, manualScan = true))
+        assertTrue(PinBoard.suggestionsShown(scanAllNotes = true, manualScan = true))
+        assertFalse(PinBoard.suggestionsShown(scanAllNotes = false, manualScan = false))
     }
 
     @Test

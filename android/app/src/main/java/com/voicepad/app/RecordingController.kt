@@ -2936,6 +2936,47 @@ class RecordingController(
         }
     }
 
+    /**
+     * Imports a notes export (the ZIP [exportNotes] writes, or a bare notes.json)
+     * from [uri]: notes whose id is already here are skipped, the rest are added
+     * oldest first — with their recordings when the ZIP carries them. Calls
+     * [onDone] with a message for the user.
+     */
+    fun importNotes(uri: android.net.Uri, onDone: (String) -> Unit) {
+        scope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val temp = File(context.cacheDir, "import-notes.tmp")
+                    try {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: error("Couldn't open the file.")
+                        input.use { src -> temp.outputStream().use { src.copyTo(it) } }
+                        val existing = store.notes.value
+                        val plan = com.voicepad.app.data.NoteImport.read(
+                            file = temp,
+                            existingIds = existing.map { it.id }.toSet(),
+                            takenAudio = (existing.mapNotNull { it.audioFileName } +
+                                store.recordingsDir.list().orEmpty().toList()).toSet(),
+                            recordingsDir = store.recordingsDir,
+                        )
+                        // Synchronous save (one write per touched day file), off the main thread.
+                        store.addAll(plan.notes)
+                        plan.message()
+                    } finally {
+                        temp.delete()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: com.voicepad.app.data.NoteImport.ImportException) {
+                "Import failed: ${e.message}"
+            } catch (e: Throwable) {
+                "Import failed: ${e.message ?: e}"
+            }
+            onDone(message)
+        }
+    }
+
     // endregion
 
     // region Archive and clean-up
@@ -4198,12 +4239,27 @@ class RecordingController(
     /** Models whose file was damaged once since the app started, so a bad server isn't asked forever. */
     private val llmsDamaged = mutableSetOf<LlmChoice>()
 
+    /** True while the microphone is capturing; a paused recording is not using the cores. */
+    private fun recordingActive(): Boolean {
+        val s = _state.value
+        return s.isRecording && !s.micPaused
+    }
+
     /**
      * The note model on the CPU: the portable path, and what an NPU failure falls back to.
      * Call from a background thread.
+     *
+     * Threads come from [ThreadBudget.threadsFor]: the live share while recording, and
+     * two cores always left free. llama.cpp fixes the count at load, so it is applied
+     * the next time the model loads (no live engine is reloaded for a state change).
      */
     private fun cpuLlmEngine(choice: LlmChoice): LlmEngine =
-        createLlmEngine(llmModels.file(choice), context.applicationInfo.nativeLibraryDir, noThinking = choice.noThinking)
+        createLlmEngine(
+            llmModels.file(choice),
+            context.applicationInfo.nativeLibraryDir,
+            threads = ThreadBudget.threadsFor(recordingActive()),
+            noThinking = choice.noThinking,
+        )
 
     /**
      * The note model on the Hexagon NPU, or null with everything put back.
@@ -4233,6 +4289,7 @@ class RecordingController(
             createLlmEngine(
                 llmModels.file(choice),
                 context.applicationInfo.nativeLibraryDir,
+                threads = ThreadBudget.threadsFor(recordingActive()),
                 noThinking = choice.noThinking,
                 npuKernelDir = kernel.absolutePath,
             ).also {
