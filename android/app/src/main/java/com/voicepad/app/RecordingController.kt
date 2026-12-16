@@ -4198,12 +4198,27 @@ class RecordingController(
     /** Models whose file was damaged once since the app started, so a bad server isn't asked forever. */
     private val llmsDamaged = mutableSetOf<LlmChoice>()
 
+    /** True while the microphone is capturing; a paused recording is not using the cores. */
+    private fun recordingActive(): Boolean {
+        val s = _state.value
+        return s.isRecording && !s.micPaused
+    }
+
     /**
      * The note model on the CPU: the portable path, and what an NPU failure falls back to.
      * Call from a background thread.
+     *
+     * Threads come from [ThreadBudget.threadsFor]: the live share while recording, and
+     * two cores always left free. llama.cpp fixes the count at load, so it is applied
+     * the next time the model loads (no live engine is reloaded for a state change).
      */
     private fun cpuLlmEngine(choice: LlmChoice): LlmEngine =
-        createLlmEngine(llmModels.file(choice), context.applicationInfo.nativeLibraryDir, noThinking = choice.noThinking)
+        createLlmEngine(
+            llmModels.file(choice),
+            context.applicationInfo.nativeLibraryDir,
+            threads = ThreadBudget.threadsFor(recordingActive()),
+            noThinking = choice.noThinking,
+        )
 
     /**
      * The note model on the Hexagon NPU, or null with everything put back.
@@ -4233,6 +4248,7 @@ class RecordingController(
             createLlmEngine(
                 llmModels.file(choice),
                 context.applicationInfo.nativeLibraryDir,
+                threads = ThreadBudget.threadsFor(recordingActive()),
                 noThinking = choice.noThinking,
                 npuKernelDir = kernel.absolutePath,
             ).also {

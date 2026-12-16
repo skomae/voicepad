@@ -23,7 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -74,6 +77,12 @@ class TaskScanUi(
     val stop: () -> Unit,
     /** Opens the live processor and memory view; null hides the link. */
     val openUnderTheHood: (() -> Unit)? = null,
+    /** A note is recording right now (the microphone is capturing or paused). */
+    val recording: Boolean = false,
+    /** The recording is paused (the microphone is closed; the note is not ended). */
+    val recordingPaused: Boolean = false,
+    /** Pauses/resumes recording through the controller's existing pause path; null hides the toggle. */
+    val toggleRecordingPause: (() -> Unit)? = null,
 )
 
 /** The backlog and the head of the queue, worked out off the main thread (the phrase match is regex-heavy). */
@@ -199,6 +208,36 @@ fun TaskActivitySheet(notes: List<Note>, scan: TaskScanUi, onDismiss: () -> Unit
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("What the model is doing", style = MaterialTheme.typography.titleLarge)
+
+            // ---- Recording pause/resume ----
+            scan.toggleRecordingPause?.let { toggle ->
+                val paused = scan.recording && scan.recordingPaused
+                Button(
+                    onClick = toggle,
+                    enabled = scan.recording,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        if (scan.recording && !paused) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when {
+                            !scan.recording -> "Not recording"
+                            paused -> "Resume recording"
+                            else -> "Pause recording"
+                        },
+                    )
+                }
+                if (scan.recording) {
+                    Body(
+                        if (paused) "Paused: the microphone is closed and the note is waiting. Resume to pick up where you left off."
+                        else "Pauses the microphone without ending the note. What was just said is still transcribed.",
+                    )
+                }
+            }
 
             // ---- Now ----
             Section("Now") {

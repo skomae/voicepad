@@ -668,7 +668,7 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                     LlmStatus.Idle -> "not loaded yet (loads when there's a note to read)"
                 },
                 readsAllNotes = state.scanAllNotes,
-                threads = com.voicepad.app.ThreadBudget.perModel(),
+                threads = com.voicepad.app.ThreadBudget.threadsFor(recordingActive = state.isRecording && !state.micPaused),
                 cores = com.voicepad.app.ThreadBudget.cores,
                 alsoBusy = buildList {
                     if (state.isRecording) add("Recording: ${state.activeEngine.shortName} is transcribing live, and task reading waits.")
@@ -681,6 +681,9 @@ fun VoicePadScreen(controller: RecordingController, conversation: ConversationCo
                 scanAll = controller::scanAllNow,
                 stop = controller::stopScan,
                 openUnderTheHood = { showUnderTheHood = true },
+                recording = state.isRecording,
+                recordingPaused = state.micPaused,
+                toggleRecordingPause = { controller.setMicPaused(!controller.state.value.micPaused) },
             ),
             tasks = TaskActions(
                 find = controller::findTasks,

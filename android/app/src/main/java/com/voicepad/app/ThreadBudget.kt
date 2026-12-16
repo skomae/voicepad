@@ -28,4 +28,29 @@ object ThreadBudget {
         val share = (cores - RESERVED_CORES) / 2
         return share.coerceIn(minOf(2, maxOf(1, cores - 1)), MAX_THREADS)
     }
+
+    /**
+     * Threads for the note model while [recordingActive] says whether the
+     * microphone is capturing (a paused-while-editing microphone counts as
+     * stopped: it records and transcribes nothing).
+     *
+     * Recording keeps the current live allocation ([perModel], shared with the
+     * speech model). With recording stopped nothing else needs the model's
+     * cores, so it may use every core but [RESERVED_CORES] — always two cores
+     * left free so the screen never drags — but never fewer than it gets while
+     * recording, so a small phone never loses threads by being idle.
+     *
+     * llama.cpp fixes its thread count when the engine loads, so the choice
+     * applies on the next engine load; nothing reloads a live engine.
+     *
+     * On NPU-whitelisted chips (e.g. the Find N6) the note model and the final
+     * pass run on the Hexagon HTP, so this core cap chiefly governs the
+     * CPU-fallback paths and sherpa's CPU threads; the two-core reserve still
+     * keeps the screen responsive everywhere.
+     */
+    fun threadsFor(recordingActive: Boolean, cores: Int = this.cores): Int {
+        val live = perModel(cores)
+        if (recordingActive) return live
+        return maxOf(live, cores - RESERVED_CORES)
+    }
 }
