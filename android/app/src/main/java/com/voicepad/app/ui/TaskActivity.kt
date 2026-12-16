@@ -81,7 +81,7 @@ private class Outlook(val counts: TaskBacklog.Counts, val upNext: List<Pair<Note
 
 @Composable
 private fun rememberOutlook(notes: List<Note>, scan: TaskScanUi): Outlook? {
-    val includeUnpinned = scan.readsAllNotes || scan.state.manual
+    val includeUnpinned = PinBoard.suggestionsShown(scan.readsAllNotes, scan.state.manual)
     val outlook by produceState<Outlook?>(null, notes, includeUnpinned) {
         value = withContext(Dispatchers.Default) {
             val counts = TaskBacklog.counts(notes, RecordingController.MAX_AUTO_ATTEMPTS, System.currentTimeMillis())

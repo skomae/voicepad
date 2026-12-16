@@ -116,8 +116,8 @@ fun PinnedScreen(
     noteContent: @Composable (Note, () -> Unit) -> Unit,
     /** To-dos, reminders and events found by the on-device model; null hides them. */
     tasks: TaskActions? = null,
-    /** With the scan-all-notes setting on, unpinned notes the model found open
-     *  tasks in join the board too. */
+    /** With the scan-all-notes setting on — or a manual scan cued ([scan]) —
+     *  unpinned notes the model found open tasks in join the board too. */
     scanAllNotes: Boolean = false,
     /** The task reader's state and controls; null hides the activity strip. */
     scan: TaskScanUi? = null,
@@ -145,7 +145,12 @@ fun PinnedScreen(
             if (collection != null && collections.none { it.first == collection }) collection = null
         }
         val pinUndo = rememberPinUndo(store)
-        val board = remember(notes, sort, collection, query, scanAllNotes) { PinBoard.board(notes, sort, collection, query, scanAllNotes) }
+        // Suggestions come from unpinned notes the model found open tasks in.
+        // The scan-all setting makes the reader walk every note; a manual scan
+        // does the same, so cueing one shows its suggestions too.
+        val manualScan = scan?.state?.manual == true
+        val showSuggestions = PinBoard.suggestionsShown(scanAllNotes, manualScan)
+        val board = remember(notes, sort, collection, query, showSuggestions) { PinBoard.board(notes, sort, collection, query, showSuggestions) }
         val shown = board.pinned
         val suggested = board.suggested
         // Every pinned note in your own order. The "All" chip counts it, and
@@ -153,7 +158,9 @@ fun PinnedScreen(
         // Suggestions are never part of the order: they aren't pinned.
         val everyone = remember(notes) { PinBoard.pinned(notes, PinBoard.Sort.MINE) }
         val boardCount = everyone.size
-        val anySuggestions = remember(notes, scanAllNotes) { scanAllNotes && PinBoard.board(notes, PinBoard.Sort.MINE, scanAllNotes = true).suggested.isNotEmpty() }
+        val anySuggestions = remember(notes, showSuggestions) {
+            showSuggestions && PinBoard.board(notes, PinBoard.Sort.MINE, scanAllNotes = true).suggested.isNotEmpty()
+        }
         val selecting = selected.isNotEmpty()
         // Moving only makes sense in your own order, and on the whole list or one collection.
         val canMove = sort == PinBoard.Sort.MINE && query.isBlank()
