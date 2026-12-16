@@ -2936,6 +2936,47 @@ class RecordingController(
         }
     }
 
+    /**
+     * Imports a notes export (the ZIP [exportNotes] writes, or a bare notes.json)
+     * from [uri]: notes whose id is already here are skipped, the rest are added
+     * oldest first — with their recordings when the ZIP carries them. Calls
+     * [onDone] with a message for the user.
+     */
+    fun importNotes(uri: android.net.Uri, onDone: (String) -> Unit) {
+        scope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val temp = File(context.cacheDir, "import-notes.tmp")
+                    try {
+                        val input = context.contentResolver.openInputStream(uri)
+                            ?: error("Couldn't open the file.")
+                        input.use { src -> temp.outputStream().use { src.copyTo(it) } }
+                        val existing = store.notes.value
+                        val plan = com.voicepad.app.data.NoteImport.read(
+                            file = temp,
+                            existingIds = existing.map { it.id }.toSet(),
+                            takenAudio = (existing.mapNotNull { it.audioFileName } +
+                                store.recordingsDir.list().orEmpty().toList()).toSet(),
+                            recordingsDir = store.recordingsDir,
+                        )
+                        // Synchronous save (one write per touched day file), off the main thread.
+                        store.addAll(plan.notes)
+                        plan.message()
+                    } finally {
+                        temp.delete()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: com.voicepad.app.data.NoteImport.ImportException) {
+                "Import failed: ${e.message}"
+            } catch (e: Throwable) {
+                "Import failed: ${e.message ?: e}"
+            }
+            onDone(message)
+        }
+    }
+
     // endregion
 
     // region Archive and clean-up

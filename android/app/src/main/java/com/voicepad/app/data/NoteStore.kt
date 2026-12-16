@@ -42,6 +42,11 @@ class NoteStore(baseDir: File) {
 
     fun add(note: Note) = mutate { it + note }
 
+    /** Adds several notes in one save (each touched day file written once, synchronously). */
+    fun addAll(notes: List<Note>) {
+        if (notes.isNotEmpty()) mutate { it + notes }
+    }
+
     /** Applies [transform] to one note and saves. */
     fun update(id: String, transform: (Note) -> Note) = mutate { list ->
         list.map { if (it.id == id) transform(it) else it }
