@@ -4,9 +4,9 @@ class Voicepad < Formula
 
   desc "On-device voice notes in any terminal (sherpa-onnx, no cloud)"
   homepage "https://github.com/skomae/voicepad"
-  url "https://github.com/skomae/voicepad/archive/4edabdf442bdb3317659d08105e4f6b95786d55a.tar.gz"
-  sha256 "f9b9e0d1bbd9aca61555ffe079091b91fe3ffbf459893d9b3d28fa9135476bcf"
-  version "0.3.4"
+  url "https://github.com/skomae/voicepad/archive/67cba1fd37e3b745d085cfaf8e8eb13cbddbe747.tar.gz"
+  sha256 "e403b0ff63850781c3723fe2a76943ddfd8c2489347afd76cfb528d1fe057499"
+  version "0.3.5"
   # The app itself is not open source; the formula is.
   license any_of: ["LicenseRef-Proprietary"]
 
@@ -22,12 +22,12 @@ class Voicepad < Formula
     sha256 "ad74eb256c2a9512b08a6996607ab18f572a77b0b1b8ca89a39325be6d2a7be7"
   end
   resource "markdown-it-py" do
-    url "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl"
-    sha256 "7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa"
+    url "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl"
+    sha256 "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad"
   end
   resource "mdit-py-plugins" do
-    url "https://files.pythonhosted.org/packages/4d/d3/d07e61326f150944ead0da9d0b39fb20d7fa367bbc951b10fca6bb1c7382/mdit_py_plugins-0.7.0-py3-none-any.whl"
-    sha256 "7f8e30403f3dd8bfe3afcdcbc6e61066d3f2e714167507b9c26eb385ec399353"
+    url "https://files.pythonhosted.org/packages/14/48/4e237c2bdf843b527a6f5ef23681974335ff92653b5729290d9d44539916/mdit_py_plugins-0.8.0-py3-none-any.whl"
+    sha256 "f8a0ef23a46fd7f647512f9df77b66aefeabd9909ac0fa384ccfa5619c06f31d"
   end
   resource "mdurl" do
     url "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl"
@@ -42,8 +42,8 @@ class Voicepad < Formula
     sha256 "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
   end
   resource "platformdirs" do
-    url "https://files.pythonhosted.org/packages/f0/ac/48ca9fabb8b2c527c317c8cf5676b9e4fafac53b46608d88f7a09639003c/platformdirs-4.15.0-py3-none-any.whl"
-    sha256 "163c3011ee2daaa9d328c98cbab692058fc4e2e1a87493ce6297cb799624cfd7"
+    url "https://files.pythonhosted.org/packages/7f/ce/807b8c140698bef8dcd0d878ac05772db37971ba7c31f735aaba62632987/platformdirs-4.15.1-py3-none-any.whl"
+    sha256 "0240841bd188c9faa801d410c660650f3996f9e88c630ac94a3e7d9649f0b630"
   end
   resource "pluggy" do
     url "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl"
@@ -193,7 +193,7 @@ class Voicepad < Formula
   end
 
   test do
-    assert_match "0.3.4", shell_output("#{bin}/voicepad --version")
+    assert_match "0.3.5", shell_output("#{bin}/voicepad --version")
     # The terminal app, the speech engine and the bundled VAD all load.
     system libexec/"bin/python", "-c", <<~PY
       from voicepad import paths
