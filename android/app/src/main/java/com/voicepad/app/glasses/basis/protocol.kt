@@ -26,8 +26,12 @@ const val UART_READ_CHARACTERISTIC_UUID = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
 object G1Protocol {
     const val EXIT: Byte = 0x18
     const val HEARTBEAT: Byte = 0x25
+    const val BRIGHTNESS: Byte = 0x01
+    const val BRIGHTNESS_QUERY: Byte = 0x29
     const val BATTERY: Byte = 0x2C
     const val TEXT: Byte = 0x4E
+    /** The glasses' own pushes: TouchBar taps, head tilts, brightness echoes. */
+    const val EVENT: Byte = 0xF5.toByte()
 
     /** Status byte (index 1) of a response: done. */
     const val STATUS_OK: Byte = 0xC9.toByte()
@@ -56,6 +60,20 @@ object G1Protocol {
 
     /** Battery level request; answered by `2C 66 <percent> ...`. */
     fun battery(): ByteArray = byteArrayOf(BATTERY)
+
+    /**
+     * Sets the display brightness: `01 <level> <auto>`, level 0..42. The
+     * official app sends this fire-and-forget and does not wait for an answer;
+     * the firmware may reply `<level> <auto> C9` but it is not needed. Every
+     * change also comes back later as an `F5 12 <level>` echo ([brightnessEchoLevel]).
+     */
+    fun brightness(level: Int, auto: Int): ByteArray {
+        require(level in 0..42) { "Brightness level out of range: $level" }
+        return byteArrayOf(BRIGHTNESS, level.toByte(), auto.toByte())
+    }
+
+    /** Brightness query; answered by `29 65 <level> <auto>` ([brightnessReading]). */
+    fun brightnessQuery(): ByteArray = byteArrayOf(BRIGHTNESS_QUERY)
 
     /**
      * Keep-alive the official app sends both arms every 8 s:
@@ -130,6 +148,51 @@ object G1Protocol {
     /** Whether [response] answers a heartbeat. */
     fun heartbeatAnswered(response: ByteArray?): Boolean =
         response != null && response.size > 5 && response[0] == HEARTBEAT && response[4] == 0x04.toByte()
+
+    /**
+     * A TouchBar event the glasses push on their own: `F5 <sub>`.
+     *
+     * `F5 12` is the brightness echo, not a gesture, so it maps to null —
+     * [brightnessEchoLevel] reads it instead.
+     */
+    fun touchKind(response: ByteArray?): TouchKind? {
+        if (response == null || response.size < 2 || response[0] != EVENT) return null
+        return when (response[1]) {
+            0x01.toByte() -> TouchKind.SINGLE
+            0x00.toByte() -> TouchKind.DOUBLE
+            // 0x02/0x03 are head tilt, not the temple bar.
+            0x02.toByte() -> TouchKind.TILT_UP
+            0x03.toByte() -> TouchKind.TILT_DOWN
+            0x04.toByte(), 0x05.toByte() -> TouchKind.TRIPLE
+            0x17.toByte() -> TouchKind.HOLD
+            0x18.toByte() -> TouchKind.HOLD_RELEASE
+            // 0x12 (brightness echo) and anything unknown: not a touch.
+            else -> null
+        }
+    }
+
+    /**
+     * The level in an `F5 12 <level>` brightness echo, which the glasses push
+     * whenever the active level changes and ~15 s after connecting; null for
+     * any other packet.
+     */
+    fun brightnessEchoLevel(response: ByteArray?): Int? =
+        if (response != null && response.size >= 3 && response[0] == EVENT && response[1] == 0x12.toByte()) {
+            response[2].toInt() and 0xFF
+        } else {
+            null
+        }
+
+    /**
+     * The `(level, auto)` pair in a brightness query's `29 65 <level> <auto>`
+     * answer; null for anything else (including a refused query).
+     */
+    fun brightnessReading(response: ByteArray?): Pair<Int, Int>? =
+        if (response != null && response.size >= 4 && response[0] == BRIGHTNESS_QUERY && response[1] == 0x65.toByte()) {
+            Pair(response[2].toInt() and 0xFF, response[3].toInt() and 0xFF)
+        } else {
+            null
+        }
 
     /** The battery percentage in [response], if it is a battery report. */
     fun batteryLevel(response: ByteArray?): Int? =

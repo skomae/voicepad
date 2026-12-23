@@ -1,10 +1,12 @@
 package com.voicepad.app.glasses
 
 import com.voicepad.app.glasses.basis.G1Protocol
+import com.voicepad.app.glasses.basis.TouchKind
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -113,5 +115,78 @@ class G1ProtocolTest {
         assertEquals(94, G1Protocol.batteryLevel(bytes(0x2C, 0x66, 0x5E, 0x00)))
         assertNull(G1Protocol.batteryLevel(bytes(0x2C, 0x01, 0x5E)))
         assertNull(G1Protocol.batteryLevel(bytes(0x4E, 0x66, 0x5E)))
+    }
+
+    // touch events --------------------------------------------------------------------------------
+
+    @Test
+    fun touchKindMapsEveryGestureSubCode() {
+        assertEquals(TouchKind.SINGLE, G1Protocol.touchKind(bytes(0xF5, 0x01)))
+        assertEquals(TouchKind.DOUBLE, G1Protocol.touchKind(bytes(0xF5, 0x00)))
+        assertEquals(TouchKind.TILT_UP, G1Protocol.touchKind(bytes(0xF5, 0x02)))
+        assertEquals(TouchKind.TILT_DOWN, G1Protocol.touchKind(bytes(0xF5, 0x03)))
+        assertEquals(TouchKind.TRIPLE, G1Protocol.touchKind(bytes(0xF5, 0x04)))
+        assertEquals(TouchKind.TRIPLE, G1Protocol.touchKind(bytes(0xF5, 0x05)))
+        assertEquals(TouchKind.HOLD, G1Protocol.touchKind(bytes(0xF5, 0x17)))
+        assertEquals(TouchKind.HOLD_RELEASE, G1Protocol.touchKind(bytes(0xF5, 0x18)))
+    }
+
+    @Test
+    fun brightnessEchoIsNotATouch() {
+        // F5 12 is the brightness echo: touchKind must say null so the tap
+        // handler never mistakes it for a gesture.
+        assertNull(G1Protocol.touchKind(bytes(0xF5, 0x12, 0x15)))
+    }
+
+    @Test
+    fun malformedEventPacketsAreNotTouches() {
+        assertNull(G1Protocol.touchKind(null))
+        assertNull(G1Protocol.touchKind(bytes(0xF5)))
+        assertNull(G1Protocol.touchKind(bytes()))
+        assertNull(G1Protocol.touchKind(bytes(0x4E, 0x01)))
+        assertNull(G1Protocol.touchKind(bytes(0xF5, 0x7F)))
+    }
+
+    // brightness ----------------------------------------------------------------------------------
+
+    @Test
+    fun brightnessPacketIsCommandLevelAuto() {
+        assertArrayEquals(bytes(0x01, 21, 0), G1Protocol.brightness(21, auto = 0))
+        assertArrayEquals(bytes(0x01, 42, 1), G1Protocol.brightness(42, auto = 1))
+        assertArrayEquals(bytes(0x01, 0, 0), G1Protocol.brightness(0, auto = 0))
+    }
+
+    @Test
+    fun brightnessLevelOutsideTheFirmwareRangeIsRefused() {
+        assertThrows(IllegalArgumentException::class.java) { G1Protocol.brightness(-1, auto = 0) }
+        assertThrows(IllegalArgumentException::class.java) { G1Protocol.brightness(43, auto = 0) }
+    }
+
+    @Test
+    fun brightnessQueryIsOneByte() {
+        assertArrayEquals(bytes(0x29), G1Protocol.brightnessQuery())
+    }
+
+    @Test
+    fun brightnessEchoLevelIsReadFromThePush() {
+        assertEquals(21, G1Protocol.brightnessEchoLevel(bytes(0xF5, 0x12, 0x15)))
+        assertEquals(0, G1Protocol.brightnessEchoLevel(bytes(0xF5, 0x12, 0x00)))
+        assertEquals(42, G1Protocol.brightnessEchoLevel(bytes(0xF5, 0x12, 0x2A)))
+        // Not an echo: a touch, a short packet, another command, nothing.
+        assertNull(G1Protocol.brightnessEchoLevel(bytes(0xF5, 0x01, 0x15)))
+        assertNull(G1Protocol.brightnessEchoLevel(bytes(0xF5, 0x12)))
+        assertNull(G1Protocol.brightnessEchoLevel(bytes(0x2C, 0x12, 0x15)))
+        assertNull(G1Protocol.brightnessEchoLevel(null))
+    }
+
+    @Test
+    fun brightnessReadingIsTakenFromTheQueryAnswer() {
+        assertEquals(Pair(21, 0), G1Protocol.brightnessReading(bytes(0x29, 0x65, 0x15, 0x00)))
+        assertEquals(Pair(42, 1), G1Protocol.brightnessReading(bytes(0x29, 0x65, 0x2A, 0x01)))
+        // Refused (status != 0x65), short, other command, absent.
+        assertNull(G1Protocol.brightnessReading(bytes(0x29, 0xCA, 0x15, 0x00)))
+        assertNull(G1Protocol.brightnessReading(bytes(0x29, 0x65, 0x15)))
+        assertNull(G1Protocol.brightnessReading(bytes(0x2C, 0x65, 0x15, 0x00)))
+        assertNull(G1Protocol.brightnessReading(null))
     }
 }
