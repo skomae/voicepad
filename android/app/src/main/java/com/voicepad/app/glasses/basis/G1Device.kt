@@ -45,6 +45,12 @@ internal class G1Device(
     private val writableState = MutableStateFlow(State())
     val state = writableState.asStateFlow()
 
+    /** A TouchBar event on this arm, set by [G1] once the pair is known. */
+    var onTouch: ((TouchKind) -> Unit)? = null
+
+    /** An `F5 12 <level>` brightness echo on this arm, set by [G1]. */
+    var onBrightnessEcho: ((Int) -> Unit)? = null
+
     /** Lives as long as this arm is in use; cancelled by [disconnect]. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var manager: G1BLEManager? = null
@@ -120,12 +126,34 @@ internal class G1Device(
     suspend fun requestAll(packets: List<ByteArray>, timeoutMs: Long): Boolean =
         packets.all { G1Protocol.accepted(request(it, timeoutMs)) }
 
+    /**
+     * Writes [bytes] fire-and-forget: no request lock and no wait for an
+     * answer, so a burst of these can't queue behind a slow request (a 5 s
+     * page write, say). For commands the firmware answers with a push anyway,
+     * like brightness — the `F5 12` echo confirms the change.
+     */
+    suspend fun sendNoReply(bytes: ByteArray): Boolean {
+        val m = manager ?: return false
+        val sent = m.send(bytes)
+        if (!sent) DebugLog.w(TAG, "$name: fire-and-forget write failed: ${G1Protocol.hex(bytes)}")
+        return sent
+    }
+
     private fun onIncoming(bytes: ByteArray) {
         if (bytes.isEmpty()) return
         G1Protocol.batteryLevel(bytes)?.let { level ->
             if (writableState.value.batteryPercentage != level) {
                 writableState.value = writableState.value.copy(batteryPercentage = level)
             }
+        }
+        // F5 pushes are unsolicited, so they are handled here and must never
+        // reach the pending match below (no VoicePad request uses 0xF5).
+        if (bytes[0] == G1Protocol.EVENT) {
+            DebugLog.v(TAG, "$name: event ${G1Protocol.hex(bytes)}")
+            G1Protocol.brightnessEchoLevel(bytes)?.let { level -> onBrightnessEcho?.invoke(level) }
+            // F5 12 is the brightness echo, not a gesture: touchKind says null.
+            G1Protocol.touchKind(bytes)?.let { kind -> onTouch?.invoke(kind) }
+            return
         }
         val waiting = pending
         if (waiting != null && waiting.command == bytes[0]) waiting.response.complete(bytes)

@@ -11,11 +11,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -50,6 +56,34 @@ class G1 {
     /** Identifies each page; the glasses expect it to change from one page to the next. */
     private var textSeq = 0
 
+    /**
+     * TouchBar taps from either arm: each arm pushes its `F5` events on its
+     * own link, and the arm that pushes is the arm the wearer touched.
+     *
+     * Firmware quirk (1.6.6): single taps (`F5 01`) are only forwarded while
+     * the active 0x4E text surface type is 7–11 (screenStatus upper nibble
+     * 0x3x–0x6x), or during onboarding / teleprompter-ready / Even-AI-listening
+     * / head-up-calibration states. VoicePad renders conversation text with
+     * screenStatus 0x71 (surface type 15), where the firmware swallows single
+     * taps, and so does the dashboard. Temple taps may therefore not reach the
+     * app while conversation text is up — that is firmware behaviour, not a
+     * bug here. (Moving to a 0x51 pinned surface would enable taps but changes
+     * the layout; a separate decision.)
+     */
+    private val touchFlow = MutableSharedFlow<G1Touch>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val touches: SharedFlow<G1Touch> = touchFlow.asSharedFlow()
+
+    /**
+     * The brightness level the glasses are believed to be at: seeded by
+     * [queryBrightness], corrected by every `F5 12` echo, updated optimistically
+     * by [setBrightness]. Null while unknown (no query answer and no echo yet).
+     */
+    private val writableBrightnessLevel = MutableStateFlow<Int?>(null)
+    val brightnessLevel: StateFlow<Int?> = writableBrightnessLevel.asStateFlow()
+
     // construction --------------------------------------------------------------------------------
 
     private constructor(right: G1Device, left: G1Device) {
@@ -58,6 +92,13 @@ class G1 {
         this.name = leftName?.channel?.let { "G1 $it" } ?: leftName?.raw ?: "G1"
         this.right = right
         this.left = left
+        // Taps arrive per arm, on that arm's own link (see [touches] for what
+        // the firmware forwards at all).
+        left.onTouch = { touchFlow.tryEmit(G1Touch(Arm.LEFT, it)) }
+        right.onTouch = { touchFlow.tryEmit(G1Touch(Arm.RIGHT, it)) }
+        // Either arm can echo a brightness change; both describe the one display.
+        left.onBrightnessEcho = { level -> trackBrightness(level, left.name) }
+        right.onBrightnessEcho = { level -> trackBrightness(level, right.name) }
         this.state = left.state.combine(right.state) { l, r ->
             val lConnectionState = l.connectionState
             val rConnectionState = r.connectionState
@@ -138,11 +179,56 @@ class G1 {
         G1Protocol.accepted(left.request(G1Protocol.exit(), EXIT_TIMEOUT_MS)) &&
             G1Protocol.accepted(right.request(G1Protocol.exit(), EXIT_TIMEOUT_MS))
 
+    // brightness ----------------------------------------------------------------------------------
+
+    /**
+     * Asks the right arm (the master; 0x01 is relayed right→left) for the
+     * current brightness and tracks the answer. Short timeout, and a failure
+     * is not an error: the level stays unknown and the next echo or tap fills
+     * it in. Returns the level, or null when the glasses didn't answer.
+     */
+    suspend fun queryBrightness(): Int? {
+        val reading = G1Protocol.brightnessReading(
+            right.request(G1Protocol.brightnessQuery(), BRIGHTNESS_TIMEOUT_MS)
+        )
+        if (reading == null) {
+            DebugLog.d(TAG, "brightness query unanswered; level stays unknown")
+            return null
+        }
+        trackBrightness(reading.first, "query")
+        return reading.first
+    }
+
+    /**
+     * Sets the display brightness fire-and-forget, to both arms (left then
+     * right, the order [displayTextPage] uses): no request lock, no wait for
+     * an answer, so rapid taps never queue behind a slow page write. The
+     * tracked level moves optimistically; the firmware's `F5 12` echo
+     * confirms or corrects it a moment later.
+     */
+    suspend fun setBrightness(level: Int) {
+        val packet = G1Protocol.brightness(level, auto = 0)
+        DebugLog.d(TAG, "brightness -> $level")
+        writableBrightnessLevel.value = level
+        left.sendNoReply(packet)
+        right.sendNoReply(packet)
+    }
+
+    private fun trackBrightness(level: Int, source: String) {
+        if (writableBrightnessLevel.value != level) {
+            DebugLog.d(TAG, "brightness = $level (via $source)")
+        }
+        writableBrightnessLevel.value = level
+    }
+
     // find devices --------------------------------------------------------------------------------
 
     companion object {
+        private const val TAG = "G1"
         private const val TEXT_TIMEOUT_MS = 2_000L
         private const val EXIT_TIMEOUT_MS = 1_500L
+        /** The brightness query is a nicety, not a step: don't let connect wait on it. */
+        private const val BRIGHTNESS_TIMEOUT_MS = 1_500L
 
         @SuppressLint("MissingPermission")
         fun find(duration: Duration) = callbackFlow<G1?> {

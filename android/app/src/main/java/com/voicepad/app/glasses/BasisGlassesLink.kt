@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.voicepad.app.DebugLog
 import com.voicepad.app.glasses.basis.G1
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,6 +34,11 @@ import kotlin.time.Duration.Companion.seconds
  * A link lost while in use (out of range, glasses folded for a moment) is
  * reconnected by Android on its own; this waits [RECONNECT_GRACE_MS] for that
  * before letting the glasses go and reporting them disconnected.
+ *
+ * While connected, temple taps control display brightness (right tap up, left
+ * tap down — [BrightnessControl]), independent of whatever conversation page
+ * is being written. Note the firmware only forwards single taps on certain
+ * text surfaces; see [G1.touches].
  */
 class BasisGlassesLink(
     private val context: Context,
@@ -59,6 +65,7 @@ class BasisGlassesLink(
         /** A page is usually two packets per arm, each acknowledged: give it time. */
         private const val WRITE_TIMEOUT_MS = 5_000L
         private const val RECONNECT_GRACE_MS = 45_000L
+        private const val TAG = "BasisGlassesLink"
     }
 
     private val _status = MutableStateFlow<GlassesStatus>(GlassesStatus.Off)
@@ -67,6 +74,8 @@ class BasisGlassesLink(
     private var connectJob: Job? = null
     private var watchJob: Job? = null
     private var graceJob: Job? = null
+    /** Collecting the connected pair's temple taps; one per connection. */
+    private var touchJob: Job? = null
     private var glasses: G1? = null
     private var lastWriteAt = 0L
 
@@ -128,6 +137,25 @@ class BasisGlassesLink(
         }
         glasses = found
         publish(found)
+        touchJob?.cancel()
+        touchJob = scope.launch {
+            // Seed the tracked level from the glasses (right arm is master, short
+            // timeout inside); a failure leaves it unknown and the first tap then
+            // starts from BrightnessControl.DEFAULT_LEVEL — never fatal to the link.
+            runCatching { found.queryBrightness() }
+                .onFailure { DebugLog.w(TAG, "brightness seed failed: $it") }
+            found.touches.collect { touch ->
+                val direction = BrightnessControl.directionFor(touch)
+                if (direction == null) {
+                    // Double taps, tilts, holds: parsed but not gestures VoicePad acts on.
+                    DebugLog.v(TAG, "touch ignored: $touch")
+                    return@collect
+                }
+                val next = BrightnessControl.nextLevel(found.brightnessLevel.value, direction)
+                DebugLog.i(TAG, "temple tap ${touch.arm} ${touch.kind}: brightness ${found.brightnessLevel.value ?: "?"} -> $next")
+                found.setBrightness(next)
+            }
+        }
         watchJob?.cancel()
         watchJob = scope.launch {
             found.state.collect { state ->
@@ -164,6 +192,8 @@ class BasisGlassesLink(
         glasses = null
         watchJob?.cancel()
         watchJob = null
+        touchJob?.cancel()
+        touchJob = null
         graceJob?.cancel()
         graceJob = null
         _status.value = GlassesStatus.Disconnected
@@ -204,6 +234,8 @@ class BasisGlassesLink(
         connectJob = null
         watchJob?.cancel()
         watchJob = null
+        touchJob?.cancel()
+        touchJob = null
         graceJob?.cancel()
         graceJob = null
         val g1 = glasses
