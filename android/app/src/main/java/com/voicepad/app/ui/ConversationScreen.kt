@@ -72,6 +72,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -84,6 +85,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,12 +118,14 @@ import com.voicepad.app.conversation.SpeakerSource
 import com.voicepad.app.conversation.Stage
 import com.voicepad.app.conversation.Turn
 import com.voicepad.app.zh.BreakdownRequest
+import com.voicepad.app.glasses.BrightnessControl
 import com.voicepad.app.glasses.GlassesController
 import com.voicepad.app.glasses.GlassesScope
 import com.voicepad.app.glasses.GlassesScreen
 import com.voicepad.app.glasses.GlassesStatus
 import com.voicepad.app.transcription.EngineChoice
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Conversation mode: live two-way translation in big text.
@@ -266,6 +270,7 @@ fun ConversationScreen(conversation: ConversationController, notes: RecordingCon
     if (showSettings) {
         ConversationSettingsSheet(
             conversation, state, notesState, notes.conversationMicChannels(), glassesState,
+            glassesController = glasses,
             onPick = { picking = it },
             onToggleGlasses = setGlasses,
             onLookForGlasses = lookForGlasses,
@@ -923,6 +928,7 @@ private fun ConversationSettingsSheet(
     notesState: RecordingController.UiState,
     micChannels: Int,
     glasses: GlassesStatus,
+    glassesController: GlassesController,
     onPick: (Side) -> Unit,
     onToggleGlasses: (Boolean) -> Unit,
     onLookForGlasses: () -> Unit,
@@ -1065,6 +1071,32 @@ private fun ConversationSettingsSheet(
                     }
                 }
                 Text(settings.glassesScope.description, style = MaterialTheme.typography.bodySmall, color = muted)
+                if (glasses is GlassesStatus.Connected) {
+                    // The level lives on the glasses (temple taps move it too): the
+                    // link mirrors it back, so a drag only commits one write, on release.
+                    val brightness by glassesController.brightness.collectAsStateWithLifecycle()
+                    val scope = rememberCoroutineScope()
+                    var dragging by remember { mutableStateOf<Int?>(null) }
+                    val shown = dragging ?: brightness
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Display brightness", Modifier.weight(1f))
+                        Text(
+                            if (shown != null) "$shown / ${BrightnessControl.MAX_LEVEL}" else "…",
+                            style = MaterialTheme.typography.bodySmall, color = muted,
+                        )
+                    }
+                    Slider(
+                        value = (shown ?: BrightnessControl.DEFAULT_LEVEL).toFloat(),
+                        onValueChange = { dragging = it.toInt() },
+                        onValueChangeFinished = {
+                            val target = dragging ?: brightness ?: BrightnessControl.DEFAULT_LEVEL
+                            dragging = null
+                            scope.launch { glassesController.setBrightness(target) }
+                        },
+                        valueRange = BrightnessControl.MIN_LEVEL.toFloat()..BrightnessControl.MAX_LEVEL.toFloat(),
+                        steps = BrightnessControl.MAX_LEVEL - BrightnessControl.MIN_LEVEL - 1,
+                    )
+                }
                 GlassesPreview(state)
                 when (glasses) {
                     GlassesStatus.NotFound, GlassesStatus.Disconnected, GlassesStatus.NeedsPermission -> {

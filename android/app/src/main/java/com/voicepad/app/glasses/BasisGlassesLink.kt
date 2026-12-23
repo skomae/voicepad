@@ -71,11 +71,16 @@ class BasisGlassesLink(
     private val _status = MutableStateFlow<GlassesStatus>(GlassesStatus.Off)
     override val status: StateFlow<GlassesStatus> = _status.asStateFlow()
 
+    private val _brightness = MutableStateFlow<Int?>(null)
+    override val brightness: StateFlow<Int?> = _brightness.asStateFlow()
+
     private var connectJob: Job? = null
     private var watchJob: Job? = null
     private var graceJob: Job? = null
     /** Collecting the connected pair's temple taps; one per connection. */
     private var touchJob: Job? = null
+    /** Mirroring the connected pair's tracked brightness level; one per connection. */
+    private var brightnessJob: Job? = null
     private var glasses: G1? = null
     private var lastWriteAt = 0L
 
@@ -156,6 +161,12 @@ class BasisGlassesLink(
                 found.setBrightness(next)
             }
         }
+        brightnessJob?.cancel()
+        brightnessJob = scope.launch {
+            // The G1 tracks the level itself (query seed, F5 12 echoes, optimistic
+            // writes); mirror it so the UI follows temple taps and app writes alike.
+            found.brightnessLevel.collect { level -> _brightness.value = level }
+        }
         watchJob?.cancel()
         watchJob = scope.launch {
             found.state.collect { state ->
@@ -194,6 +205,9 @@ class BasisGlassesLink(
         watchJob = null
         touchJob?.cancel()
         touchJob = null
+        brightnessJob?.cancel()
+        brightnessJob = null
+        _brightness.value = null
         graceJob?.cancel()
         graceJob = null
         _status.value = GlassesStatus.Disconnected
@@ -218,6 +232,22 @@ class BasisGlassesLink(
         }
     }
 
+    override suspend fun setBrightness(level: Int): Boolean {
+        val g1 = glasses ?: return false
+        if (g1.state.value.connectionState != G1.ConnectionState.CONNECTED) return false
+        return try {
+            // Fire-and-forget to both arms (see G1.setBrightness); the tracked
+            // level moves optimistically and the F5 12 echo confirms it.
+            g1.setBrightness(level)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            DebugLog.w(TAG, "setBrightness($level) failed: $e")
+            false
+        }
+    }
+
     override suspend fun clear() {
         val g1 = glasses ?: return
         try {
@@ -236,6 +266,9 @@ class BasisGlassesLink(
         watchJob = null
         touchJob?.cancel()
         touchJob = null
+        brightnessJob?.cancel()
+        brightnessJob = null
+        _brightness.value = null
         graceJob?.cancel()
         graceJob = null
         val g1 = glasses
