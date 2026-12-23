@@ -46,6 +46,9 @@ class GlassesController(private val context: Context) {
 
     val status: StateFlow<GlassesStatus> = link.status
 
+    /** The display brightness level the glasses are believed to be at; null while unknown or not connected. */
+    val brightness: StateFlow<Int?> = link.brightness
+
     /** Collecting the conversation and writing pages; null while the glasses are off. */
     private var session: Job? = null
     /** Clearing the display and letting the glasses go, before the next session starts. */
@@ -152,6 +155,9 @@ class GlassesController(private val context: Context) {
     fun retry() {
         link.connect()
     }
+
+    /** Sets the display brightness; false if the glasses aren't connected right now. */
+    suspend fun setBrightness(level: Int): Boolean = link.setBrightness(level)
 
     /**
      * Leaves conversation mode without letting the glasses go: the page session
